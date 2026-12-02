@@ -704,13 +704,15 @@ impl MenuInput {
             font: Some(bf),
             ..Default::default()
         };
-        let mut eo = EntryOptions::default();
-        eo.base = base;
-        eo.width = width;
-        eo.initial_text = initial_value.to_string();
-        eo.num_lines = 1;
-        eo.focus = false;
-        eo.overflow = true;
+        let eo = EntryOptions {
+            base,
+            width,
+            initial_text: initial_value.to_string(),
+            num_lines: 1,
+            focus: false,
+            overflow: true,
+            ..Default::default()
+        };
         let direct_entry = Widget::new_entry(world, eo);
 
         let input_field = MenuInput {
@@ -1325,25 +1327,30 @@ impl BaseMenu {
         }
     }
 
+    /// The handle of the hover state: what the handlers of the buttons share.
+    pub fn hover(&self) -> HoverControl {
+        HoverControl(self.hover.clone())
+    }
+
     /// `_highlight_button(button, mouse_watcher)`: the button grows by a tenth.
     pub fn highlight_button(&self, world: &mut World, button: Widget) {
-        highlight_button(world, &self.hover, button);
+        self.hover().highlight_button(world, button);
     }
 
     /// `_unhighlight_button(mouse_watcher)`.
     pub fn unhighlight_button(&self, world: &mut World) {
-        unhighlight_button(world, &self.hover);
+        self.hover().unhighlight_button(world);
     }
 
     /// `_display_button_info(msg, mouse_watcher)`, with the mouse in `render2d`
     /// coordinates (`mouse_watcher.getMouse()`).
     pub fn display_button_info(&self, world: &mut World, msg: &str, mouse: Vec2) {
-        display_button_info(world, &self.hover, msg, mouse);
+        self.hover().display_button_info(world, msg, mouse);
     }
 
     /// `_destroy_button_info(coords)`.
     pub fn destroy_button_info(&self, world: &mut World) {
-        destroy_button_info(world, &self.hover);
+        self.hover().destroy_button_info(world);
     }
 
     /// `highlighted_menu_button`.
@@ -1354,6 +1361,38 @@ impl BaseMenu {
     /// `hover_msg`.
     pub fn hover_msg(&self) -> Option<Widget> {
         lock(&self.hover).hover_msg
+    }
+}
+
+/// A handle of the hover state of a menu (`highlighted_menu_button` and
+/// `hover_msg`), usable while the world is borrowed mutably.
+#[derive(Clone)]
+pub struct HoverControl(Arc<Mutex<HoverState>>);
+
+impl HoverControl {
+    /// `_highlight_button`.
+    pub fn highlight_button(&self, world: &mut World, button: Widget) {
+        highlight_button(world, &self.0, button);
+    }
+
+    /// `_unhighlight_button`.
+    pub fn unhighlight_button(&self, world: &mut World) {
+        unhighlight_button(world, &self.0);
+    }
+
+    /// `_display_button_info`.
+    pub fn display_button_info(&self, world: &mut World, msg: &str, mouse: Vec2) {
+        display_button_info(world, &self.0, msg, mouse);
+    }
+
+    /// `_destroy_button_info`.
+    pub fn destroy_button_info(&self, world: &mut World) {
+        destroy_button_info(world, &self.0);
+    }
+
+    /// `hover_msg`.
+    pub fn hover_msg(&self) -> Option<Widget> {
+        lock(&self.0).hover_msg
     }
 }
 

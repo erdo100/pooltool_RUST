@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use pooltool::config::{GameplayConfig, settings};
 
 use crate::menu::_datatypes::{
-    BUTTON_FONT, BaseMenu, Menu, MenuBackButton, MenuButton, MenuCommand, MenuElement,
-    MenuHeader, MenuTitle, TITLE_FONT, raise,
+    BUTTON_FONT, BaseMenu, Menu, MenuBackButton, MenuButton, MenuCommand, MenuElement, MenuHeader,
+    MenuTitle, TITLE_FONT, raise,
 };
 use crate::menu::_factory::create_elements_from_dataclass;
 use crate::menu::_registry::MenuNavigator;

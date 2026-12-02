@@ -37,20 +37,30 @@ use crate::panda::Ctx;
 /// that `getattr(s, field_metadata.category)` names.
 pub trait ConfigSection: Sized + 'static {
     /// `getattr(s, category)`.
-    fn section_mut(settings: &mut pooltool::config::Settings, category: SettingsCategory)
-    -> &mut Self;
+    fn section_mut(
+        settings: &mut pooltool::config::Settings,
+        category: SettingsCategory,
+    ) -> &mut Self;
 }
 
 impl ConfigSection for GraphicsConfig {
     fn section_mut(s: &mut pooltool::config::Settings, category: SettingsCategory) -> &mut Self {
-        assert_eq!(category, SettingsCategory::GRAPHICS, "field of another category");
+        assert_eq!(
+            category,
+            SettingsCategory::GRAPHICS,
+            "field of another category"
+        );
         &mut s.graphics
     }
 }
 
 impl ConfigSection for GameplayConfig {
     fn section_mut(s: &mut pooltool::config::Settings, category: SettingsCategory) -> &mut Self {
-        assert_eq!(category, SettingsCategory::GAMEPLAY, "field of another category");
+        assert_eq!(
+            category,
+            SettingsCategory::GAMEPLAY,
+            "field of another category"
+        );
         &mut s.gameplay
     }
 }
@@ -131,7 +141,7 @@ pub fn python_float(s: &str) -> Result<f64> {
                     !(w[0] == b'_' && !w[1].is_ascii_digit())
                         && !(w[1] == b'_' && !w[0].is_ascii_digit())
                 });
-            if !ok_us || body.is_empty() {
+            if !ok_us || body.is_empty() || body.starts_with(['+', '-']) {
                 return Err(bad());
             }
             let cleaned: String = body.chars().filter(|c| *c != '_').collect();
@@ -259,8 +269,8 @@ fn _create_float_input<T: ConfigSection>(
 ) -> MenuInput {
     let category = field_metadata.category;
     let process_input: InputCommand = Arc::new(move |_ctx, value| {
-        let numeric_value = python_float(value)
-            .map_err(|_| Error::Type("Error. Not a float.".into()))?;
+        let numeric_value =
+            python_float(value).map_err(|_| Error::Type("Error. Not a float.".into()))?;
         write_field(field, category, SettingValue::Float(numeric_value))?;
         Ok(float_repr(numeric_value))
     });
@@ -286,9 +296,8 @@ fn _create_string_input<T: ConfigSection>(
     // has the type `str` (`FieldType` has no such member), so this is always the
     // outcome; the length check and the write that follow it in Python cannot
     // be reached.
-    let process_input: InputCommand = Arc::new(move |_ctx, value| {
-        Err(Error::Type(format!("{value} must be a string.")))
-    });
+    let process_input: InputCommand =
+        Arc::new(move |_ctx, value| Err(Error::Type(format!("{value} must be a string."))));
     MenuInput::create(
         ctx.world(),
         field_metadata.display_name,
