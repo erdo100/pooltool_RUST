@@ -8,3 +8,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Complex number type for the polynomial root solvers (`ptmath::roots`). Only the
+# data type is used; numba's complex multiply/divide/sqrt are re-implemented in
+# `ptmath::compat::numba` because num-complex's algorithms differ in rounding.
+num-complex = "0.4"
