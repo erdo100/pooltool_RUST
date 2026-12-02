@@ -161,7 +161,7 @@ pub struct TextPage {
     pub x_size: u32,
     pub y_size: u32,
     /// One byte per texel, row 0 at the **bottom** (Panda stores images bottom-up);
-    /// use [`TextPage::rgba_top_down`] for an upload.
+    /// use [`TextPage::rgba_for_upload`] for an upload.
     pub alpha: Vec<u8>,
     /// Bumped whenever a glyph is written, for the uploader.
     pub version: u32,
@@ -225,15 +225,14 @@ impl TextPage {
         None
     }
 
-    /// RGBA bytes of the page, top row first, white with the glyph coverage as
-    /// alpha (what a `StandardMaterial` samples).
-    pub fn rgba_top_down(&self) -> Vec<u8> {
+    /// RGBA bytes of the page, bottom row first, white with the glyph coverage as
+    /// alpha (what a `StandardMaterial` samples). The order is Panda's texture
+    /// memory order: the uvs of the glyph quads have `v` pointing up, while wgpu
+    /// samples `v = 0` at the first row of the data.
+    pub fn rgba_for_upload(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity((self.x_size * self.y_size * 4) as usize);
-        for row in (0..self.y_size).rev() {
-            let start = (row * self.x_size) as usize;
-            for &a in &self.alpha[start..start + self.x_size as usize] {
-                out.extend_from_slice(&[255, 255, 255, a]);
-            }
+        for &a in &self.alpha[..(self.x_size * self.y_size) as usize] {
+            out.extend_from_slice(&[255, 255, 255, a]);
         }
         out
     }

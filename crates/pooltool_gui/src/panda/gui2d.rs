@@ -211,9 +211,12 @@ pub fn load_texture(world: &mut World, path: &Path) -> Result<Texture> {
     if let Some(t) = world.resource::<TexturePool>().by_path.get(path) {
         return Ok(t.clone());
     }
-    let decoded = image::open(path)
+    // Panda keeps a texture bottom row first and its uvs have `v` pointing up; wgpu
+    // samples `v = 0` at the first row of the data, so the rows are reversed.
+    let mut decoded = image::open(path)
         .map_err(|e| Error::Io(format!("Could not load texture: {} ({e})", path.display())))?
         .to_rgba8();
+    image::imageops::flip_vertical_in_place(&mut decoded);
     let (w, h) = decoded.dimensions();
     let mut image = Image::new(
         Extent3d {
@@ -736,6 +739,9 @@ pub fn spawn_gui_camera(mut commands: Commands) {
         Name::new("camera2d"),
         Gui2dCamera,
         Camera3d::default(),
+        // Panda puts the numbers of a color on the screen unchanged.
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+        bevy::core_pipeline::tonemapping::DebandDither::Disabled,
         Camera {
             order: 10,
             clear_color: ClearColorConfig::None,

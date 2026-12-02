@@ -93,7 +93,7 @@ impl FontPool {
                 }
                 Some((handle, version)) => {
                     if let Some(mut image) = images.get_mut(&*handle) {
-                        image.data = Some(page.rgba_top_down());
+                        image.data = Some(page.rgba_for_upload());
                     }
                     *version = page.version;
                 }
@@ -105,7 +105,7 @@ impl FontPool {
                             depth_or_array_layers: 1,
                         },
                         TextureDimension::D2,
-                        page.rgba_top_down(),
+                        page.rgba_for_upload(),
                         TextureFormat::Rgba8UnormSrgb,
                         RenderAssetUsages::default(),
                     );

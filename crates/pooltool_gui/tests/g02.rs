@@ -1283,3 +1283,67 @@ fn colors_follow_the_node_and_transparency() {
         .entities[0];
     assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Hidden));
 }
+
+// ---------------------------------------------------------------------------
+// the orientation of uploaded images: Panda's uvs have v pointing up
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_font_page_is_uploaded_bottom_row_first_so_the_glyph_uvs_find_the_glyph() {
+    let mut font = load_font("default_font");
+    let a = assembler::assemble(&mut font, "T", &TextProps::default());
+    let quad = a.placed[0].glyph.quad.expect("T has a quad");
+    let page = font.get_page(quad.page).expect("the page");
+    let data = page.rgba_for_upload();
+    let (w, h) = (page.x_size as f32, page.y_size as f32);
+    // wgpu samples v = 0 at the first row of the data, u = 0 at the first column
+    let coverage = |v0: f32, v1: f32| -> u32 {
+        let (r0, r1) = ((v0 * h).floor() as usize, (v1 * h).ceil() as usize);
+        let (c0, c1) = (
+            (quad.uvs[0] * w).floor() as usize,
+            (quad.uvs[2] * w).ceil() as usize,
+        );
+        let mut sum = 0;
+        for r in r0..r1 {
+            for c in c0..c1 {
+                sum += u32::from(data[(r * page.x_size as usize + c) * 4 + 3]);
+            }
+        }
+        sum
+    };
+    // the quad's uvs: (u_left, v_bottom, u_right, v_top) with v_top the larger one
+    let (v_bottom, v_top) = (quad.uvs[1], quad.uvs[3]);
+    assert!(v_top > v_bottom);
+    let third = (v_top - v_bottom) / 3.0;
+    let top_bar = coverage(v_top - third, v_top);
+    let foot = coverage(v_bottom, v_bottom + third);
+    assert!(
+        top_bar > 0 && top_bar > foot * 2,
+        "the bar of a T is at the top: top {top_bar}, bottom {foot}"
+    );
+    // the same glyph read the other way round would be wrong
+    assert_eq!(data.len(), (page.x_size * page.y_size * 4) as usize);
+    assert!(data.chunks(4).all(|p| p[..3] == [255, 255, 255]));
+}
+
+#[test]
+fn a_texture_file_is_uploaded_bottom_row_first() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let dir = std::env::temp_dir().join(format!("pooltool_g02_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two_by_two.png");
+    let mut img = image::RgbaImage::new(2, 2);
+    img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255])); // top left: red
+    img.put_pixel(1, 0, image::Rgba([0, 255, 0, 255])); // top right: green
+    img.put_pixel(0, 1, image::Rgba([0, 0, 255, 255])); // bottom left: blue
+    img.put_pixel(1, 1, image::Rgba([9, 9, 9, 255])); // bottom right: grey
+    img.save(&path).unwrap();
+    let texture = load_texture(world, &path).unwrap();
+    let images = world.resource::<Assets<Image>>();
+    let data = images.get(&texture.handle).unwrap().data.clone().unwrap();
+    // the first row of the data is the bottom row of the picture (v = 0 at the bottom)
+    assert_eq!(&data[..8], &[0, 0, 255, 255, 9, 9, 9, 255]);
+    assert_eq!(&data[8..16], &[255, 0, 0, 255, 0, 255, 0, 255]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
