@@ -397,6 +397,9 @@ pub fn set_frame_style(world: &mut World, np: NodePath, state: usize, style: Fra
     }
     let old = std::mem::take(&mut item_mut(world, np).states[state].frame_node);
     old.remove_node(world);
+    // The Panda 1.11 build the oracle ran generates the new frame at once (a frame
+    // whose item has no frame yet draws nothing); `set_frame` only removes frames.
+    update_frame(world, np, state);
 }
 
 /// `get_frame_style(state)`.
@@ -619,8 +622,14 @@ pub fn set_focus(world: &mut World, np: NodePath, focus: bool) {
 /// the items below (Panda keeps those outside the graph). `include_self_states`
 /// starts the walk inside a state root.
 pub fn tight_bounds(world: &World, np: NodePath) -> Option<(Vec3, Vec3)> {
+    tight_bounds_rel(world, np, np)
+}
+
+/// [`tight_bounds`] of the subtree of `np`, measured in the frame of `rel`
+/// (`getTightBounds(rel)`).
+pub fn tight_bounds_rel(world: &World, np: NodePath, rel: NodePath) -> Option<(Vec3, Vec3)> {
     let meshes = world.get_resource::<Assets<Mesh>>()?;
-    let inverse = np.net_mat(world).inverse();
+    let inverse = rel.net_mat(world).inverse();
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let start = np.entity()?;

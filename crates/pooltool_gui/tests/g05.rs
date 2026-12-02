@@ -1,0 +1,596 @@
+//! Package G05: DirectGui widgets, `align_to`, `TextOverlay`.
+//!
+//! Rebuilds the widgets of `fixtures/gui/layout/widgets_*.json` (package O01, written
+//! by `oracle/gen_gui_layout.py` from Panda3D's own DirectGui) headless and compares
+//! the scene graph node by node: frames, state definitions, frame geometry, texts and
+//! the PGItem blocks. No window and no GPU.
+
+use bevy::asset::AssetPlugin;
+use bevy::prelude::*;
+use pooltool::testkit::fixtures::{Value, load_json};
+use pooltool::testkit::tol::Tol;
+use pooltool_gui::globals::Global;
+use pooltool_gui::panda::directgui::item::{self, PgKind, PgStateRoot};
+use pooltool_gui::panda::gui2d::{ChildSort, OnscreenTextState};
+use pooltool_gui::panda::text::assembler::Alignment;
+use pooltool_gui::panda::text::{FontId, FontPool, TextNodeData};
+use pooltool_gui::panda::{NodePath, PandaRuntimePlugin};
+
+pub fn gui_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        PandaRuntimePlugin,
+    ));
+    app.init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>();
+    app.init_resource::<FontPool>();
+    app
+}
+
+/// `ani.fonts.load_font(name)` with the menu's 90 pixels per unit for LABTSECW.
+pub fn font(world: &mut World, name: &str) -> FontId {
+    let font = pooltool_gui::fonts::load_font(world, Some(name)).expect("a known font");
+    if name == "LABTSECW" {
+        let mut pool = world.resource_mut::<FontPool>();
+        if pool.get(font).get_num_pages() == 0 {
+            assert!(pool.get_mut(font).set_pixels_per_unit(90.0));
+        }
+    }
+    font
+}
+
+fn f(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+}
+
+fn close(got: f32, want: &Value) -> bool {
+    Tol::GuiF32.accepts(f64::from(got), f(want))
+}
+
+// ---------------------------------------------------------------------------
+// the dump of a scene graph, in the order of oracle/gen_gui_layout.py
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Node,
+    State,
+    InState,
+}
+
+struct Dumped {
+    np: NodePath,
+    parent: i64,
+    kind: Kind,
+    state: usize,
+    /// The item a state definition belongs to.
+    item: Option<NodePath>,
+}
+
+fn sorted_children(world: &World, np: NodePath) -> Vec<NodePath> {
+    let mut keyed: Vec<(i32, usize, NodePath)> = np
+        .get_children(world)
+        .into_iter()
+        .filter(|c| {
+            c.entity()
+                .is_some_and(|e| world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none())
+        })
+        .enumerate()
+        .map(|(i, c)| {
+            (
+                c.entity()
+                    .and_then(|e| world.get::<ChildSort>(e).map(|s| s.0))
+                    .unwrap_or(0),
+                i,
+                c,
+            )
+        })
+        .collect();
+    keyed.sort_by_key(|&(s, i, _)| (s, i));
+    keyed.into_iter().map(|(_, _, c)| c).collect()
+}
+
+fn walk(
+    world: &World,
+    np: NodePath,
+    parent: i64,
+    kind: Kind,
+    state: usize,
+    item_np: Option<NodePath>,
+    out: &mut Vec<Dumped>,
+) {
+    let idx = out.len() as i64;
+    out.push(Dumped {
+        np,
+        parent,
+        kind,
+        state,
+        item: item_np,
+    });
+    let is_item = kind == Kind::Node && item::try_item(world, np).is_some();
+    let me_item = if is_item { Some(np) } else { item_np };
+    let mut states: Vec<(usize, NodePath)> = Vec::new();
+    for c in sorted_children(world, np) {
+        let e = c.entity().unwrap();
+        if let Some(sr) = world.get::<PgStateRoot>(e) {
+            states.push((sr.state, c));
+            continue;
+        }
+        let k = if kind == Kind::Node { Kind::Node } else { Kind::InState };
+        walk(world, c, idx, k, 0, me_item, out);
+    }
+    states.sort_by_key(|s| s.0);
+    for (s, root) in states {
+        let sidx = out.len() as i64;
+        out.push(Dumped {
+            np: root,
+            parent: idx,
+            kind: Kind::State,
+            state: s,
+            item: Some(np),
+        });
+        for c in sorted_children(world, root) {
+            walk_in_state(world, c, sidx, np, out);
+        }
+    }
+}
+
+fn walk_in_state(world: &World, np: NodePath, parent: i64, item_np: NodePath, out: &mut Vec<Dumped>) {
+    let idx = out.len() as i64;
+    out.push(Dumped {
+        np,
+        parent,
+        kind: Kind::InState,
+        state: 0,
+        item: Some(item_np),
+    });
+    for c in sorted_children(world, np) {
+        walk_in_state(world, c, idx, item_np, out);
+    }
+}
+
+fn type_name(world: &World, np: NodePath) -> &'static str {
+    let e = np.entity().unwrap();
+    if let Some(it) = world.get::<item::PgItem>(e) {
+        return match it.kind {
+            PgKind::Item => "PGItem",
+            PgKind::Button(_) => "PGButton",
+            PgKind::Entry(_) => "PGEntry",
+            PgKind::SliderBar(_) => "PGSliderBar",
+            PgKind::ScrollFrame(_) => "PGScrollFrame",
+        };
+    }
+    if world.get::<TextNodeData>(e).is_some() {
+        return "TextNode";
+    }
+    if world.get::<item::PgFrameGeom>(e).is_some() {
+        return "GeomNode";
+    }
+    if world.get::<item::ModelNode>(e).is_some() {
+        return "ModelNode";
+    }
+    if world
+        .get::<pooltool_gui::panda::gui2d::DrawSet>(e)
+        .is_some_and(|d| !d.entities.is_empty())
+    {
+        return "GeomNode";
+    }
+    "PandaNode"
+}
+
+fn mat_rows(m: Mat4) -> [[f32; 4]; 4] {
+    // Panda's matrices are row-vector matrices: the translation is the last row.
+    let c = m.to_cols_array_2d();
+    let mut r = [[0.0; 4]; 4];
+    for i in 0..4 {
+        for j in 0..4 {
+            r[i][j] = c[i][j];
+        }
+    }
+    r
+}
+
+fn vec3_of(v: &Value) -> [f32; 3] {
+    let a = v.as_array().unwrap();
+    [f(&a[0]) as f32, f(&a[1]) as f32, f(&a[2]) as f32]
+}
+
+/// Compares the live graph under `root` with the nodes of a fixture; returns the mismatches.
+fn compare(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str) -> Vec<String> {
+    realize_states(world, root);
+    let mut dumped = Vec::new();
+    walk(world, root, -1, Kind::Node, 0, None, &mut dumped);
+    let nodes = fx["nodes"].as_array().unwrap();
+    let mut bad = Vec::new();
+    if dumped.len() != nodes.len() {
+        bad.push(format!(
+            "{label}: {} nodes, fixture has {}",
+            dumped.len(),
+            nodes.len()
+        ));
+    }
+    let n = dumped.len().min(nodes.len());
+    for i in 0..n {
+        let d = &dumped[i];
+        let want = &nodes[i];
+        let name = d.np.get_name(world);
+        let ty = type_name(world, d.np);
+        let at = format!("{label}: node {i} ({}, {ty})", want["name"]);
+        let want_name = want["name"].as_str().unwrap();
+        let name_ok = name == want_name
+            || (want_name.is_empty() && ty == "TextNode")
+            || (d.kind == Kind::State && name == want_name);
+        if !name_ok {
+            bad.push(format!("{at}: name {name:?}"));
+        }
+        if want["type"].as_str().unwrap() != ty {
+            bad.push(format!("{at}: type {ty} != {}", want["type"]));
+            continue;
+        }
+        if want["parent"].as_i64().unwrap() != d.parent {
+            bad.push(format!("{at}: parent {} != {}", d.parent, want["parent"]));
+        }
+        // local transform
+        let pos = d.np.get_pos(world).to_array();
+        let sc = d.np.get_scale(world).to_array();
+        if d.kind != Kind::State {
+            let wp = want.get("pos").map(vec3_of).unwrap_or([0.0; 3]);
+            let ws = want.get("scale").map(vec3_of).unwrap_or([1.0; 3]);
+            for k in 0..3 {
+                if !Tol::GuiF32.accepts(f64::from(pos[k]), f64::from(wp[k])) {
+                    bad.push(format!("{at}: pos {pos:?} != {wp:?}"));
+                    break;
+                }
+            }
+            for k in 0..3 {
+                if !Tol::GuiF32.accepts(f64::from(sc[k]), f64::from(ws[k])) {
+                    bad.push(format!("{at}: scale {sc:?} != {ws:?}"));
+                    break;
+                }
+            }
+        }
+        // bounds
+        let bounds = match d.kind {
+            Kind::Node => {
+                if ty.starts_with("PG") {
+                    None
+                } else {
+                    item::tight_bounds_rel(world, d.np, a2d)
+                }
+            }
+            Kind::State => item::tight_bounds(world, d.np),
+            Kind::InState => item::tight_bounds_rel(world, d.np, d.item.map(state_root_of(world, d.np)).unwrap_or(d.np)),
+        };
+        match (&want["bounds"], bounds) {
+            (Value::Null, None) => {}
+            (Value::Array(w), Some((lo, hi))) => {
+                let wl = vec3_of(&w[0]);
+                let wh = vec3_of(&w[1]);
+                let ok = (0..3).all(|k| {
+                    Tol::GuiF32.accepts(f64::from(lo[k]), f64::from(wl[k]))
+                        && Tol::GuiF32.accepts(f64::from(hi[k]), f64::from(wh[k]))
+                });
+                if !ok {
+                    bad.push(format!("{at}: bounds {lo:?} {hi:?} != {w:?}"));
+                }
+                if let (Some(wa), Some(item_np)) = (want.get("bounds_a2d"), d.item) {
+                    let m = item_np.get_mat_of(world, a2d);
+                    let (mut mn, mut mx) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                    for x in [lo.x, hi.x] {
+                        for y in [lo.y, hi.y] {
+                            for z in [lo.z, hi.z] {
+                                let p = m.transform_point3(Vec3::new(x, y, z));
+                                mn = mn.min(p);
+                                mx = mx.max(p);
+                            }
+                        }
+                    }
+                    let al = vec3_of(&wa[0]);
+                    let ah = vec3_of(&wa[1]);
+                    let ok = (0..3).all(|k| {
+                        Tol::GuiF32.accepts(f64::from(mn[k]), f64::from(al[k]))
+                            && Tol::GuiF32.accepts(f64::from(mx[k]), f64::from(ah[k]))
+                    });
+                    if !ok {
+                        bad.push(format!("{at}: bounds_a2d {mn:?} {mx:?} != {wa}"));
+                    }
+                }
+            }
+            (w, g) => bad.push(format!("{at}: bounds {g:?} != {w}")),
+        }
+        // text
+        if let Some(t) = want.get("text") {
+            let (text, l, r, b, tp, align) = {
+                let data = world.get::<TextNodeData>(d.np.entity().unwrap()).unwrap();
+                (
+                    data.get_text().to_string(),
+                    data.get_left(),
+                    data.get_right(),
+                    data.get_bottom(),
+                    data.get_top(),
+                    data.props.align,
+                )
+            };
+            if text != t["text"].as_str().unwrap() {
+                bad.push(format!("{at}: text {text:?} != {}", t["text"]));
+            }
+            if let Some(wl) = t.get("left") {
+                for (nm, g, w) in [("left", l, wl), ("right", r, &t["right"]), ("bottom", b, &t["bottom"]), ("top", tp, &t["top"])] {
+                    if !close(g, w) {
+                        bad.push(format!("{at}: text {nm} {g} != {w}"));
+                    }
+                }
+            }
+            let wa = t["align"].as_i64().unwrap() as i32;
+            let mine = match align {
+                Alignment::Left => 0,
+                Alignment::Right => 1,
+                _ => 2,
+            };
+            if mine != wa {
+                bad.push(format!("{at}: align {align:?} != {wa}"));
+            }
+        }
+        // pg
+        if let Some(pg) = want.get("pg") {
+            let it = item::item(world, d.np);
+            let fr = it.frame;
+            let wf = pg["getFrame"].as_array().unwrap();
+            for k in 0..4 {
+                if !close(fr[k], &wf[k]) {
+                    bad.push(format!("{at}: frame {fr:?} != {}", pg["getFrame"]));
+                    break;
+                }
+            }
+            if it.active != pg["getActive"].as_bool().unwrap() {
+                bad.push(format!("{at}: active {}", it.active));
+            }
+            if it.state as i64 != pg["getState"].as_i64().unwrap() {
+                bad.push(format!("{at}: state {}", it.state));
+            }
+            if let Some(m) = want.get("to_a2d") {
+                let mine = mat_rows(d.np.get_mat_of(world, a2d));
+                let wm = m.as_array().unwrap();
+                'o: for r in 0..4 {
+                    for c in 0..4 {
+                        if !close(mine[r][c], &wm[r][c]) {
+                            bad.push(format!("{at}: to_a2d {mine:?} != {m}"));
+                            break 'o;
+                        }
+                    }
+                }
+            }
+        }
+        // geometry
+        if let Some(g) = want.get("geom")
+            && g.get("same_as").is_none()
+        {
+            let e = d.np.entity().unwrap();
+            if let Some(fg) = world.get::<item::PgFrameGeom>(e) {
+                let gs = g["geoms"].as_array().unwrap();
+                let geom = &fg.0;
+                if g["num_vertices"].as_u64().unwrap() as usize != geom.vertices.len() {
+                    bad.push(format!("{at}: {} vertices != {}", geom.vertices.len(), g["num_vertices"]));
+                } else if let Some(wv) = gs[0].get("vertex") {
+                    for (k, v) in wv.as_array().unwrap().iter().enumerate() {
+                        let w = vec3_of(v);
+                        let mine = geom.vertices[k];
+                        if !(0..3).all(|c| Tol::GuiF32.accepts(f64::from(mine[c]), f64::from(w[c]))) {
+                            bad.push(format!("{at}: vertex {k} {mine:?} != {w:?}"));
+                            break;
+                        }
+                    }
+                    if gs[0]["faces"].as_u64().unwrap() as usize != geom.num_faces() {
+                        bad.push(format!("{at}: faces {} != {}", geom.num_faces(), gs[0]["faces"]));
+                    }
+                    let want_col = gs[0].get("color").or(gs[0].get("color_all"));
+                    if let (Some(wc), Some(cols)) = (gs[0].get("color"), &geom.colors) {
+                        for (k, v) in wc.as_array().unwrap().iter().enumerate() {
+                            let a = v.as_array().unwrap();
+                            if !(0..4).all(|c| Tol::GuiF32.accepts(f64::from(cols[k][c]), f(&a[c]))) {
+                                bad.push(format!("{at}: color {k} {:?} != {v}", cols[k]));
+                                break;
+                            }
+                        }
+                    } else if let (Some(wc), None) = (gs[0].get("color_all"), &geom.colors) {
+                        let a = wc.as_array().unwrap();
+                        if !(0..4).all(|c| Tol::GuiF32.accepts(f64::from(geom.flat_color[c]), f(&a[c]))) {
+                            bad.push(format!("{at}: color_all {:?} != {wc}", geom.flat_color));
+                        }
+                    }
+                    let _ = want_col;
+                }
+            } else {
+                bad.push(format!("{at}: no frame geometry"));
+            }
+        }
+        let _ = OnscreenTextState {
+            scale: (1.0, 1.0),
+            pos: (0.0, 0.0),
+            roll: 0.0,
+            wordwrap: None,
+            may_change: true,
+        };
+        let _ = d.state;
+    }
+    bad
+}
+
+fn state_root_of(world: &World, np: NodePath) -> impl Fn(NodePath) -> NodePath + '_ {
+    // The root of the state definition the node sits in.
+    move |_| {
+        let mut cur = np;
+        loop {
+            let p = cur.get_parent(world);
+            if cur.entity().is_some_and(|e| world.get::<PgStateRoot>(e).is_some()) {
+                return cur;
+            }
+            if p.is_empty() {
+                return np;
+            }
+            cur = p;
+        }
+    }
+}
+
+fn report(bad: Vec<String>) {
+    assert!(
+        bad.is_empty(),
+        "{} mismatches, first: {:#?}",
+        bad.len(),
+        &bad[..bad.len().min(25)]
+    );
+}
+
+fn a2d_holder(world: &mut World) -> (NodePath, NodePath) {
+    let a2d = world.resource::<Global>().aspect2d;
+    let holder = a2d.attach_new_node(world, "sampler");
+    (a2d, holder)
+}
+
+/// Runs the frame sync twice (`boop(2)`).
+fn boop(world: &mut World) {
+    item::sync_pg_items(world);
+    item::sync_pg_items(world);
+}
+
+// ---------------------------------------------------------------------------
+// frames, labels, buttons
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::directgui::widget::{Relief, TextOptions, Widget, WidgetOptions};
+
+fn fixture(name: &str) -> Value {
+    load_json(&format!("gui/layout/{name}.json"))
+}
+
+#[test]
+fn widgets_frames() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    let reliefs = [
+        ("flat", Relief::Flat),
+        ("raised", Relief::Raised),
+        ("sunken", Relief::Sunken),
+        ("groove", Relief::Groove),
+        ("ridge", Relief::Ridge),
+        ("none", Relief::None),
+    ];
+    for (ri, (rname, relief)) in reliefs.iter().enumerate() {
+        for (bi, bw) in [(0.1_f32, 0.1_f32), (0.02, 0.02)].iter().enumerate() {
+            let mut o = WidgetOptions::frame().with_text(rname);
+            o.parent = Some(holder);
+            o.frame_size = Some([-0.2, 0.2, -0.12, 0.12]);
+            o.relief = *relief;
+            o.border_width = (bw.0, bw.1);
+            o.frame_color = vec![[0.8, 0.8, 0.8, 1.0]];
+            o.pos = Some(Vec3::new(-1.2 + 0.5 * ri as f32, 0.0, 0.5 - 0.5 * bi as f32));
+            Widget::new_frame(world, o);
+        }
+    }
+    boop(world);
+    let fx = fixture("widgets_frames");
+    report(compare(world, holder, &fx, a2d, "widgets_frames"));
+}
+
+#[test]
+fn widgets_label_button() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    let labtsecw = font(world, "LABTSECW");
+    let rgba = |c: [f32; 4]| c;
+    // DirectLabel(text="Label default", pos=(-1.0, 0, 0.8))
+    let mut o = WidgetOptions::label().with_text("Label default");
+    o.parent = Some(holder);
+    o.pos = Some(Vec3::new(-1.0, 0.0, 0.8));
+    Widget::new_label(world, o);
+    // Padded label
+    let mut o = WidgetOptions::label().with_text("Padded label");
+    o.parent = Some(holder);
+    o.text_options.align = Some(Alignment::Left);
+    o.scale = Some(Vec3::splat(0.07));
+    o.pad = (0.2, 0.2);
+    o.frame_color = vec![rgba([1.0, 1.0, 0.9, 0.8])];
+    o.pos = Some(Vec3::new(-1.0, 0.0, 0.6));
+    Widget::new_label(world, o);
+    // Menu label
+    let mut o = WidgetOptions::label().with_text("Menu label:");
+    o.parent = Some(holder);
+    o.scale = Some(Vec3::splat(0.07));
+    o.relief = Relief::None;
+    o.text_options = TextOptions {
+        fg: Some([0.1, 0.1, 0.1, 1.0]),
+        align: Some(Alignment::Left),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    o.pos = Some(Vec3::new(-1.0, 0.0, 0.4));
+    Widget::new_label(world, o);
+    // Two lines, sunken
+    let mut o = WidgetOptions::label().with_text("Two\nlines");
+    o.parent = Some(holder);
+    o.scale = Some(Vec3::splat(0.05));
+    o.relief = Relief::Sunken;
+    o.pos = Some(Vec3::new(0.3, 0.0, 0.7));
+    Widget::new_label(world, o);
+    // Default button
+    let mut o = WidgetOptions::button().with_text("Default button");
+    o.parent = Some(holder);
+    o.pos = Some(Vec3::new(-1.0, 0.0, 0.1));
+    Widget::new_button(world, o);
+    // text=("1", "1", "load", "1"), text_scale=0.6, scale=0.1, frameSize, frameColor
+    let mut o = WidgetOptions::button().with_state_texts(&["1", "1", "load", "1"]);
+    o.parent = Some(holder);
+    o.text_options.scale = Some((0.6, 0.6));
+    o.scale = Some(Vec3::splat(0.1));
+    o.frame_size = Some([-1.2, 1.2, -1.2, 1.2]);
+    o.frame_color = vec![[0.3, 0.6, 0.6, 1.0]];
+    o.pos = Some(Vec3::new(0.2, 0.0, 0.1));
+    Widget::new_button(world, o);
+    // No press effect
+    let mut o = WidgetOptions::button().with_text("No press effect");
+    o.parent = Some(holder);
+    o.press_effect = false;
+    o.scale = Some(Vec3::splat(0.07));
+    o.relief = Relief::None;
+    o.text_options = TextOptions {
+        font: Some(labtsecw),
+        align: Some(Alignment::Left),
+        ..Default::default()
+    };
+    o.pos = Some(Vec3::new(-1.0, 0.0, -0.2));
+    Widget::new_button(world, o);
+    // Disabled
+    let mut o = WidgetOptions::button().with_text("Disabled");
+    o.parent = Some(holder);
+    o.state_normal = false;
+    o.pos = Some(Vec3::new(-1.0, 0.0, -0.5));
+    Widget::new_button(world, o);
+    boop(world);
+    let fx = fixture("widgets_label_button");
+    report(compare(world, holder, &fx, a2d, "widgets_label_button"));
+}
+
+#[allow(dead_code)]
+fn unused(_: FontId) {}
+
+/// The dump calls `getStateDef(s)` for every state, which generates the frames.
+fn realize_states(world: &mut World, root: NodePath) {
+    let mut stack = vec![root];
+    while let Some(np) = stack.pop() {
+        if item::try_item(world, np).is_some() {
+            let n = item::item(world, np).states.len();
+            for s in 0..n {
+                if item::has_state_def(world, np, s) {
+                    item::get_state_def(world, np, s);
+                }
+            }
+        }
+        stack.extend(np.get_children(world));
+    }
+}
