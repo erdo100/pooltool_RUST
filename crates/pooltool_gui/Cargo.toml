@@ -1,0 +1,11 @@
+[package]
+name = "pooltool_gui"
+description = "The interactive 3D front end of pooltool_RUST: a port of pooltool.ani"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pooltool.workspace = true

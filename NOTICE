@@ -1,0 +1,18 @@
+pooltool_RUST
+Copyright 2026 pooltool_RUST contributors
+
+This product is a port of pooltool (https://github.com/ekiefl/pooltool),
+Copyright Evan Kiefl and the pooltool contributors, licensed under the
+Apache License, Version 2.0. The Rust source code is a translation of
+pooltool's Python source code; it has been modified in the sense of
+section 4(b) of the license: every file is a new Rust file derived from the
+Python module of the same name.
+
+The files under assets/ are copied unchanged from pooltool at the commit
+named in UPSTREAM.md:
+  assets/models/  from pooltool/models/   (runtime files only: .glb, .png, .jpeg)
+  assets/logo/    from pooltool/logo/     (.png only)
+  assets/fonts/   from pooltool/ani/fonts/
+The fonts keep their own licenses: Hack Nerd Font Mono (MIT License and
+Bitstream Vera License); LABTSECS.ttf and LABTSECW.ttf are redistributed as
+pooltool redistributes them.

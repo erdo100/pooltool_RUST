@@ -1,0 +1,16 @@
+[package]
+name = "run_pooltool"
+description = "The run-pooltool program of pooltool_RUST"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "run-pooltool"
+path = "src/main.rs"
+
+[dependencies]
+pooltool.workspace = true
+pooltool_gui.workspace = true

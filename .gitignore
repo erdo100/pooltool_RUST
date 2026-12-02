@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+
+# Oracle: Python environment, isolated pooltool config home, scratch output
+/oracle/.venv/
+/oracle/.home/
+/oracle/out/
+
+# Local screenshots and comparisons that are not reference data
+/screenshots/

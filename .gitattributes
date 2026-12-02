@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.glb binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ttf binary
+*.msgpack binary
+*.npy binary
