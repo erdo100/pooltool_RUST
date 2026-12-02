@@ -16,6 +16,7 @@
 //! | [`scene`] | `pooltool/ani/scene.py` and the `render.py` modules of the table, balls and cue |
 //! | [`simplepbr`] | the `panda3d-simplepbr` shader pipeline that `pooltool/ani/animate.py` installs |
 //! | [`gltf_scene`] | `panda3d-gltf`: loading `.glb` models and mapping their materials |
+//! | [`mipmaps`] | the mip chains Panda3D builds when it uploads a texture |
 //! | [`screenshot`] | `pooltool/ani/image/` (rendering a frame to a PNG) |
 //!
 //! Menus and the HUD (`pooltool/ani/menu`, `pooltool/ani/hud.py`) belong in a
@@ -27,6 +28,7 @@ pub mod camera;
 pub mod constants;
 pub mod environment;
 pub mod gltf_scene;
+pub mod mipmaps;
 pub mod panda;
 pub mod scene;
 pub mod screenshot;

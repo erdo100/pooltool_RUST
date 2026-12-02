@@ -6,13 +6,15 @@
 //! the same factors and textures (what panda3d-gltf hands simplepbr) and the
 //! light rig of the subtree the model hangs under.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use bevy::image::{ImageFilterMode, ImageSampler};
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 
 use crate::assets::scene_path;
 use crate::environment::{EnvironmentLights, LightSet};
+use crate::mipmaps::generate_mipmaps;
 use crate::panda::gltf_to_panda;
 use crate::simplepbr::SimplePbrMaterial;
 
@@ -22,6 +24,9 @@ pub struct PandaModel {
     pub light_set: LightSet,
     /// `setColorScale` / `setAlphaScale` of the model's node.
     pub color_scale: LinearRgba,
+    /// `tex.set_minfilter(SamplerState.FT_linear)`: plain bilinear minification,
+    /// no mipmaps (what `BallRender.init_sphere` does for ball textures).
+    pub linear_min_filter: bool,
 }
 
 /// Present on a model until its scene has been spawned and its materials replaced.
@@ -30,6 +35,7 @@ pub struct ModelLoading;
 
 #[derive(Resource, Default)]
 struct MaterialCache {
+    prepared_images: HashSet<AssetId<Image>>,
     map: HashMap<(AssetId<StandardMaterial>, LightSet, [u32; 4]), Handle<SimplePbrMaterial>>,
 }
 
@@ -54,6 +60,7 @@ pub fn spawn_model(
     transform: Transform,
     light_set: LightSet,
     color_scale: LinearRgba,
+    linear_min_filter: bool,
 ) -> Entity {
     let transform = Transform {
         rotation: transform.rotation * gltf_to_panda(),
@@ -65,6 +72,7 @@ pub fn spawn_model(
             PandaModel {
                 light_set,
                 color_scale,
+                linear_min_filter,
             },
             ModelLoading,
             WorldAssetRoot(asset_server.load(scene_path(relative_path))),
@@ -85,9 +93,9 @@ fn replace_materials(
     lights: Res<EnvironmentLights>,
     mut cache: ResMut<MaterialCache>,
     mut assets: ResMut<Assets<SimplePbrMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let root = ready.entity;
-    info!("scene ready: {root:?} is_model={}", models.get(root).is_ok());
     let Ok(model) = models.get(root) else {
         return;
     };
@@ -99,6 +107,29 @@ fn replace_materials(
         let Some(source) = standard_assets.get(handle.id()) else {
             continue;
         };
+        for texture in [
+            &source.base_color_texture,
+            &source.metallic_roughness_texture,
+            &source.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !cache.prepared_images.insert(texture.id()) {
+                continue;
+            }
+            let Some(mut image) = images.get_mut(texture.id()) else {
+                continue;
+            };
+            if model.linear_min_filter {
+                if let ImageSampler::Descriptor(descriptor) = &mut image.sampler {
+                    descriptor.min_filter = ImageFilterMode::Linear;
+                    descriptor.mipmap_filter = ImageFilterMode::Nearest;
+                }
+            } else {
+                generate_mipmaps(&mut image);
+            }
+        }
         let key = (
             handle.id(),
             model.light_set,
@@ -128,6 +159,5 @@ fn replace_materials(
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert(MeshMaterial3d(replacement));
     }
-    info!("replaced materials of {root:?}");
     commands.entity(root).remove::<ModelLoading>();
 }

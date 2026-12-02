@@ -205,6 +205,7 @@ fn setup_spike(
         Transform::default(),
         LightSet::Table,
         LinearRgba::WHITE,
+        false,
     );
     // Balls, shadows and the cue are parented to the table node in Python; the
     // table model is a leaf here, so they hang under a plain frame entity.
@@ -216,8 +217,8 @@ fn setup_spike(
 
     // Room and floor.
     let offset = Transform::from_translation(environment.offset);
-    spawn_model(&mut commands, assets, scene, "room", ROOM_MODEL, offset, LightSet::Room, LinearRgba::WHITE);
-    spawn_model(&mut commands, assets, scene, "floor", FLOOR_MODEL, offset, LightSet::Room, LinearRgba::WHITE);
+    spawn_model(&mut commands, assets, scene, "room", ROOM_MODEL, offset, LightSet::Room, LinearRgba::WHITE, false);
+    spawn_model(&mut commands, assets, scene, "floor", FLOOR_MODEL, offset, LightSet::Room, LinearRgba::WHITE, false);
 
     // Balls and their shadows (`BallRender.init_sphere`, `init_shadow`).
     for ball in BALLS {
@@ -235,6 +236,7 @@ fn setup_spike(
             },
             LightSet::Table,
             LinearRgba::WHITE,
+            true,
         );
         let shadow_path = format!("balls/{BALL_SET}/shadow.glb");
         for i in 0..SHADOW_LAYERS {
@@ -254,6 +256,7 @@ fn setup_spike(
                 },
                 LightSet::Table,
                 LinearRgba::new(1.0, 1.0, 1.0, (-(i as f32) / n).exp()),
+                false,
             );
         }
     }
@@ -272,6 +275,7 @@ fn setup_spike(
         },
         LightSet::Table,
         LinearRgba::WHITE,
+        false,
     );
 
     spawn_rig(&mut commands, table_frame, state, target);

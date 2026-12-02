@@ -22,6 +22,10 @@ use crate::gltf_scene::{ModelLoading, PandaModel};
 /// and the pipelines are compiled.
 const SETTLE_FRAMES: u32 = 60;
 
+/// Pipelines compile on background threads and a mesh is skipped until its
+/// pipeline is ready, so frames alone are not enough: also wait this long (seconds).
+const SETTLE_SECONDS: f32 = 4.0;
+
 /// Gives up after this many frames (about a minute at the headless frame rate).
 const GIVE_UP_FRAMES: u32 = 20_000;
 
@@ -51,6 +55,7 @@ struct ScreenshotJob {
     path: PathBuf,
     target: Handle<Image>,
     settled: u32,
+    ready_since: Option<f32>,
     elapsed: u32,
     requested: bool,
 }
@@ -62,6 +67,7 @@ impl Plugin for ScreenshotPlugin {
                 path: self.path.clone(),
                 target: self.target.clone(),
                 settled: 0,
+                ready_since: None,
                 elapsed: 0,
                 requested: false,
             })
@@ -74,6 +80,7 @@ fn request_screenshot(
     mut job: ResMut<ScreenshotJob>,
     models: Query<(), With<PandaModel>>,
     loading: Query<(), With<ModelLoading>>,
+    time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     job.elapsed += 1;
@@ -86,7 +93,8 @@ fn request_screenshot(
         return;
     }
     job.settled += 1;
-    if job.settled < SETTLE_FRAMES {
+    let since = *job.ready_since.get_or_insert(time.elapsed_secs());
+    if job.settled < SETTLE_FRAMES || time.elapsed_secs() - since < SETTLE_SECONDS {
         return;
     }
     job.requested = true;
