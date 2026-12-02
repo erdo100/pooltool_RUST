@@ -83,3 +83,37 @@ pub fn dgemm_3x3(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_dot_products_are_sequential() {
+        let x = [0.1, 0.2, 0.3];
+        let y = [0.4, 0.5, 0.6];
+        assert_eq!(ddot(&x, &y), (0.1 * 0.4 + 0.2 * 0.5) + 0.3 * 0.6);
+    }
+
+    #[test]
+    fn dot_product_of_a_full_block_uses_four_fma_accumulators() {
+        // NumPy 2.3.5: np.dot(np.arange(1, 17) * 0.1, np.arange(16, 0, -1) * 0.37)
+        // is 30.192, while the sequential sum is 30.191999999999997
+        let x: Vec<f64> = (1..=16).map(|i| i as f64 * 0.1).collect();
+        let y: Vec<f64> = (1..=16).rev().map(|i| i as f64 * 0.37).collect();
+        assert_eq!(ddot(&x, &y), 30.192);
+
+        // 20 elements: one block of 16 and a tail of 4 added one by one
+        let x: Vec<f64> = (1..=20).map(|i| i as f64 * 0.1).collect();
+        let y: Vec<f64> = (1..=20).rev().map(|i| i as f64 * 0.37).collect();
+        assert_eq!(ddot(&x, &y), 56.98);
+    }
+
+    #[test]
+    fn matrix_vector_product_of_identity_is_exact() {
+        let eye = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let v = [0.1, -2.5, 1e300];
+        assert_eq!(dgemv_3x3(&eye, &v), v);
+        assert_eq!(dgemm_3x3(&eye, &eye), eye);
+    }
+}

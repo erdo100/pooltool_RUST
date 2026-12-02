@@ -145,3 +145,174 @@ pub fn sqrt(z: Complex64) -> Complex64 {
 pub fn max(acc: f64, v: f64) -> f64 {
     if v > acc { v } else { acc }
 }
+
+// The expected values below were produced by numba 0.62.1 (`a / b`, `a * b`,
+// `np.sqrt(a)` on complex128 scalars in `@jit(nopython=True)` functions).
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn same(a: f64, b: f64) -> bool {
+        (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+    }
+
+    fn same_c(a: Complex64, b: Complex64) -> bool {
+        same(a.re, b.re) && same(a.im, b.im)
+    }
+
+    #[test]
+    fn division_matches_numba() {
+        let cases = [
+            (
+                Complex64::new(1.0, 2.0),
+                Complex64::new(3.0, -4.0),
+                Complex64::new(-0.2, 0.4),
+            ),
+            (
+                Complex64::new(1.0, 2.0),
+                Complex64::new(0.001, 5.0),
+                Complex64::new(0.4000399839984007, -0.19991999200320035),
+            ),
+            (
+                Complex64::new(-0.0, 3.0),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(0.0, 1.5),
+            ),
+            (
+                Complex64::new(f64::INFINITY, 1.0),
+                Complex64::new(2.0, 0.0),
+                Complex64::new(f64::INFINITY, f64::NAN),
+            ),
+            (
+                Complex64::new(1.0, 1.0),
+                Complex64::new(0.0, 3.0),
+                Complex64::new(0.3333333333333333, -0.3333333333333333),
+            ),
+            (
+                Complex64::new(1.0, 1.0),
+                Complex64::new(f64::NAN, 1.0),
+                Complex64::new(f64::NAN, f64::NAN),
+            ),
+            (
+                Complex64::new(1e300, 1e300),
+                Complex64::new(1e-300, 1e-300),
+                Complex64::new(f64::INFINITY, 0.0),
+            ),
+        ];
+        for (a, b, want) in cases {
+            assert!(
+                same_c(div(a, b), want),
+                "{a} / {b} = {} (numba: {want})",
+                div(a, b)
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "complex division by zero")]
+    fn division_by_zero_panics_like_numba_raises() {
+        div(Complex64::new(5.0, 6.0), Complex64::new(0.0, -0.0));
+    }
+
+    #[test]
+    fn multiplication_promotes_floats_to_complex() {
+        let cases = [
+            (
+                Complex64::new(2.0, 0.0),
+                Complex64::new(f64::INFINITY, 1.0),
+                Complex64::new(f64::INFINITY, f64::NAN),
+            ),
+            (
+                Complex64::new(-0.0, 0.0),
+                Complex64::new(1.0, 1.0),
+                Complex64::new(-0.0, 0.0),
+            ),
+            (
+                Complex64::new(1.0, 2.0),
+                Complex64::new(3.0, -4.0),
+                Complex64::new(11.0, 2.0),
+            ),
+            (
+                Complex64::new(0.1, 0.2),
+                Complex64::new(-0.3, 0.7),
+                Complex64::new(-0.16999999999999998, 0.009999999999999995),
+            ),
+        ];
+        for (a, b, want) in cases {
+            assert!(
+                same_c(mul(a, b), want),
+                "{a} * {b} = {} (numba: {want})",
+                mul(a, b)
+            );
+        }
+    }
+
+    /// Equal, or neighbors in the floating-point order: `hypot` comes from the C
+    /// library, whose last bit may differ between platforms.
+    fn within_one_ulp(a: f64, b: f64) -> bool {
+        same(a, b)
+            || (a.is_finite()
+                && b.is_finite()
+                && (a.to_bits() as i64 - b.to_bits() as i64).abs() <= 1)
+    }
+
+    #[test]
+    fn square_root_matches_numba() {
+        let cases = [
+            (Complex64::new(-4.0, 0.0), Complex64::new(0.0, 2.0)),
+            (Complex64::new(-4.0, -0.0), Complex64::new(0.0, -2.0)),
+            (Complex64::new(3.0, 4.0), Complex64::new(2.0, 1.0)),
+            (Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)),
+            (Complex64::new(-0.0, -0.0), Complex64::new(0.0, -0.0)),
+            (
+                Complex64::new(1e308, 1e308),
+                Complex64::new(1.09868411346781e+154, 2.2754493028111367e+153),
+            ),
+            (
+                Complex64::new(-1e-320, 5.0),
+                Complex64::new(1.5811388300841895, 1.5811388300841898),
+            ),
+            (
+                Complex64::new(f64::NAN, 1.0),
+                Complex64::new(f64::NAN, f64::NAN),
+            ),
+            (
+                Complex64::new(f64::INFINITY, 2.0),
+                Complex64::new(f64::INFINITY, 0.0),
+            ),
+            (
+                Complex64::new(f64::NEG_INFINITY, 2.0),
+                Complex64::new(0.0, f64::INFINITY),
+            ),
+            (
+                Complex64::new(1.0, f64::INFINITY),
+                Complex64::new(f64::INFINITY, f64::INFINITY),
+            ),
+            (
+                Complex64::new(2.0, f64::NAN),
+                Complex64::new(f64::NAN, f64::NAN),
+            ),
+            (
+                Complex64::new(0.3, -0.7),
+                Complex64::new(0.7285524382590421, -0.4804046786753803),
+            ),
+        ];
+        for (z, want) in cases {
+            let got = sqrt(z);
+            assert!(
+                within_one_ulp(got.re, want.re) && within_one_ulp(got.im, want.im),
+                "sqrt({z}) = {got} (numba: {want})"
+            );
+        }
+    }
+
+    #[test]
+    fn python_max_keeps_the_accumulator_unless_strictly_greater() {
+        assert_eq!(max(1.5, 2.5), 2.5);
+        assert_eq!(max(2.5, 1.5), 2.5);
+        // max(1.5, nan, 2.5) is 2.5 in Python: nan > 1.5 is false, then 2.5 > 1.5
+        assert_eq!(max(max(1.5, f64::NAN), 2.5), 2.5);
+        // a NaN accumulator is never replaced
+        assert!(max(f64::NAN, 3.0).is_nan());
+    }
+}

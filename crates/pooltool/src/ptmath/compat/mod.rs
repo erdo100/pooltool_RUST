@@ -10,5 +10,6 @@
 
 pub mod blas;
 pub mod numba;
+pub mod numpy;
 pub mod random;
 pub mod rotation;

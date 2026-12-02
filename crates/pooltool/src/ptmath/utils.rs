@@ -18,6 +18,7 @@
 //! * Python's exceptions become [`Result`]s (see [`super::error`]).
 
 use super::compat::blas;
+use super::compat::numpy;
 use super::compat::random;
 use super::compat::rotation::Rotation;
 use super::error::{NoSignChangeError, ParallelLinesError, ZeroDivisionError};
@@ -172,9 +173,9 @@ pub fn unit_vector_slow(vector: &[f64], handle_zero: bool) -> Vec<f64> {
 /// [`unit_vector_slow`] for a 2D array: every row is normalized separately.
 ///
 /// Upstream computes `np.linalg.norm(vector, axis=1, keepdims=True)`, which is
-/// `sqrt(add.reduce(vector * vector, axis=1))`: a plain left-to-right sum of the
-/// squares (verified against NumPy for row lengths 1 to 40). With `handle_zero`,
-/// rows whose norm is zero get the norm 1 and stay zero.
+/// `sqrt(add.reduce(vector * vector, axis=1))`: NumPy's pairwise summation of the
+/// squares ([`numpy::pairwise_sum`]; plain left-to-right below 8 columns). With
+/// `handle_zero`, rows whose norm is zero get the norm 1 and stay zero.
 pub fn unit_vector_slow_rows<const N: usize>(
     vectors: &[[f64; N]],
     handle_zero: bool,
@@ -182,10 +183,8 @@ pub fn unit_vector_slow_rows<const N: usize>(
     vectors
         .iter()
         .map(|row| {
-            let mut sum = 0.0;
-            for x in row {
-                sum += x * x;
-            }
+            let squares = row.map(|x| x * x);
+            let sum = numpy::pairwise_sum(&squares);
             let mut norm = sum.sqrt();
             if handle_zero && norm == 0.0 {
                 norm = 1.0;
