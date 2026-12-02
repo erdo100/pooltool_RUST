@@ -1,0 +1,22 @@
+{"meta":{"function":"Run.info(message, style) (rich output, no colour)","note":"","n_cases":20,"n_errors":0},"cases":[
+{"in":{"message":"hello","style":"cyan","width":200},"out":"* hello\n"},
+{"in":{"message":"hello","style":"cyan","width":80},"out":"* hello\n"},
+{"in":{"message":"hello","style":"red","width":200},"out":"* hello\n"},
+{"in":{"message":"hello","style":"red","width":80},"out":"* hello\n"},
+{"in":{"message":"","style":"cyan","width":200},"out":"* \n"},
+{"in":{"message":"","style":"cyan","width":80},"out":"* \n"},
+{"in":{"message":"","style":"red","width":200},"out":"* \n"},
+{"in":{"message":"","style":"red","width":80},"out":"* \n"},
+{"in":{"message":"Using config in /home/x/.config/pooltool","style":"cyan","width":200},"out":"* Using config in /home/x/.config/pooltool\n"},
+{"in":{"message":"Using config in /home/x/.config/pooltool","style":"cyan","width":80},"out":"* Using config in /home/x/.config/pooltool\n"},
+{"in":{"message":"Using config in /home/x/.config/pooltool","style":"red","width":200},"out":"* Using config in /home/x/.config/pooltool\n"},
+{"in":{"message":"Using config in /home/x/.config/pooltool","style":"red","width":80},"out":"* Using config in /home/x/.config/pooltool\n"},
+{"in":{"message":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","style":"cyan","width":200},"out":"* aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},
+{"in":{"message":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","style":"cyan","width":80},"out":"* \naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaaaaaaaaa\n"},
+{"in":{"message":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","style":"red","width":200},"out":"* aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},
+{"in":{"message":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","style":"red","width":80},"out":"* \naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaaaaaaaaa\n"},
+{"in":{"message":"two  spaces and\ttab","style":"cyan","width":200},"out":"* two  spaces and       tab\n"},
+{"in":{"message":"two  spaces and\ttab","style":"cyan","width":80},"out":"* two  spaces and       tab\n"},
+{"in":{"message":"two  spaces and\ttab","style":"red","width":200},"out":"* two  spaces and       tab\n"},
+{"in":{"message":"two  spaces and\ttab","style":"red","width":80},"out":"* two  spaces and       tab\n"}
+]}

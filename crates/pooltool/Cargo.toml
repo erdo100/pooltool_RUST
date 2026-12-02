@@ -20,3 +20,5 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 # data type is used; numba's complex multiply/divide/sqrt are re-implemented in
 # `ptmath::compat::numba` because num-complex's algorithms differ in rounding.
 num-complex = "0.4"
+# Resident set size of the process (`utils::get_total_memory_usage`, psutil's `rss`).
+memory-stats = "1"
