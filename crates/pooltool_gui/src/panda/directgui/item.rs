@@ -331,6 +331,10 @@ pub fn get_frame(world: &World, np: NodePath) -> [f32; 4] {
 pub fn set_frame(world: &mut World, np: NodePath, frame: [f32; 4]) {
     {
         let mut it = item_mut(world, np);
+        // `if (!_has_frame || _frame != frame)`: the same frame changes nothing
+        if it.has_frame && it.frame == frame {
+            return;
+        }
         it.has_frame = true;
         it.frame = frame;
     }

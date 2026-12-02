@@ -427,8 +427,8 @@ fn compare_with(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, la
                     }
                     let _ = want_col;
                 }
-            } else {
-                bad.push(format!("{at}: no frame geometry"));
+            } else if world.get::<pooltool_gui::panda::gui2d::DrawSet>(e).is_none() {
+                bad.push(format!("{at}: no geometry"));
             }
         }
         let _ = OnscreenTextState {
@@ -700,4 +700,106 @@ fn widgets_scrolled_frame_values() {
             },
         ));
     }
+}
+
+// ---------------------------------------------------------------------------
+// option menus
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::directgui::option_menu::OptionMenuOptions;
+use pooltool_gui::panda::directgui::widget::GuiImage;
+use pooltool_gui::panda::gui2d::{CardMaker, load_texture};
+
+/// `_load_image_as_plane(path)` of the menu code.
+fn load_image_as_plane(world: &mut World, file: &str) -> NodePath {
+    let path = pooltool::assets::model_dir().join("menu").join(file);
+    let tex = load_texture(world, &path).expect("a menu texture");
+    let (w, h) = (
+        tex.get_orig_file_x_size() as f32,
+        tex.get_orig_file_y_size() as f32,
+    );
+    let mut cm = CardMaker::new(&format!("<pooltool>/models/menu/{file} card"));
+    cm.set_frame(-w / 600.0, w / 600.0, -h / 600.0, h / 600.0);
+    let card = cm.generate(world);
+    card.set_texture(world, tex.handle.clone());
+    card
+}
+
+/// `MenuDropdown.create(...)`: the label and the option menu.
+fn make_dropdown(world: &mut World, parent: NodePath) -> (Widget, Widget) {
+    let labtsecw = font(world, "LABTSECW");
+    let mut l = WidgetOptions::label().with_text("Game Type:");
+    l.parent = Some(parent);
+    l.scale = Some(Vec3::splat(0.07));
+    l.relief = Relief::None;
+    l.text_options = TextOptions {
+        fg: Some([0.1, 0.1, 0.1, 1.0]),
+        align: Some(Alignment::Left),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    l.pos = Some(Vec3::new(-0.9, 0.0, 0.5));
+    let title = Widget::new_label(world, l);
+    let options: Vec<String> = ["Eight Ball", "Nine Ball", "Three Cushion", "Snooker", "Sum to Three"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let marker = load_image_as_plane(world, "dropdown_marker.png");
+    let mut o = OptionMenuOptions::default();
+    o.items = options;
+    o.initial_item = Some(1);
+    o.highlight_color = [0.65, 0.65, 0.65, 1.0];
+    o.base.parent = Some(parent);
+    o.base.scale = Some(Vec3::splat(0.07 * 0.8));
+    o.base.relief = Relief::Ridge;
+    o.base.text_options = TextOptions {
+        align: Some(Alignment::Left),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    o.base.pos = Some(Vec3::new(-0.1, 0.0, 0.5));
+    o.popup_marker.scale = Some(Vec3::splat(0.6));
+    o.popup_marker.relief = Relief::None;
+    o.popup_marker.image = Some(vec![Some(GuiImage::Node(marker))]);
+    o.item.pad = (0.2, 0.2);
+    let dd = Widget::new_option_menu(world, o);
+    dd.set_frame_color(world, &[[1.0, 1.0, 1.0, 0.3]]);
+    (title, dd)
+}
+
+fn make_option_menus(world: &mut World, holder: NodePath) -> (Widget, Widget) {
+    let (_, dd) = make_dropdown(world, holder);
+    let mut o = OptionMenuOptions::default();
+    o.items = ["alpha", "beta", "gamma"].iter().map(|s| s.to_string()).collect();
+    o.initial_item = Some(0);
+    o.base.parent = Some(holder);
+    o.base.pos = Some(Vec3::new(0.7, 0.0, 0.3));
+    let d2 = Widget::new_option_menu(world, o);
+    (dd, d2)
+}
+
+#[test]
+fn widgets_option_menu_closed() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    make_option_menus(world, holder);
+    boop(world);
+    let fx = fixture("widgets_option_menu_closed");
+    report(compare(world, holder, &fx, a2d, "option_menu_closed"));
+}
+
+#[test]
+fn widgets_option_menu_popup_open() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    let (dd, d2) = make_option_menus(world, holder);
+    boop(world);
+    dd.show_popup_menu(world);
+    dd.highlight_item(world, 1);
+    d2.show_popup_menu(world);
+    boop(world);
+    let fx = fixture("widgets_option_menu_popup_open");
+    report(compare(world, holder, &fx, a2d, "option_menu_popup_open"));
 }

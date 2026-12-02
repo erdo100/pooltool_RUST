@@ -309,6 +309,20 @@ impl Widget {
         options: WidgetOptions,
         extra: Extra,
     ) -> Widget {
+        let widget = Self::create_base(world, class, kind, options, extra);
+        widget.apply_options(world);
+        widget
+    }
+
+    /// The part of the constructor that runs before the option handlers:
+    /// the node, its state definitions and (for buttons) the press effect node.
+    pub fn create_base(
+        world: &mut World,
+        class: WidgetClass,
+        kind: PgKind,
+        options: WidgetOptions,
+        extra: Extra,
+    ) -> Widget {
         let parent = options
             .parent
             .unwrap_or_else(|| world.resource::<crate::globals::Global>().aspect2d);
@@ -345,7 +359,7 @@ impl Widget {
                 .insert(crate::panda::gui2d::ChildSort(1));
             state_nodes[1] = pe;
         }
-        let mut w = GuiWidget {
+        let w = GuiWidget {
             class,
             num_states,
             state_nodes,
@@ -360,17 +374,28 @@ impl Widget {
             f_init: true,
             extra,
         };
-        apply_state(world, np, &w.opts);
-        apply_frame_style_options(&mut w);
         if let Some(e) = np.entity() {
-            world.entity_mut(e).insert(w.clone());
+            world.entity_mut(e).insert(w);
         }
-        let widget = Widget(np);
-        // image, geom, text, in the order of the option handlers
-        widget.reinit_images(world);
-        widget.reinit_geoms(world);
-        widget.reinit_texts(world);
-        widget
+        Widget(np)
+    }
+
+    /// The option handlers of `initialiseoptions`: state, the frame style
+    /// options, then image, geom and text, in that order.
+    pub fn apply_options(&self, world: &mut World) {
+        let np = self.0;
+        let opts = widget(world, np).opts.clone();
+        apply_state(world, np, &opts);
+        self.reinit_images(world);
+        self.reinit_geoms(world);
+        self.reinit_texts(world);
+        {
+            let mut w = widget_mut(world, np);
+            apply_frame_style_options(&mut w);
+        }
+        // the `frameSize` handler runs once here and once more after `fInit` is
+        // cleared (`resetFrameSize`); the second call finds the same frame
+        self.set_frame_size(world, false);
     }
 
     /// The end of `__init__`: `frameInitialiseFunc` (the frame styles go to the
@@ -821,22 +846,13 @@ pub fn get_bounds(world: &mut World, np: NodePath, state: usize) -> [f32; 4] {
 }
 
 fn generic_set_frame_size(world: &mut World, np: NodePath, clear_frame: bool) {
-    let _ = clear_frame;
     let frame_type = widget(world, np).frame_styles[0].ty;
     let bw;
     if let Some(fs) = widget(world, np).opts.frame_size {
         widget_mut(world, np).bounds = fs;
         bw = (0.0, 0.0);
     } else {
-        // The frame of state 0 is taken away before the bounds are measured.
-        let had_frame = clear_frame && frame_type != FrameType::None;
-        if had_frame {
-            let n = item::item(world, np).states[0].frame_node;
-            n.remove_node(world);
-            item::item_mut(world, np).states[0].frame_node = NodePath::empty();
-            item::item_mut(world, np).states[0].frame_stale = true;
-        }
-        get_bounds(world, np, 0);
+        measure_without_frame(world, np, clear_frame, frame_type);
         bw = if frame_type_has_border(frame_type) {
             widget(world, np).opts.border_width
         } else {
@@ -849,6 +865,27 @@ fn generic_set_frame_size(world: &mut World, np: NodePath, clear_frame: bool) {
         np,
         [b[0] - bw.0, b[1] + bw.0, b[2] - bw.1, b[3] + bw.1],
     );
+}
+
+/// The middle of `setFrameSize`: the frame style is taken away so that the
+/// bounds measure the contents only (`fClearFrame`), and put back afterwards
+/// (which generates the frame again from the item's *current* frame).
+pub fn measure_without_frame(world: &mut World, np: NodePath, clear_frame: bool, frame_type: FrameType) {
+    if clear_frame && frame_type != FrameType::None {
+        let mut style = widget(world, np).frame_styles[0].clone();
+        style.ty = FrameType::None;
+        widget_mut(world, np).frame_styles[0] = style.clone();
+        set_frame_style(world, np, 0, style);
+        // To force an update of the button
+        item::get_state_def(world, np, 0);
+    }
+    get_bounds(world, np, 0);
+    if frame_type != FrameType::None {
+        let mut style = widget(world, np).frame_styles[0].clone();
+        style.ty = frame_type;
+        widget_mut(world, np).frame_styles[0] = style.clone();
+        set_frame_style(world, np, 0, style);
+    }
 }
 
 /// Marks the frame nodes as geometry for a dump or a test.

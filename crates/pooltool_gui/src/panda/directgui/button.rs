@@ -49,6 +49,18 @@ pub fn set_command_buttons(world: &mut World, np: NodePath) {
 
 /// `commandFunc(event)`: `command(*extraArgs)`.
 pub fn command_func(ctx: &mut crate::panda::Ctx, np: NodePath) {
+    let class = {
+        let world = ctx.world();
+        if !world.entities().contains(np.entity().expect("widget")) {
+            return;
+        }
+        widget(world, np).class
+    };
+    match class {
+        WidgetClass::CheckButton => return super::check_button::command_func(ctx, np),
+        WidgetClass::OptionMenu => return super::option_menu::command_func(ctx, np),
+        _ => {}
+    }
     let (command, args): (Option<Command>, Vec<EventParam>) = {
         let world = ctx.world();
         if !world.entities().contains(np.entity().expect("widget")) {
@@ -64,7 +76,7 @@ pub fn command_func(ctx: &mut crate::panda::Ctx, np: NodePath) {
 
 /// The scaling of the depressed state (`Mat4.translateMat(-c) * Mat4.scaleMat(0.98) * Mat4.translateMat(c)`
 /// in Panda's row convention).
-fn apply_press_effect(world: &mut World, np: NodePath) {
+pub fn apply_press_effect(world: &mut World, np: NodePath) {
     let b = get_bounds(world, np, 0);
     let center_x = (b[0] + b[1]) / 2.0;
     let center_z = (b[2] + b[3]) / 2.0;
