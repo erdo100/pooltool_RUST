@@ -36,6 +36,7 @@ GENERATORS = {
     "c06": "gen_c06",
     "c07": "gen_c07",
     "g01": "gen_g01",
+    "g02": "gen_g02",
     "g04": "gen_g04",
     "g06": "gen_g06",
     "g17": "gen_g17",
