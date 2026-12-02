@@ -82,6 +82,7 @@ pub mod menu;
 pub mod modes;
 pub mod objects;
 pub mod off_table;
+pub mod parity;
 pub mod playback;
 pub mod scene;
 pub mod simplepbr;
