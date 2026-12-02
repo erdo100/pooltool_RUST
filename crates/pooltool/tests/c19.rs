@@ -328,7 +328,7 @@ fn system_table(rel: &str, n: usize, detect: impl Fn(&System) -> Result<Event>) 
     assert_eq!(table.cases.len(), n);
     run_table(&table, |case| {
         let system = system_of(&case.input["system"]);
-        fixtures::check_outcome(case, detect(&system), |event, out| check_brief(event, out))
+        fixtures::check_outcome(case, detect(&system), check_brief)
     });
 }
 
