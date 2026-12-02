@@ -5,3 +5,5 @@
 pub mod balls;
 pub mod core;
 pub mod utils;
+
+pub use self::core::{_Snooker, Snooker};
