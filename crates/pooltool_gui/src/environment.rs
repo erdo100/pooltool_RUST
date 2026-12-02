@@ -120,12 +120,37 @@ impl Environment {
     pub fn spotlights(&self) -> Vec<GpuLight> {
         vec![
             // under bar #1
-            self.spot(Vec3::new(-4.0343, 0.83994, 0.97004), [-90.0, -95.0, 0.0], Some(2.0), 60.0),
-            self.spot(Vec3::new(-4.0343, -1.78035, 0.97004), [-90.0, -95.0, 0.0], Some(2.0), 60.0),
-            self.spot(Vec3::new(-4.0343, 3.18681, 0.97004), [-90.0, -95.0, 0.0], Some(2.0), 60.0),
+            self.spot(
+                Vec3::new(-4.0343, 0.83994, 0.97004),
+                [-90.0, -95.0, 0.0],
+                Some(2.0),
+                60.0,
+            ),
+            self.spot(
+                Vec3::new(-4.0343, -1.78035, 0.97004),
+                [-90.0, -95.0, 0.0],
+                Some(2.0),
+                60.0,
+            ),
+            self.spot(
+                Vec3::new(-4.0343, 3.18681, 0.97004),
+                [-90.0, -95.0, 0.0],
+                Some(2.0),
+                60.0,
+            ),
             // under bar #2
-            self.spot(Vec3::new(1.6281, -4.7401, 0.96149), [0.0, -95.0, 0.0], Some(2.0), 60.0),
-            self.spot(Vec3::new(3.0487, -4.7401, 0.96149), [0.0, -95.0, 0.0], Some(2.0), 60.0),
+            self.spot(
+                Vec3::new(1.6281, -4.7401, 0.96149),
+                [0.0, -95.0, 0.0],
+                Some(2.0),
+                60.0,
+            ),
+            self.spot(
+                Vec3::new(3.0487, -4.7401, 0.96149),
+                [0.0, -95.0, 0.0],
+                Some(2.0),
+                60.0,
+            ),
             // cues: `fov=(30, 30)`
             self.spot(
                 Vec3::new(0.068, -4.811 + 0.04, 2.2599 - 0.04),
@@ -178,5 +203,48 @@ impl Environment {
                 lights: table,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Environment {
+        Environment::new(
+            TableDims {
+                w: 0.9906,
+                l: 1.9812,
+                height: 0.708,
+            },
+            true,
+            true,
+        )
+    }
+
+    #[test]
+    fn rigs_have_the_light_counts_of_the_python_scene() {
+        let rigs = env().rigs(13);
+        // 4 point + 6 spot, and 4 point + 1 directional.
+        assert_eq!(rigs.room.lights.len(), 10);
+        assert_eq!(rigs.table.lights.len(), 5);
+        assert!((rigs.room.ambient - Vec3::splat(0.1)).length() < 1e-6);
+    }
+
+    #[test]
+    fn max_lights_truncates() {
+        assert_eq!(env().rigs(3).room.lights.len(), 3);
+    }
+
+    #[test]
+    fn spotlight_matches_panda_dump() {
+        // Values printed by a Python session for `slight_0`:
+        // world_pos (-3.539, 1.8305, 0.262), forward (-0.0872, 0, -0.9962).
+        let light = env().spotlights()[0];
+        let pos = crate::panda::panda_to_bevy().inverse() * light.position.truncate();
+        assert!((pos - Vec3::new(-3.539, 1.83054, 0.26204)).length() < 1e-3);
+        let dir = crate::panda::panda_to_bevy().inverse() * light.spot_direction.truncate();
+        assert!((dir - Vec3::new(-0.0871558, 0.0, -0.9961947)).length() < 1e-5);
+        assert!((light.attenuation.w - 30f32.to_radians().cos()).abs() < 1e-6);
     }
 }

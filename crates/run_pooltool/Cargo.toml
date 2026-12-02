@@ -12,5 +12,4 @@ name = "run-pooltool"
 path = "src/main.rs"
 
 [dependencies]
-pooltool.workspace = true
 pooltool_gui.workspace = true

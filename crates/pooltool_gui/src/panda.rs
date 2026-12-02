@@ -60,7 +60,7 @@ mod tests {
     #[test]
     fn frames_cancel_for_gltf() {
         let q = panda_to_bevy() * gltf_to_panda();
-        assert!(q.angle_between(Quat::IDENTITY) < 1e-6);
+        assert!(q.abs_diff_eq(Quat::IDENTITY, 1e-6));
     }
 
     #[test]

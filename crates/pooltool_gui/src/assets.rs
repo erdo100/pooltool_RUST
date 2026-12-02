@@ -15,12 +15,11 @@ pub fn asset_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("POOLTOOL_ASSETS") {
         return PathBuf::from(dir);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent().map(|p| p.join("assets")) {
-            if dir.is_dir() {
-                return dir;
-            }
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent().map(|p| p.join("assets"))
+        && dir.is_dir()
+    {
+        return dir;
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
 }

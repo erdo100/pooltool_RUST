@@ -48,34 +48,41 @@ impl Plugin for GltfScenePlugin {
     }
 }
 
+/// What `loader.loadModel(path)` and the node calls after it say about a model.
+#[derive(Debug, Clone)]
+pub struct ModelSpec<'a> {
+    pub name: &'a str,
+    /// Path below the model folder, e.g. `room/room.glb`.
+    pub path: &'a str,
+    /// The node's transform in Panda3D's frame; the y-up to z-up rotation of
+    /// the glTF importer is added by [`spawn_model`].
+    pub transform: Transform,
+    pub light_set: LightSet,
+    pub color_scale: LinearRgba,
+    pub linear_min_filter: bool,
+}
+
 /// `loader.loadModel(path)` plus `reparentTo`: spawns a model below `parent`.
-/// `transform` is the node's transform in Panda3D's frame; the y-up to z-up
-/// rotation of the glTF importer is added here.
 pub fn spawn_model(
     commands: &mut Commands,
     asset_server: &AssetServer,
     parent: Entity,
-    name: &str,
-    relative_path: &str,
-    transform: Transform,
-    light_set: LightSet,
-    color_scale: LinearRgba,
-    linear_min_filter: bool,
+    spec: ModelSpec,
 ) -> Entity {
     let transform = Transform {
-        rotation: transform.rotation * gltf_to_panda(),
-        ..transform
+        rotation: spec.transform.rotation * gltf_to_panda(),
+        ..spec.transform
     };
     let entity = commands
         .spawn((
-            Name::new(name.to_owned()),
+            Name::new(spec.name.to_owned()),
             PandaModel {
-                light_set,
-                color_scale,
-                linear_min_filter,
+                light_set: spec.light_set,
+                color_scale: spec.color_scale,
+                linear_min_filter: spec.linear_min_filter,
             },
             ModelLoading,
-            WorldAssetRoot(asset_server.load(scene_path(relative_path))),
+            WorldAssetRoot(asset_server.load(scene_path(spec.path))),
             transform,
         ))
         .id();
@@ -83,6 +90,7 @@ pub fn spawn_model(
     entity
 }
 
+#[allow(clippy::too_many_arguments)]
 fn replace_materials(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,

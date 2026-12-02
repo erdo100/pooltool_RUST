@@ -36,13 +36,18 @@ pub fn generate_mipmaps(image: &mut Image) -> bool {
         TextureFormat::Rgba8Unorm => false,
         _ => return false,
     };
-    if image.texture_descriptor.mip_level_count > 1 || image.texture_descriptor.size.depth_or_array_layers != 1 {
+    if image.texture_descriptor.mip_level_count > 1
+        || image.texture_descriptor.size.depth_or_array_layers != 1
+    {
         return false;
     }
     let Some(data) = image.data.as_mut() else {
         return false;
     };
-    let (mut w, mut h) = (image.texture_descriptor.size.width as usize, image.texture_descriptor.size.height as usize);
+    let (mut w, mut h) = (
+        image.texture_descriptor.size.width as usize,
+        image.texture_descriptor.size.height as usize,
+    );
     if data.len() != w * h * format.pixel_size().unwrap_or(4) {
         return false;
     }

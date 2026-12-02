@@ -3813,7 +3813,6 @@ name = "pooltool_gui"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "pooltool",
 ]
 
 [[package]]
@@ -4042,7 +4041,6 @@ dependencies = [
 name = "run_pooltool"
 version = "0.1.0"
 dependencies = [
- "pooltool",
  "pooltool_gui",
 ]
 

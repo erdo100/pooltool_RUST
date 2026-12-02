@@ -14,7 +14,7 @@ use bevy::app::{AppExit, ScheduleRunnerPlugin};
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 
 use crate::gltf_scene::{ModelLoading, PandaModel};
 
@@ -47,13 +47,15 @@ pub fn render_target(image: &Handle<Image>) -> RenderTarget {
 /// Screenshot mode: wait for the scene, save `target` to `path`, exit.
 pub struct ScreenshotPlugin {
     pub path: PathBuf,
-    pub target: Handle<Image>,
+    /// `Some`: the camera renders into this image and the app runs headless.
+    /// `None`: capture the primary window (the app keeps winit's event loop).
+    pub target: Option<Handle<Image>>,
 }
 
 #[derive(Resource)]
 struct ScreenshotJob {
     path: PathBuf,
-    target: Handle<Image>,
+    target: Option<Handle<Image>>,
     settled: u32,
     ready_since: Option<f32>,
     elapsed: u32,
@@ -62,16 +64,18 @@ struct ScreenshotJob {
 
 impl Plugin for ScreenshotPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
-            .insert_resource(ScreenshotJob {
-                path: self.path.clone(),
-                target: self.target.clone(),
-                settled: 0,
-                ready_since: None,
-                elapsed: 0,
-                requested: false,
-            })
-            .add_systems(Update, request_screenshot);
+        if self.target.is_some() {
+            app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
+        }
+        app.insert_resource(ScreenshotJob {
+            path: self.path.clone(),
+            target: self.target.clone(),
+            settled: 0,
+            ready_since: None,
+            elapsed: 0,
+            requested: false,
+        })
+        .add_systems(Update, request_screenshot);
     }
 }
 
@@ -98,8 +102,12 @@ fn request_screenshot(
         return;
     }
     job.requested = true;
+    let screenshot = match &job.target {
+        Some(image) => Screenshot::image(image.clone()),
+        None => Screenshot::primary_window(),
+    };
     commands
-        .spawn(Screenshot::image(job.target.clone()))
+        .spawn(screenshot)
         .observe(save_to_disk(job.path.clone()))
         .observe(exit_when_saved);
 }

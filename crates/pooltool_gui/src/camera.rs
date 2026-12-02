@@ -48,7 +48,11 @@ pub fn state_transforms(state: &CameraState) -> (Transform, Transform) {
     (
         Transform {
             translation: state.fixation_pos,
-            rotation: hpr_to_quat(state.fixation_hpr.x, state.fixation_hpr.y, state.fixation_hpr.z),
+            rotation: hpr_to_quat(
+                state.fixation_hpr.x,
+                state.fixation_hpr.y,
+                state.fixation_hpr.z,
+            ),
             scale: Vec3::ONE,
         },
         Transform {
@@ -81,10 +85,20 @@ pub fn spawn_rig(
 ) -> CameraRig {
     let (fixation_tf, node_tf) = state_transforms(state);
     let fixation = commands
-        .spawn((CameraFixation, Name::new("camera_fixation"), fixation_tf, Visibility::default()))
+        .spawn((
+            CameraFixation,
+            Name::new("camera_fixation"),
+            fixation_tf,
+            Visibility::default(),
+        ))
         .id();
     let node = commands
-        .spawn((CameraNode, Name::new("camera"), node_tf, Visibility::default()))
+        .spawn((
+            CameraNode,
+            Name::new("camera"),
+            node_tf,
+            Visibility::default(),
+        ))
         .id();
     let mut lens = commands.spawn((
         Name::new("camera_lens"),

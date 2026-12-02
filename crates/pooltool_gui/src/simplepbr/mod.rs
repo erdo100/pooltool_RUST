@@ -11,9 +11,9 @@
 //!   built-in tonemapping is switched off.
 
 use bevy::asset::embedded_asset;
+use bevy::core_pipeline::fullscreen_material::FullscreenMaterialPlugin;
 use bevy::pbr::MaterialPlugin;
 use bevy::prelude::*;
-use bevy::core_pipeline::fullscreen_material::FullscreenMaterialPlugin;
 
 pub mod lights;
 pub mod material;

@@ -21,16 +21,16 @@ use bevy::window::{ExitCondition, WindowResolution};
 use bevy::winit::WinitPlugin;
 
 use crate::assets::asset_dir;
-use crate::camera::{spawn_rig, CameraState};
+use crate::camera::{CameraState, spawn_rig};
 use crate::constants::{SHADOW_LAYERS, SHADOW_SCALE_START, SHADOW_SCALE_STOP};
 use crate::environment::{Environment, LightSet, TableDims};
-use crate::gltf_scene::{spawn_model, GltfScenePlugin};
+use crate::gltf_scene::{GltfScenePlugin, ModelSpec, spawn_model};
 use crate::panda::spawn_root;
-use crate::screenshot::{render_target, target_image, ScreenshotPlugin};
+use crate::screenshot::{ScreenshotPlugin, render_target, target_image};
 use crate::settings::Settings;
 use crate::simplepbr::SimplePbrPlugin;
 use crate::spike_data::{
-    SpikeCameraState, BALLS, CAMERA_STATES, CUE_POS, CUE_QUAT, TABLE_HEIGHT, TABLE_L, TABLE_W,
+    BALLS, CAMERA_STATES, CUE_POS, CUE_QUAT, SpikeCameraState, TABLE_HEIGHT, TABLE_L, TABLE_W,
 };
 
 const BALL_SET: &str = "pooltool_pocket";
@@ -44,6 +44,9 @@ const CUE_MODEL: &str = "cue/cue/cue.glb";
 pub struct SpikeArgs {
     /// Render one frame to this PNG and exit; otherwise open a window.
     pub screenshot: Option<PathBuf>,
+    /// With `--window-screenshot <path>`: open a window, save what it shows, exit
+    /// (checks that the window path stores the same bytes as the image path).
+    pub window_screenshot: Option<PathBuf>,
     /// Name of one of [`CAMERA_STATES`].
     pub camera: String,
     pub size: (u32, u32),
@@ -54,6 +57,7 @@ impl Default for SpikeArgs {
         let system = crate::settings::SystemConfig::default();
         Self {
             screenshot: None,
+            window_screenshot: None,
             camera: "offcenter".into(),
             size: (system.window_width, system.window_height()),
         }
@@ -61,7 +65,7 @@ impl Default for SpikeArgs {
 }
 
 impl SpikeArgs {
-    /// `--screenshot <path>`, `--camera <name>`, `--size <w>x<h>`.
+    /// `--screenshot <path>`, `--window-screenshot <path>`, `--camera <name>`, `--size <w>x<h>`.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut out = Self::default();
         let mut args = args.into_iter();
@@ -69,6 +73,9 @@ impl SpikeArgs {
             let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}"));
             match arg.as_str() {
                 "--screenshot" => out.screenshot = Some(PathBuf::from(value("a path")?)),
+                "--window-screenshot" => {
+                    out.window_screenshot = Some(PathBuf::from(value("a path")?))
+                }
                 "--camera" => out.camera = value("a camera state name")?,
                 "--size" => {
                     let text = value("WIDTHxHEIGHT")?;
@@ -101,7 +108,11 @@ fn camera_state(name: &str) -> Option<CameraState> {
 pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
     let state = camera_state(&args.camera).ok_or_else(|| {
         let names: Vec<_> = CAMERA_STATES.iter().map(|s| s.name).collect();
-        format!("unknown camera state {:?}; known: {}", args.camera, names.join(", "))
+        format!(
+            "unknown camera state {:?}; known: {}",
+            args.camera,
+            names.join(", ")
+        )
     })?;
     let settings = Settings::default();
 
@@ -128,8 +139,8 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
         app.add_plugins(plugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "pooltool".into(),
-                resolution: WindowResolution::new(args.size.0, args.size.1)
-                    .with_scale_factor_override(1.0),
+                resolution:
+                    WindowResolution::new(args.size.0, args.size.1).with_scale_factor_override(1.0),
                 ..default()
             }),
             ..default()
@@ -158,7 +169,12 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
     if let Some((path, handle)) = &target {
         app.add_plugins(ScreenshotPlugin {
             path: path.clone(),
-            target: handle.clone(),
+            target: Some(handle.clone()),
+        });
+    } else if let Some(path) = &args.window_screenshot {
+        app.add_plugins(ScreenshotPlugin {
+            path: path.clone(),
+            target: None,
         });
     }
 
@@ -170,6 +186,24 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
     .add_systems(Startup, setup_spike);
     app.run();
     Ok(())
+}
+
+fn model<'a>(
+    name: &'a str,
+    path: &'a str,
+    transform: Transform,
+    light_set: LightSet,
+    color_scale: LinearRgba,
+    linear_min_filter: bool,
+) -> ModelSpec<'a> {
+    ModelSpec {
+        name,
+        path,
+        transform,
+        light_set,
+        color_scale,
+        linear_min_filter,
+    }
 }
 
 #[derive(Resource)]
@@ -191,91 +225,116 @@ fn setup_spike(
     let target = setup.target.clone();
     let render = spawn_root(&mut commands);
     let scene = commands
-        .spawn((Name::new("scene"), Transform::default(), Visibility::default()))
+        .spawn((
+            Name::new("scene"),
+            Transform::default(),
+            Visibility::default(),
+        ))
         .id();
     commands.entity(render).add_child(scene);
 
-    // The table node and what hangs under it.
-    let table = spawn_model(
+    // Balls, shadows, the cue and the camera rig are parented to the table node
+    // in Python. The table model is a leaf here, so they hang under a plain
+    // frame entity beside it.
+    let table_frame = commands
+        .spawn((
+            Name::new("table_frame"),
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    commands.entity(scene).add_child(table_frame);
+
+    spawn_model(
         &mut commands,
         assets,
         scene,
-        "table",
-        TABLE_MODEL,
-        Transform::default(),
-        LightSet::Table,
-        LinearRgba::WHITE,
-        false,
+        model(
+            "table",
+            TABLE_MODEL,
+            Transform::default(),
+            LightSet::Table,
+            LinearRgba::WHITE,
+            false,
+        ),
     );
-    // Balls, shadows and the cue are parented to the table node in Python; the
-    // table model is a leaf here, so they hang under a plain frame entity.
-    let table_frame = commands
-        .spawn((Name::new("table_frame"), Transform::default(), Visibility::default()))
-        .id();
-    commands.entity(scene).add_child(table_frame);
-    let _ = table;
 
     // Room and floor.
     let offset = Transform::from_translation(environment.offset);
-    spawn_model(&mut commands, assets, scene, "room", ROOM_MODEL, offset, LightSet::Room, LinearRgba::WHITE, false);
-    spawn_model(&mut commands, assets, scene, "floor", FLOOR_MODEL, offset, LightSet::Room, LinearRgba::WHITE, false);
+    for (name, path) in [("room", ROOM_MODEL), ("floor", FLOOR_MODEL)] {
+        spawn_model(
+            &mut commands,
+            assets,
+            scene,
+            model(name, path, offset, LightSet::Room, LinearRgba::WHITE, false),
+        );
+    }
 
     // Balls and their shadows (`BallRender.init_sphere`, `init_shadow`).
+    let shadow_path = format!("balls/{BALL_SET}/shadow.glb");
     for ball in BALLS {
         let ball_path = format!("balls/{BALL_SET}/{}.glb", ball.id);
+        let ball_tf = Transform {
+            translation: Vec3::from(ball.pos),
+            rotation: Quat::from_array(ball.quat),
+            scale: Vec3::ONE,
+        };
         spawn_model(
             &mut commands,
             assets,
             table_frame,
-            &format!("ball_{}", ball.id),
-            &ball_path,
-            Transform {
-                translation: Vec3::from(ball.pos),
-                rotation: Quat::from_array(ball.quat),
-                scale: Vec3::ONE,
-            },
-            LightSet::Table,
-            LinearRgba::WHITE,
-            true,
+            model(
+                &format!("ball_{}", ball.id),
+                &ball_path,
+                ball_tf,
+                LightSet::Table,
+                LinearRgba::WHITE,
+                true,
+            ),
         );
-        let shadow_path = format!("balls/{BALL_SET}/shadow.glb");
+        let n = SHADOW_LAYERS as f32;
         for i in 0..SHADOW_LAYERS {
-            let n = SHADOW_LAYERS as f32;
             let scale = SHADOW_SCALE_START
                 + (SHADOW_SCALE_STOP - SHADOW_SCALE_START) * i as f32 / (n - 1.0);
+            let layer_tf = Transform {
+                translation: Vec3::new(ball.pos[0], ball.pos[1], 0.0005 * (1.0 - i as f32 / n)),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::splat(scale),
+            };
             spawn_model(
                 &mut commands,
                 assets,
                 table_frame,
-                &format!("shadow_{}_{i}", ball.id),
-                &shadow_path,
-                Transform {
-                    translation: Vec3::new(ball.pos[0], ball.pos[1], 0.0005 * (1.0 - i as f32 / n)),
-                    rotation: Quat::IDENTITY,
-                    scale: Vec3::splat(scale),
-                },
-                LightSet::Table,
-                LinearRgba::new(1.0, 1.0, 1.0, (-(i as f32) / n).exp()),
-                false,
+                model(
+                    &format!("shadow_{}_{i}", ball.id),
+                    &shadow_path,
+                    layer_tf,
+                    LightSet::Table,
+                    LinearRgba::new(1.0, 1.0, 1.0, (-(i as f32) / n).exp()),
+                    false,
+                ),
             );
         }
     }
 
     // The cue (`CueRender.init_model`), posed by `pose_cue`.
+    let cue_tf = Transform {
+        translation: Vec3::from(CUE_POS),
+        rotation: Quat::from_array(CUE_QUAT),
+        scale: Vec3::ONE,
+    };
     spawn_model(
         &mut commands,
         assets,
         table_frame,
-        "cue_stick_model",
-        CUE_MODEL,
-        Transform {
-            translation: Vec3::from(CUE_POS),
-            rotation: Quat::from_array(CUE_QUAT),
-            scale: Vec3::ONE,
-        },
-        LightSet::Table,
-        LinearRgba::WHITE,
-        false,
+        model(
+            "cue_stick_model",
+            CUE_MODEL,
+            cue_tf,
+            LightSet::Table,
+            LinearRgba::WHITE,
+            false,
+        ),
     );
 
     spawn_rig(&mut commands, table_frame, state, target);

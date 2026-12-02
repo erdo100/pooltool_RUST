@@ -3,9 +3,9 @@
 
 use bevy::core_pipeline::fullscreen_material::FullscreenMaterial;
 use bevy::prelude::*;
+use bevy::render::RenderApp;
 use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::ShaderType;
-use bevy::render::RenderApp;
 use bevy::shader::ShaderRef;
 
 /// `embedded://` path of `shaders/tonemap.wesl`.

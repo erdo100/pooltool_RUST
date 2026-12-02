@@ -6,7 +6,7 @@
 //!     --screenshot out.png --camera offcenter --size 1400x875
 //! ```
 
-use pooltool_gui::scene::{run_spike, SpikeArgs};
+use pooltool_gui::scene::{SpikeArgs, run_spike};
 
 fn main() {
     let args = match SpikeArgs::from_args(std::env::args().skip(1)) {
