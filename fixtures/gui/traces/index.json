@@ -1,0 +1,837 @@
+{
+ "format": 1,
+ "dt": 0.022222222222222223,
+ "mouse_read_step": 1e-05,
+ "window": [
+  1400,
+  875
+ ],
+ "scenarios": [
+  {
+   "name": "menu_gui",
+   "kind": "game",
+   "description": "Main menu, settings menu and game setup menu through widget events; the settings the menu writes (frame rate, checkboxes, dropdowns); Start Game button into aim mode.",
+   "frames_run": 90,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "menu_gui.json"
+  },
+  {
+   "name": "menu_escape_quit",
+   "kind": "game",
+   "description": "n into a game and escape back to the main menu; a click in the menu; escape in the menu quits the program (SystemExit inside a task).",
+   "frames_run": 23,
+   "ended_by": "exit",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "menu_escape_quit.json"
+  },
+  {
+   "name": "aim_controls",
+   "kind": "game",
+   "description": "Aim mode: mouse and key rotation (j, k, fine control f), raise head t, zoom mouse1, english e, elevation b, power x, help h, introspect i; HUD texts follow.",
+   "frames_run": 130,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "aim_controls.json"
+  },
+  {
+   "name": "shot_cycle",
+   "kind": "game",
+   "description": "A shot at low power: aim, calculate, shot; pause, scrub, fine scrub, speeds, restart, move, zoom, rotate, help, introspect, next/previous shot, advance, previous shot from aim, undo with z, escape.",
+   "frames_run": 206,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "shot_cycle.json"
+  },
+  {
+   "name": "stroke",
+   "kind": "game",
+   "description": "Stroke mode: s held and released without a stroke, then a full stroke with the mouse (backstroke, forward, strike -> calculate -> shot -> aim).",
+   "frames_run": 347,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "stroke.json"
+  },
+  {
+   "name": "calculate_keys",
+   "kind": "game",
+   "description": "Calculate mode held open for 30 frames: zoom, move, a, h, rotation after the 0.3 s downtime, the 'Calculating shot...' overlay after 0.25 s, then the shot.",
+   "frames_run": 57,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 30,
+   "file": "calculate_keys.json"
+  },
+  {
+   "name": "calculate_escape",
+   "kind": "game",
+   "description": "Escape in calculate mode while the simulation task is still queued.",
+   "frames_run": 63,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 30,
+   "file": "calculate_escape.json"
+  },
+  {
+   "name": "view_mode",
+   "kind": "game",
+   "description": "View mode: move, rotate, zoom, elevation/english/power with hide_cue on release, help, introspect, stroke and back, a to aim, g and c from view, q into the broken pick-ball mode (the task raises NotImplementedError; D4 of CONTRACT.md 12.2 replaces the crash).",
+   "frames_run": 92,
+   "ended_by": "exception",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "view_mode.json"
+  },
+  {
+   "name": "view_shots",
+   "kind": "game",
+   "description": "Shots taken from view mode (space), the playback ending into aim, then p-up in view (previous shot, no rebuild) and escape in view.",
+   "frames_run": 203,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "view_shots.json"
+  },
+  {
+   "name": "pick_ball_aim",
+   "kind": "game",
+   "description": "q in aim mode: pick-ball mode is entered and its task raises NotImplementedError.",
+   "frames_run": 9,
+   "ended_by": "exception",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "pick_ball_aim.json"
+  },
+  {
+   "name": "cam_slots",
+   "kind": "game",
+   "description": "Camera slots: 1 saves and 2 loads with the pointer over a slot button when the key is released; cam_load rewrites aim to view; empty slot; escape inside cam_save does nothing.",
+   "frames_run": 64,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "cam_slots.json"
+  },
+  {
+   "name": "cam_slots_shot",
+   "kind": "game",
+   "description": "Camera slots from shot mode.",
+   "frames_run": 46,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "cam_slots_shot.json"
+  },
+  {
+   "name": "cam_load_escape",
+   "kind": "game",
+   "description": "Escape inside cam_load mode does nothing; releasing 2 leaves the mode (aim becomes view).",
+   "frames_run": 25,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "cam_load_escape.json"
+  },
+  {
+   "name": "menu_fps_error",
+   "kind": "game",
+   "description": "Frame rate entry with a non-numeric value: the wrapper in settings.py raises before the entry's own error handling (inventory quirk 2); the exception leaves the event handler.",
+   "frames_run": 8,
+   "ended_by": "exception",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "menu_fps_error.json"
+  },
+  {
+   "name": "menu_n_in_entry",
+   "kind": "game",
+   "description": "Q-GU15: the key n typed into a focused entry. Panda's MouseWatcher does not suppress key events while a PGEntry has focus (PGMouseWatcherBackground has no suppress flags, DirectEntry suppressKeys is 0), so the event n is thrown and the menu starts the game. The trace delivers the event; whether Panda throws it is established from the Panda3D sources (README).",
+   "frames_run": 18,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "menu_n_in_entry.json"
+  },
+  {
+   "name": "ball_in_hand_free",
+   "kind": "game",
+   "description": "Ball in hand in free play (nobody enforces rules, any ball movable): select, place invalid (overlap message and its 1.5 s reset task), place valid, release g.",
+   "frames_run": 52,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "ball_in_hand_free.json"
+  },
+  {
+   "name": "ball_in_hand_nine",
+   "kind": "game",
+   "description": "Nine ball with rules: the cue ball is the only movable ball, so g goes straight to placement; one click places it and leaves the mode; escape inside the mode.",
+   "frames_run": 24,
+   "ended_by": "exception",
+   "settings": {
+    "gameplay": {
+     "game_type": "Nine Ball",
+     "enforce_rules": true
+    }
+   },
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "ball_in_hand_nine.json"
+  },
+  {
+   "name": "call_shot_eight",
+   "kind": "game",
+   "description": "Eight ball with rules: c on the break (not required), a first shot, then the shot must be called: space refused, stroke message, ball call, pocket call, then the shot is allowed.",
+   "frames_run": 332,
+   "ended_by": "frames",
+   "settings": {
+    "gameplay": {
+     "game_type": "Eight Ball",
+     "enforce_rules": true
+    }
+   },
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "call_shot_eight.json"
+  },
+  {
+   "name": "purgatory",
+   "kind": "game",
+   "description": "Window events: focus loss in the menu (ignored), resize that window_task corrects, focus loss in aim (purgatory), regaining focus without a click, the click that resumes.",
+   "frames_run": 39,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "purgatory.json"
+  },
+  {
+   "name": "purgatory_calculate",
+   "kind": "game",
+   "description": "Focus loss while the simulation runs; the click re-enters calculate mode without arguments, which queues the simulation again (inventory quirk 16).",
+   "frames_run": 69,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 30,
+   "file": "purgatory_calculate.json"
+  },
+  {
+   "name": "quit_flows",
+   "kind": "game",
+   "description": "Escape in aim, view, shot and stroke mode; after each, n starts a new game (the old multisystem was reset by close-scene).",
+   "frames_run": 75,
+   "ended_by": "frames",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "quit_flows.json"
+  },
+  {
+   "name": "call_shot_escape",
+   "kind": "game",
+   "description": "Escape inside call-shot mode (free play: calling not required).",
+   "frames_run": 15,
+   "ended_by": "exception",
+   "settings": {},
+   "setup": null,
+   "sim_delay_frames": 0,
+   "file": "call_shot_escape.json"
+  },
+  {
+   "name": "game_over",
+   "kind": "game",
+   "description": "Q-GU12: nine ball with rules, only the cue ball and the 9 ball left; the 9 goes into the corner pocket, the shot ends and ShotMode.exit changes into game_over inside the change to aim. Setup: Game.attach_system / attach_ruleset before enter-game.",
+   "frames_run": 329,
+   "ended_by": "frames",
+   "settings": {
+    "gameplay": {
+     "game_type": "Nine Ball",
+     "enforce_rules": true
+    }
+   },
+   "setup": "game_over",
+   "sim_delay_frames": 0,
+   "file": "game_over.json"
+  },
+  {
+   "name": "viewer_single",
+   "kind": "viewer",
+   "description": "ShotViewer.show() with one simulated shot (the library's example): looping playback, pause, scrub, speed, restart, move, zoom, rotate, keys that are not bound in view_only, escape closes the scene and stops the viewer.",
+   "frames_run": 102,
+   "ended_by": "stop",
+   "settings": {},
+   "setup": "single",
+   "sim_delay_frames": 0,
+   "file": "viewer_single.json"
+  },
+  {
+   "name": "viewer_multi",
+   "kind": "viewer",
+   "description": "ShotViewer.show() with a MultiSystem of three shots: n and p, parallel mode with enter, playback keys in parallel mode, escape.",
+   "frames_run": 82,
+   "ended_by": "stop",
+   "settings": {},
+   "setup": "multi",
+   "sim_delay_frames": 0,
+   "file": "viewer_multi.json"
+  }
+ ],
+ "coverage": [
+  {
+   "row": "000 menu | `escape` / `escape-up`",
+   "scenarios": [
+    "calculate_escape",
+    "cam_slots_shot",
+    "game_over",
+    "menu_escape_quit",
+    "menu_gui",
+    "quit_flows",
+    "shot_cycle",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "001 menu | `n` / `n-up`",
+   "scenarios": [
+    "aim_controls",
+    "ball_in_hand_free",
+    "ball_in_hand_nine",
+    "calculate_escape",
+    "calculate_keys",
+    "call_shot_eight",
+    "call_shot_escape",
+    "cam_load_escape",
+    "cam_slots",
+    "cam_slots_shot",
+    "game_over",
+    "menu_escape_quit",
+    "menu_n_in_entry",
+    "pick_ball_aim",
+    "purgatory",
+    "purgatory_calculate",
+    "quit_flows",
+    "shot_cycle",
+    "stroke",
+    "view_mode",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "002 menu | `wheel_up`",
+   "scenarios": [
+    "menu_gui"
+   ]
+  },
+  {
+   "row": "003 menu | `wheel_down`",
+   "scenarios": [
+    "menu_gui"
+   ]
+  },
+  {
+   "row": "004 menu | `mouse1-up`",
+   "scenarios": [
+    "menu_escape_quit",
+    "menu_gui"
+   ]
+  },
+  {
+   "row": "005 menu | mouse hover/click",
+   "scenarios": [
+    "cam_slots",
+    "cam_slots_shot",
+    "menu_fps_error",
+    "menu_gui",
+    "menu_n_in_entry"
+   ]
+  },
+  {
+   "row": "006 aim | `escape`",
+   "scenarios": [
+    "game_over",
+    "menu_escape_quit",
+    "quit_flows",
+    "shot_cycle"
+   ]
+  },
+  {
+   "row": "007 aim | `f`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "008 aim | `t`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "009 aim | `mouse1`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "010 aim | `j`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "011 aim | `k`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "012 aim | `s`",
+   "scenarios": [
+    "call_shot_eight",
+    "quit_flows",
+    "stroke"
+   ]
+  },
+  {
+   "row": "013 aim | `v`",
+   "scenarios": [
+    "quit_flows",
+    "view_mode",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "014 aim | `1`",
+   "scenarios": [
+    "cam_slots"
+   ]
+  },
+  {
+   "row": "015 aim | `2`",
+   "scenarios": [
+    "cam_load_escape",
+    "cam_slots"
+   ]
+  },
+  {
+   "row": "016 aim | `h`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "017 aim | `q`",
+   "scenarios": [
+    "pick_ball_aim"
+   ]
+  },
+  {
+   "row": "018 aim | `c`",
+   "scenarios": [
+    "call_shot_eight",
+    "call_shot_escape"
+   ]
+  },
+  {
+   "row": "019 aim | `g`",
+   "scenarios": [
+    "ball_in_hand_free",
+    "ball_in_hand_nine"
+   ]
+  },
+  {
+   "row": "020 aim | `b`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "021 aim | `e`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "022 aim | `x`",
+   "scenarios": [
+    "aim_controls",
+    "calculate_escape",
+    "calculate_keys",
+    "call_shot_eight",
+    "cam_slots_shot",
+    "purgatory_calculate",
+    "quit_flows",
+    "shot_cycle",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "023 aim | `space`",
+   "scenarios": [
+    "aim_controls",
+    "calculate_escape",
+    "calculate_keys",
+    "call_shot_eight",
+    "cam_slots_shot",
+    "game_over",
+    "purgatory_calculate",
+    "quit_flows",
+    "shot_cycle"
+   ]
+  },
+  {
+   "row": "024 aim | `p-up`",
+   "scenarios": [
+    "shot_cycle"
+   ]
+  },
+  {
+   "row": "025 aim | `i` / `i-up`",
+   "scenarios": [
+    "aim_controls"
+   ]
+  },
+  {
+   "row": "026 aim | mouse move (default)",
+   "scenarios": [
+    "aim_controls",
+    "calculate_escape",
+    "calculate_keys",
+    "call_shot_eight",
+    "cam_slots",
+    "cam_slots_shot",
+    "game_over",
+    "purgatory",
+    "purgatory_calculate",
+    "quit_flows",
+    "shot_cycle",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "027 view | `escape`, `mouse1`/up, `h`, `1`, `2`, `q`, `g`, `c`, `i`/`i-up`, `p-up`, `space`/up",
+   "scenarios": [
+    "cam_slots",
+    "quit_flows",
+    "view_mode",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "028 view | `a`",
+   "scenarios": [
+    "view_mode"
+   ]
+  },
+  {
+   "row": "029 view | `s`",
+   "scenarios": [
+    "view_mode"
+   ]
+  },
+  {
+   "row": "030 view | `v` / `v-up`",
+   "scenarios": [
+    "cam_load_escape",
+    "quit_flows",
+    "view_mode",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "031 view | `b` / `b-up`",
+   "scenarios": [
+    "view_mode"
+   ]
+  },
+  {
+   "row": "032 view | `e` / `e-up`",
+   "scenarios": [
+    "view_mode"
+   ]
+  },
+  {
+   "row": "033 view | `x` / `x-up`",
+   "scenarios": [
+    "view_mode"
+   ]
+  },
+  {
+   "row": "034 view | mouse move (default)",
+   "scenarios": [
+    "cam_slots",
+    "view_mode"
+   ]
+  },
+  {
+   "row": "035 stroke | `f` / `f-up`",
+   "scenarios": [
+    "stroke"
+   ]
+  },
+  {
+   "row": "036 stroke | `s` / `s-up`",
+   "scenarios": [
+    "call_shot_eight",
+    "quit_flows",
+    "stroke",
+    "view_mode"
+   ]
+  },
+  {
+   "row": "037 stroke | mouse dy",
+   "scenarios": [
+    "stroke"
+   ]
+  },
+  {
+   "row": "038 calculate | `escape`",
+   "scenarios": [
+    "calculate_escape"
+   ]
+  },
+  {
+   "row": "039 calculate | `mouse1` / up",
+   "scenarios": [
+    "calculate_keys"
+   ]
+  },
+  {
+   "row": "040 calculate | `a`",
+   "scenarios": [
+    "calculate_keys"
+   ]
+  },
+  {
+   "row": "041 calculate | `v` / `v-up`",
+   "scenarios": [
+    "calculate_keys"
+   ]
+  },
+  {
+   "row": "042 calculate | `h`",
+   "scenarios": [
+    "calculate_keys"
+   ]
+  },
+  {
+   "row": "043 shot | `space`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_multi",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "044 shot | `arrow_up`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "045 shot | `arrow_down`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "046 shot (normal) | `escape`",
+   "scenarios": [
+    "cam_slots_shot",
+    "quit_flows"
+   ]
+  },
+  {
+   "row": "047 shot (view_only) | `escape` / `escape-up`",
+   "scenarios": [
+    "viewer_multi",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "048 shot (normal) | `a`",
+   "scenarios": [
+    "shot_cycle",
+    "view_shots"
+   ]
+  },
+  {
+   "row": "049 shot (normal) | `z` / `z-up`",
+   "scenarios": [
+    "shot_cycle"
+   ]
+  },
+  {
+   "row": "050 shot | `mouse1` / up",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "051 shot | `v` / `v-up`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "052 shot | `r` / `r-up`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "053 shot | `arrow_left` / up",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "054 shot | `arrow_right` / up",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_multi",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "055 shot | `f` / `f-up`",
+   "scenarios": [
+    "shot_cycle",
+    "stroke",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "056 shot | `1`, `2`, `h`, `i`/`i-up`",
+   "scenarios": [
+    "cam_slots_shot",
+    "shot_cycle",
+    "viewer_multi",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "057 shot | `n-up`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_multi"
+   ]
+  },
+  {
+   "row": "058 shot | `p-up`",
+   "scenarios": [
+    "shot_cycle",
+    "viewer_multi"
+   ]
+  },
+  {
+   "row": "059 shot (view_only) | `enter-up`",
+   "scenarios": [
+    "viewer_multi"
+   ]
+  },
+  {
+   "row": "060 shot | mouse move",
+   "scenarios": [
+    "cam_slots_shot",
+    "shot_cycle",
+    "stroke",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "061 pick_ball | `escape` quit; `q` / `q-up` pick_ball; `mouse1-up` -> `\"done\"`",
+   "scenarios": [
+    "pick_ball_aim",
+    "view_mode"
+   ]
+  },
+  {
+   "row": "062 call_shot | `escape` quit; `c` / `c-up` call_shot; `mouse1-up` -> `\"next\"`",
+   "scenarios": [
+    "call_shot_eight",
+    "call_shot_escape",
+    "view_mode"
+   ]
+  },
+  {
+   "row": "063 ball_in_hand | `escape` quit; `g` / `g-up` ball_in_hand; `mouse1-up` -> `\"next\"`",
+   "scenarios": [
+    "ball_in_hand_free",
+    "ball_in_hand_nine",
+    "view_mode"
+   ]
+  },
+  {
+   "row": "064 cam_save | `escape` quit; `1` / `1-up` cam_save",
+   "scenarios": [
+    "cam_slots",
+    "cam_slots_shot",
+    "viewer_multi",
+    "viewer_single"
+   ]
+  },
+  {
+   "row": "065 cam_load | `escape` quit; `2` / `2-up` cam_load",
+   "scenarios": [
+    "cam_load_escape",
+    "cam_slots",
+    "cam_slots_shot",
+    "viewer_multi"
+   ]
+  },
+  {
+   "row": "066 purgatory | `mouse1-up` regain True; `mouse1-down` regain False",
+   "scenarios": [
+    "purgatory",
+    "purgatory_calculate"
+   ]
+  },
+  {
+   "row": "067 game_over | `escape`",
+   "scenarios": [
+    "game_over"
+   ]
+  },
+  {
+   "row": "068 every mode with `shared_task` | `quit` flag",
+   "scenarios": [
+    "calculate_escape",
+    "cam_slots_shot",
+    "game_over",
+    "menu_escape_quit",
+    "quit_flows",
+    "shot_cycle",
+    "view_shots"
+   ]
+  }
+ ]
+}
