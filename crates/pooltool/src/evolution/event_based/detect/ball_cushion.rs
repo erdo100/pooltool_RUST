@@ -72,7 +72,8 @@ fn sign(x: f64) -> f64 {
 /// (a later key replaces it only when strictly smaller), with its time.
 ///
 /// Errors: `ValueError` for an empty cache (`min()` of an empty sequence).
-pub(crate) fn min_key(cache: &IndexMap<Vec<String>, f64>) -> Result<(&Vec<String>, f64)> {
+#[doc(hidden)]
+pub fn min_key(cache: &IndexMap<Vec<String>, f64>) -> Result<(&Vec<String>, f64)> {
     let mut iter = cache.iter();
     let Some((first, &first_time)) = iter.next() else {
         return Err(Error::Value("min() iterable argument is empty".to_string()));
@@ -87,7 +88,8 @@ pub(crate) fn min_key(cache: &IndexMap<Vec<String>, f64>) -> Result<(&Vec<String
 }
 
 /// The ball with the given id (`shot.balls[id]`), `KeyError` when missing.
-pub(crate) fn ball_of<'a>(shot: &'a System, id: &str) -> Result<&'a Ball> {
+#[doc(hidden)]
+pub fn ball_of<'a>(shot: &'a System, id: &str) -> Result<&'a Ball> {
     shot.balls
         .get(id)
         .ok_or_else(|| Error::Key(format!("'{id}'")))
@@ -307,7 +309,7 @@ pub fn ball_vertical_plane_collision_time(
         let axis: [f64; 3] = std::array::from_fn(|i| p2[i] - p1[i]);
         let s_score = scalar_div(-ddot(&p1_rel, &axis), ddot(&axis, &axis))?;
 
-        if !(0.0 <= s_score && s_score <= 1.0) {
+        if !(0.0..=1.0).contains(&s_score) {
             continue;
         }
 
