@@ -43,17 +43,18 @@ use bevy::camera::ClearColorConfig;
 use bevy::camera::ScalingMode;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::image::{
-    ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerBorderColor, ImageSamplerDescriptor,
+    ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerBorderColor,
+    ImageSamplerDescriptor,
 };
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use pooltool::error::{Error, Result};
 
+use super::NodePath;
 use super::nodepath::{NodeAttribs, Transparency};
 use super::text::assembler::Alignment;
 use super::text::{FontId, FontPool, TextNode};
-use super::NodePath;
 use crate::globals::Global;
 
 /// The Bevy render layer of everything under `render2d`.
@@ -292,7 +293,7 @@ fn opaque_variant(world: &mut World, handle: &Handle<Image>) -> Handle<Image> {
     if let Some(data) = copy.data.as_mut()
         && src.texture_descriptor.format == TextureFormat::Rgba8UnormSrgb
     {
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0.iter_mut() {
             px[3] = 255;
         }
     }
@@ -314,7 +315,10 @@ fn srgb_to_linear(c: [f32; 4]) -> [f32; 4] {
 }
 
 fn triangle_mesh(vertices: &[GuiVertex], indices: &[u32]) -> Mesh {
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    );
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
         vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
@@ -366,12 +370,7 @@ fn line_mesh(strips: &[Vec<[f32; 3]>], thickness: f32, net: Mat4, window: (u32, 
                 inverse.transform_point3(r).to_array()
             };
             let base = vertices.len() as u32;
-            for (s, off, depth) in [
-                (sa, n, pa.y),
-                (sa, -n, pa.y),
-                (sb, n, pb.y),
-                (sb, -n, pb.y),
-            ] {
+            for (s, off, depth) in [(sa, n, pa.y), (sa, -n, pa.y), (sb, n, pb.y), (sb, -n, pb.y)] {
                 vertices.push(GuiVertex {
                     pos: corner(s, off, depth),
                     uv: [0.0, 0.0],
@@ -1054,7 +1053,11 @@ impl std::ops::Deref for OnscreenImage {
 
 impl OnscreenImage {
     /// `OnscreenImage(image, pos, hpr, scale, color, parent, sort)`.
-    pub fn new(world: &mut World, image: ImageSource, options: OnscreenImageOptions) -> Result<Self> {
+    pub fn new(
+        world: &mut World,
+        image: ImageSource,
+        options: OnscreenImageOptions,
+    ) -> Result<Self> {
         let parent = match options.parent {
             Some(p) => p,
             None => world.resource::<Global>().aspect2d,
@@ -1218,7 +1221,8 @@ impl OnscreenText {
             Some(p) => p,
             None => world.resource::<Global>().aspect2d,
         };
-        let (def_scale, def_fg, def_bg, def_shadow, def_frame): StyleDefaults = match options.style {
+        let (def_scale, def_fg, def_bg, def_shadow, def_frame): StyleDefaults = match options.style
+        {
             TextStyle::Plain => (0.07, [0.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0; 4], [0.0; 4]),
             TextStyle::ScreenTitle => (
                 0.15,

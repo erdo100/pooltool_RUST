@@ -269,10 +269,7 @@ fn wordwrap_text(font: &mut DynamicTextFont, props: &TextProps, text: &[char]) -
             } else {
                 // A forced break: do not start the next line with a forbidden character.
                 let mut i = 0usize;
-                while i < MAX_NEVER_BREAK
-                    && q - i > p
-                    && NEVER_BREAK_BEFORE.contains(text[q - i])
-                {
+                while i < MAX_NEVER_BREAK && q - i > p && NEVER_BREAK_BEFORE.contains(text[q - i]) {
                     i += 1;
                 }
                 if i < MAX_NEVER_BREAK {
@@ -372,14 +369,24 @@ fn shape(font: &mut DynamicTextFont, chars: &[char]) -> Vec<Shaped> {
     let space = font.glyph_index(' ');
     let indices: Vec<u16> = chars
         .iter()
-        .map(|&c| if is_default_ignorable(c) { space } else { font.glyph_index(c) })
+        .map(|&c| {
+            if is_default_ignorable(c) {
+                space
+            } else {
+                font.glyph_index(c)
+            }
+        })
         .collect();
     let mut out: Vec<Shaped> = indices
         .iter()
         .zip(chars)
         .map(|(&gi, &c)| Shaped {
             glyph: font.get_glyph_by_index(gi),
-            x_advance: if is_default_ignorable(c) { 0 } else { font.hb_advance(gi) },
+            x_advance: if is_default_ignorable(c) {
+                0
+            } else {
+                font.hb_advance(gi)
+            },
             x_offset: 0,
         })
         .collect();
@@ -412,7 +419,8 @@ fn assemble_row(
     let mut line_height = 0.0f32;
     let mut xpos = 0.0f32;
     if !row.chars.is_empty() {
-        line_height = line_height.max(font.get_line_height() * props.glyph_scale * props.text_scale);
+        line_height =
+            line_height.max(font.get_line_height() * props.glyph_scale * props.text_scale);
         let glyph_scale = props.glyph_scale * props.text_scale;
         // `glyph_scale / (ppu * scale_factor * 64.0)`: the product is widened to double by the 64.0.
         let ppu = font.get_pixels_per_unit() * font.get_scale_factor();
@@ -436,7 +444,8 @@ fn assemble_row(
     }
     let row_width = xpos;
     if row.eol && line_height == 0.0 {
-        line_height = line_height.max(font.get_line_height() * props.glyph_scale * props.text_scale);
+        line_height =
+            line_height.max(font.get_line_height() * props.glyph_scale * props.text_scale);
     }
     (row_width, line_height)
 }

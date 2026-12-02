@@ -88,16 +88,13 @@ fn hinted_boxes() -> &'static HashMap<(String, i64), HashMap<u32, Hinted>> {
                 continue;
             }
             let num = |i: usize| f[i].parse::<i64>().unwrap_or(0);
-            table
-                .entry((f[0].to_string(), num(1)))
-                .or_default()
-                .insert(
-                    num(2) as u32,
-                    Hinted {
-                        advance: num(3) as i32,
-                        bitmap: [num(4) as i32, num(5) as i32, num(6) as i32, num(7) as i32],
-                    },
-                );
+            table.entry((f[0].to_string(), num(1))).or_default().insert(
+                num(2) as u32,
+                Hinted {
+                    advance: num(3) as i32,
+                    bitmap: [num(4) as i32, num(5) as i32, num(6) as i32, num(7) as i32],
+                },
+            );
         }
         table
     })
@@ -557,10 +554,7 @@ impl DynamicTextFont {
 
     /// The glyph index of a character (`FT_Get_Char_Index`; 0 when missing).
     pub fn glyph_index(&self, character: char) -> u16 {
-        self.face()
-            .glyph_index(character)
-            .map(|g| g.0)
-            .unwrap_or(0)
+        self.face().glyph_index(character).map(|g| g.0).unwrap_or(0)
     }
 
     /// The advance HarfBuzz reports through `hb-ft` (`FT_LOAD_NO_HINTING`), in
@@ -648,7 +642,12 @@ impl DynamicTextFont {
             glyph_index: 0,
             advance: lh * 0.7_f32,
             quad: Some(GlyphQuad {
-                dimensions: [(f64::from(lh) * 0.2) as f32, lh * 0.1_f32, lh * 0.5_f32, lh * 0.7_f32],
+                dimensions: [
+                    (f64::from(lh) * 0.2) as f32,
+                    lh * 0.1_f32,
+                    lh * 0.5_f32,
+                    lh * 0.7_f32,
+                ],
                 uvs: [0.0; 4],
                 page: usize::MAX,
             }),
@@ -675,7 +674,12 @@ impl DynamicTextFont {
         let right = (x_max + 63).div_euclid(64);
         let bottom = y_min.div_euclid(64);
         let top = (y_max + 63).div_euclid(64);
-        Some((left as i32, top as i32, (right - left) as i32, (top - bottom) as i32))
+        Some((
+            left as i32,
+            top as i32,
+            (right - left) as i32,
+            (top - bottom) as i32,
+        ))
     }
 
     fn scaled_outline(&self, glyph_index: u16) -> Option<ScaledOutline> {
@@ -727,10 +731,13 @@ impl DynamicTextFont {
         let bmp_y_size = (int_y_size as f32 * sf + 0.5) as i32;
 
         let coverage = outline.rasterize(bitmap_left, bitmap_top, width, rows);
-        let reduced = reduce(&coverage, width, rows, bmp_x_size, bmp_y_size, int_x_size, int_y_size);
+        let reduced = reduce(
+            &coverage, width, rows, bmp_x_size, bmp_y_size, int_x_size, int_y_size,
+        );
 
         let margin = self.texture_margin;
-        let Some((page_index, x, y)) = self.slot_glyph(int_x_size + margin * 2, int_y_size + margin * 2)
+        let Some((page_index, x, y)) =
+            self.slot_glyph(int_x_size + margin * 2, int_y_size + margin * 2)
         else {
             return empty;
         };
@@ -815,7 +822,15 @@ impl DynamicTextFont {
 /// Box-filters a coverage bitmap of `src_w x src_h` (padded with zeros to
 /// `bmp_w x bmp_h`) down to `dst_w x dst_h`: the average of the source texels
 /// each destination texel covers (`PNMImage::quick_filter_from`).
-fn reduce(src: &[u8], src_w: i32, src_h: i32, bmp_w: i32, bmp_h: i32, dst_w: i32, dst_h: i32) -> Vec<u8> {
+fn reduce(
+    src: &[u8],
+    src_w: i32,
+    src_h: i32,
+    bmp_w: i32,
+    bmp_h: i32,
+    dst_w: i32,
+    dst_h: i32,
+) -> Vec<u8> {
     let mut out = vec![0u8; (dst_w * dst_h) as usize];
     let sx = bmp_w as f32 / dst_w as f32;
     let sy = bmp_h as f32 / dst_h as f32;
@@ -844,7 +859,11 @@ fn reduce(src: &[u8], src_w: i32, src_h: i32, bmp_w: i32, bmp_h: i32, dst_w: i32
                 }
                 yy += 1;
             }
-            out[(y * dst_w + x) as usize] = if weight > 0.0 { (sum / weight + 0.5) as u8 } else { 0 };
+            out[(y * dst_w + x) as usize] = if weight > 0.0 {
+                (sum / weight + 0.5) as u8
+            } else {
+                0
+            };
         }
     }
     out
@@ -952,10 +971,7 @@ impl ScaledOutline {
     fn rasterize(&self, left: i32, top: i32, width: i32, rows: i32) -> Vec<u8> {
         let mut acc = Accumulator::new(width as usize, rows as usize);
         let to_px = |x: i64, y: i64| -> (f32, f32) {
-            (
-                x as f32 / 64.0 - left as f32,
-                top as f32 - y as f32 / 64.0,
-            )
+            (x as f32 / 64.0 - left as f32, top as f32 - y as f32 / 64.0)
         };
         let (mut start, mut cur) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32));
         for s in &self.segs {
@@ -1128,6 +1144,14 @@ impl Accumulator {
     }
 }
 
+impl DynamicTextFont {
+    /// The control box of the scaled, unhinted outline in 26.6 pixels
+    /// `(x_min, y_min, x_max, y_max)`; for the tests that study hinting.
+    pub fn outline_cbox_26_6(&self, glyph_index: u16) -> Option<(i64, i64, i64, i64)> {
+        self.scaled_outline(glyph_index)?.cbox()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,13 +1164,5 @@ mod tests {
         assert_eq!(ft_div_fix(5120, 2048), 163_840);
         assert_eq!(pix_round(3083), 3072);
         assert_eq!(pix_round(3104), 3136);
-    }
-}
-
-impl DynamicTextFont {
-    /// The control box of the scaled, unhinted outline in 26.6 pixels
-    /// `(x_min, y_min, x_max, y_max)`; for the tests that study hinting.
-    pub fn outline_cbox_26_6(&self, glyph_index: u16) -> Option<(i64, i64, i64, i64)> {
-        self.scaled_outline(glyph_index)?.cbox()
     }
 }

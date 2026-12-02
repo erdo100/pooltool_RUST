@@ -15,14 +15,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerBorderColor, ImageSamplerDescriptor};
+use bevy::image::{
+    ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerBorderColor,
+    ImageSamplerDescriptor,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::NodePath;
-use super::gui2d::{
-    DrawBatch, DrawGeometry, GuiVertex, detached_node, update_draw_set,
-};
+use super::gui2d::{DrawBatch, DrawGeometry, GuiVertex, detached_node, update_draw_set};
 
 pub use assembler::{Alignment, Assembly, PlacedGlyph, TextProps};
 pub use font::{DynamicTextFont, GlyphQuad, TextGlyph, TextPage};
@@ -76,7 +77,11 @@ impl FontPool {
     }
 
     /// Brings the Bevy images of a font's pages up to date and returns one handle per page.
-    pub fn sync_page_images(&mut self, id: FontId, images: &mut Assets<Image>) -> Vec<Handle<Image>> {
+    pub fn sync_page_images(
+        &mut self,
+        id: FontId,
+        images: &mut Assets<Image>,
+    ) -> Vec<Handle<Image>> {
         let font = &self.fonts[id.0];
         let slots = &mut self.images[id.0];
         slots.truncate(font.get_num_pages());
@@ -298,19 +303,27 @@ impl TextNodeData {
 
     setter!(
         /// `set_text_color(r, g, b, a)`.
-        set_text_color, text_color, [f32; 4]
+        set_text_color,
+        text_color,
+        [f32; 4]
     );
     setter!(
         /// `set_shadow_color(r, g, b, a)`.
-        set_shadow_color, shadow_color, [f32; 4]
+        set_shadow_color,
+        shadow_color,
+        [f32; 4]
     );
     setter!(
         /// `set_transform(mat)`: applied to the generated geometry.
-        set_transform, transform, Mat4
+        set_transform,
+        transform,
+        Mat4
     );
     setter!(
         /// `set_frame_line_width(px)`.
-        set_frame_line_width, frame_width, f32
+        set_frame_line_width,
+        frame_width,
+        f32
     );
 
     /// `set_shadow(x, y)`.
@@ -612,7 +625,9 @@ impl TextNode {
     /// Reads the node's data, rebuilding first when its font changed since.
     pub fn read<R>(&self, world: &mut World, f: impl FnOnce(&TextNodeData) -> R) -> R {
         let e = self.0.entity().expect("a TextNode");
-        let current = world.get::<TextNodeData>(e).map(|d| (d.font, d.font_modified));
+        let current = world
+            .get::<TextNodeData>(e)
+            .map(|d| (d.font, d.font_modified));
         if let Some((font, modified)) = current {
             let id = resolve_font(world, font);
             if world.resource::<FontPool>().get(id).get_modified() != modified {
@@ -770,7 +785,11 @@ fn build_batches(data: &TextNodeData, pages: &[Handle<Image>]) -> Vec<DrawBatch>
     let mut batches = Vec::new();
     let m = data.transform;
     let at = |x: f32, z: f32| -> [f32; 3] { m.transform_point3(Vec3::new(x, 0.0, z)).to_array() };
-    let bin_at = |extra: i32| data.bin.as_ref().map(|(name, _)| (name.clone(), data.draw_order + extra));
+    let bin_at = |extra: i32| {
+        data.bin
+            .as_ref()
+            .map(|(name, _)| (name.clone(), data.draw_order + extra))
+    };
     let [ul, lr] = [data.assembly.ul, data.assembly.lr];
     let _ = (ul, lr);
 
@@ -933,7 +952,9 @@ pub fn rebuild_modified_text(world: &mut World) {
     let Some(pool) = world.get_resource::<FontPool>() else {
         return;
     };
-    let modified: Vec<u32> = (0..pool.len()).map(|i| pool.get(FontId(i)).get_modified()).collect();
+    let modified: Vec<u32> = (0..pool.len())
+        .map(|i| pool.get(FontId(i)).get_modified())
+        .collect();
     let default = pool.default;
     let mut stale = Vec::new();
     let mut query = world.query::<(Entity, &TextNodeData)>();

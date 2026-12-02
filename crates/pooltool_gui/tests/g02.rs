@@ -19,7 +19,11 @@ fn font_path(file: &str) -> std::path::PathBuf {
 
 /// The four fonts of the fixtures: `(fixture name, font file or None for the default font, pixels per unit)`.
 const FONTS: [(&str, Option<&str>, f32); 5] = [
-    ("HackNerdFontMono-Regular", Some("HackNerdFontMono-Regular.ttf"), 40.0),
+    (
+        "HackNerdFontMono-Regular",
+        Some("HackNerdFontMono-Regular.ttf"),
+        40.0,
+    ),
     ("LABTSECS", Some("LABTSECS.ttf"), 40.0),
     ("LABTSECW", Some("LABTSECW.ttf"), 90.0),
     ("LABTSECW_40", Some("LABTSECW.ttf"), 40.0),
@@ -27,7 +31,10 @@ const FONTS: [(&str, Option<&str>, f32); 5] = [
 ];
 
 fn load_font(name: &str) -> DynamicTextFont {
-    let (_, file, ppu) = FONTS.iter().find(|(n, _, _)| *n == name).expect("known font");
+    let (_, file, ppu) = FONTS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .expect("known font");
     let mut font = match file {
         Some(file) => DynamicTextFont::load(&font_path(file)).expect("font file"),
         None => pooltool_gui::panda::text::default_text_font(),
@@ -60,7 +67,10 @@ fn glyph_advances_match_panda() {
             f(&meta["line_height"])
         );
         assert!(
-            Tol::GuiF32.accepts(f64::from(font.get_space_advance()), f(&meta["space_advance"])),
+            Tol::GuiF32.accepts(
+                f64::from(font.get_space_advance()),
+                f(&meta["space_advance"])
+            ),
             "{name}: space advance {} != {}",
             font.get_space_advance(),
             f(&meta["space_advance"])
@@ -79,7 +89,12 @@ fn glyph_advances_match_panda() {
                 bad.push(format!("{code}: calc_width {calc} != {}", g["calc_width"]));
             }
         }
-        assert!(bad.is_empty(), "{name}: {} advance mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+        assert!(
+            bad.is_empty(),
+            "{name}: {} advance mismatches, first: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
     }
 }
 
@@ -107,7 +122,12 @@ fn glyph_quads_match_panda() {
                 (want, got) => bad.push(format!("{code}: quad {got:?} != {want}")),
             }
         }
-        assert!(bad.is_empty(), "{name}: {} quad mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+        assert!(
+            bad.is_empty(),
+            "{name}: {} quad mismatches, first: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
     }
 }
 
@@ -127,7 +147,10 @@ fn kerning_matches_panda() {
         let mut want = std::collections::HashMap::new();
         for p in fx["pairs"].as_array().unwrap() {
             let p = p.as_array().unwrap();
-            want.insert((p[0].as_u64().unwrap() as u32, p[1].as_u64().unwrap() as u32), p[2].as_i64().unwrap());
+            want.insert(
+                (p[0].as_u64().unwrap() as u32, p[1].as_u64().unwrap() as u32),
+                p[2].as_i64().unwrap(),
+            );
         }
         let mut single = std::collections::HashMap::new();
         for &c in &codes {
@@ -141,7 +164,9 @@ fn kerning_matches_panda() {
                 if b == 32 {
                     continue; // a trailing space is dropped
                 }
-                let text: String = [char::from_u32(a).unwrap(), char::from_u32(b).unwrap()].iter().collect();
+                let text: String = [char::from_u32(a).unwrap(), char::from_u32(b).unwrap()]
+                    .iter()
+                    .collect();
                 let got = width_units(&mut font, &text, unit) - single[&a] - single[&b];
                 let expected = want.get(&(a, b)).copied().unwrap_or(0);
                 checked += 1;
@@ -150,7 +175,12 @@ fn kerning_matches_panda() {
                 }
             }
         }
-        assert!(bad.is_empty(), "{name}: {} of {checked} pairs differ, first: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+        assert!(
+            bad.is_empty(),
+            "{name}: {} of {checked} pairs differ, first: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(10)]
+        );
     }
 }
 
@@ -176,8 +206,14 @@ use pooltool_gui::panda::{NodePath, PandaRuntimePlugin};
 /// A headless app with the Panda runtime and the asset stores the 2D layer fills.
 fn gui_app() -> App {
     let mut app = App::new();
-    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), PandaRuntimePlugin));
-    app.init_asset::<Mesh>().init_asset::<Image>().init_asset::<StandardMaterial>();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        AssetPlugin::default(),
+        PandaRuntimePlugin,
+    ));
+    app.init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>();
     app.init_resource::<FontPool>();
     app
 }
@@ -240,22 +276,44 @@ fn text_cases_for(font_name: &str) {
         let label = format!("{text:?} scale {scale} {}", input["align"]);
         // extents (not recorded for the empty text)
         if let Some(left) = out.get("left") {
-            let (l, r, b, tp, rows) =
-                t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
-            for (name, got, want) in [("left", l, left), ("right", r, &out["right"]), ("bottom", b, &out["bottom"]), ("top", tp, &out["top"])] {
+            let (l, r, b, tp, rows) = t.text_node.read(world, |d| {
+                (
+                    d.get_left(),
+                    d.get_right(),
+                    d.get_bottom(),
+                    d.get_top(),
+                    d.get_num_rows(),
+                )
+            });
+            for (name, got, want) in [
+                ("left", l, left),
+                ("right", r, &out["right"]),
+                ("bottom", b, &out["bottom"]),
+                ("top", tp, &out["top"]),
+            ] {
                 if !close(got, want) {
                     bad.push(format!("{label}: {name} {got} != {want}"));
                 }
             }
-            let want_rows = out.get("num_rows").map(|v| v.as_u64().unwrap() as usize).unwrap_or(1);
+            let want_rows = out
+                .get("num_rows")
+                .map(|v| v.as_u64().unwrap() as usize)
+                .unwrap_or(1);
             if rows != want_rows {
                 bad.push(format!("{label}: rows {rows} != {want_rows}"));
             }
         }
         let first = text.split('\n').next().unwrap();
-        let calc = if first.is_empty() { 0.0 } else { t.text_node.calc_width(world, first) };
+        let calc = if first.is_empty() {
+            0.0
+        } else {
+            t.text_node.calc_width(world, first)
+        };
         if !close(calc, &out["calc_width"]) {
-            bad.push(format!("{label}: calc_width {calc} != {}", out["calc_width"]));
+            bad.push(format!(
+                "{label}: calc_width {calc} != {}",
+                out["calc_width"]
+            ));
         }
         // tight bounds in aspect2d
         let got = t.np.get_tight_bounds(world);
@@ -264,9 +322,17 @@ fn text_cases_for(font_name: &str) {
             (Value::Array(want), Some((min, max))) => {
                 let lo = want[0].as_array().unwrap();
                 let hi = want[1].as_array().unwrap();
-                for (i, (g, w)) in min.to_array().iter().zip(lo).chain(max.to_array().iter().zip(hi)).enumerate() {
+                for (i, (g, w)) in min
+                    .to_array()
+                    .iter()
+                    .zip(lo)
+                    .chain(max.to_array().iter().zip(hi))
+                    .enumerate()
+                {
                     if !close(*g, w) {
-                        bad.push(format!("{label}: bounds component {i}: {min:?} {max:?} != {want:?}"));
+                        bad.push(format!(
+                            "{label}: bounds component {i}: {min:?} {max:?} != {want:?}"
+                        ));
                         break;
                     }
                 }
@@ -315,7 +381,12 @@ use pooltool_gui::panda::gui2d::{DrawBatch, DrawGeometry, TextStyle};
 
 fn array4(v: &Value) -> [f32; 4] {
     let a = v.as_array().expect("four numbers");
-    [f(&a[0]) as f32, f(&a[1]) as f32, f(&a[2]) as f32, f(&a[3]) as f32]
+    [
+        f(&a[0]) as f32,
+        f(&a[1]) as f32,
+        f(&a[2]) as f32,
+        f(&a[3]) as f32,
+    ]
 }
 
 /// `OnscreenText(**kw)` of one case of `geoms.json`.
@@ -323,7 +394,9 @@ fn options_of(world: &mut World, case: &Value, root: NodePath) -> OnscreenTextOp
     let input = &case["in"];
     let font_name = case["font"].as_str().unwrap();
     // a font of its own per case: the fixture's glyphs are slotted in first-use order
-    let font = world.resource_mut::<FontPool>().add_font(load_font(font_name));
+    let font = world
+        .resource_mut::<FontPool>()
+        .add_font(load_font(font_name));
     let mut o = OnscreenTextOptions {
         text: input["text"].as_str().unwrap().to_string(),
         font: Some(font),
@@ -339,7 +412,12 @@ fn options_of(world: &mut World, case: &Value, root: NodePath) -> OnscreenTextOp
     if input.get("style").is_some() {
         o.style = TextStyle::Plain;
     }
-    for (key, slot) in [("fg", &mut o.fg), ("bg", &mut o.bg), ("shadow", &mut o.shadow), ("frame", &mut o.frame)] {
+    for (key, slot) in [
+        ("fg", &mut o.fg),
+        ("bg", &mut o.bg),
+        ("shadow", &mut o.shadow),
+        ("frame", &mut o.frame),
+    ] {
         if let Some(c) = input.get(key) {
             *slot = Some(array4(c));
         }
@@ -369,12 +447,18 @@ fn options_of(world: &mut World, case: &Value, root: NodePath) -> OnscreenTextOp
 /// The vertex positions of a batch (x scaled by the root's 0.625) and colors.
 fn batch_vertices(b: &DrawBatch) -> Vec<([f32; 3], [f32; 4])> {
     match &b.geometry {
-        DrawGeometry::Triangles { vertices, .. } => vertices.iter().map(|v| (v.pos, v.color)).collect(),
+        DrawGeometry::Triangles { vertices, .. } => {
+            vertices.iter().map(|v| (v.pos, v.color)).collect()
+        }
         DrawGeometry::Lines { strips, color, .. } => strips
             .iter()
             .flat_map(|s| {
                 // a closed strip repeats its first point
-                let n = if s.len() > 1 && s.first() == s.last() { s.len() - 1 } else { s.len() };
+                let n = if s.len() > 1 && s.first() == s.last() {
+                    s.len() - 1
+                } else {
+                    s.len()
+                };
                 s[..n].iter().map(|p| (*p, *color))
             })
             .collect(),
@@ -382,7 +466,9 @@ fn batch_vertices(b: &DrawBatch) -> Vec<([f32; 3], [f32; 4])> {
 }
 
 fn color_close(got: [f32; 4], want: [f32; 4]) -> bool {
-    got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0 / 255.0 + 1e-6)
+    got.iter()
+        .zip(want)
+        .all(|(g, w)| (g - w).abs() <= 1.0 / 255.0 + 1e-6)
 }
 
 #[test]
@@ -399,9 +485,21 @@ fn onscreen_text_geometry_matches_panda() {
         let opts = options_of(world, case, root);
         let t = OnscreenText::new(world, opts);
         let ex = &case["extents"];
-        let (l, r, b, tp, rows) =
-            t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
-        for (name, got, want) in [("left", l, &ex["left"]), ("right", r, &ex["right"]), ("bottom", b, &ex["bottom"]), ("top", tp, &ex["top"])] {
+        let (l, r, b, tp, rows) = t.text_node.read(world, |d| {
+            (
+                d.get_left(),
+                d.get_right(),
+                d.get_bottom(),
+                d.get_top(),
+                d.get_num_rows(),
+            )
+        });
+        for (name, got, want) in [
+            ("left", l, &ex["left"]),
+            ("right", r, &ex["right"]),
+            ("bottom", b, &ex["bottom"]),
+            ("top", tp, &ex["top"]),
+        ] {
             if !close(got, want) {
                 bad.push(format!("{label}: {name} {got} != {want}"));
             }
@@ -411,21 +509,35 @@ fn onscreen_text_geometry_matches_panda() {
         }
         if let Some(c) = case.get("card_actual") {
             let got = t.text_node.read(world, |d| d.get_card_actual());
-            if !got.iter().zip(c.as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+            if !got
+                .iter()
+                .zip(c.as_array().unwrap())
+                .all(|(g, w)| close(*g, w))
+            {
                 bad.push(format!("{label}: card_actual {got:?} != {c}"));
             }
         }
         if let Some(c) = case.get("frame_actual") {
             let got = t.text_node.read(world, |d| d.get_frame_actual());
-            if !got.iter().zip(c.as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+            if !got
+                .iter()
+                .zip(c.as_array().unwrap())
+                .all(|(g, w)| close(*g, w))
+            {
                 bad.push(format!("{label}: frame_actual {got:?} != {c}"));
             }
         }
-        match (&case["bounds"], pooltool_gui::panda::gui2d::get_tight_bounds(world, t.np)) {
+        match (
+            &case["bounds"],
+            pooltool_gui::panda::gui2d::get_tight_bounds(world, t.np),
+        ) {
             (Value::Null, None) => {}
             (Value::Array(want), Some((min, max))) => {
                 let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
-                let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                let want_flat: Vec<&Value> = want
+                    .iter()
+                    .flat_map(|v| v.as_array().unwrap().iter())
+                    .collect();
                 if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
                     bad.push(format!("{label}: bounds {min:?} {max:?} != {want:?}"));
                 }
@@ -438,7 +550,11 @@ fn onscreen_text_geometry_matches_panda() {
         let batches = t.text_node.read(world, |d| d.batches());
         let geoms = case["geoms"].as_array().unwrap();
         if batches.len() != geoms.len() {
-            bad.push(format!("{label}: {} batches != {} geoms", batches.len(), geoms.len()));
+            bad.push(format!(
+                "{label}: {} batches != {} geoms",
+                batches.len(),
+                geoms.len()
+            ));
             t.destroy(world);
             continue;
         }
@@ -449,21 +565,33 @@ fn onscreen_text_geometry_matches_panda() {
                 .iter()
                 .find(|b| match &b.geometry {
                     DrawGeometry::Lines { .. } => is_lines,
-                    DrawGeometry::Triangles { .. } => !is_lines && (b.name == "text") == has_texture,
+                    DrawGeometry::Triangles { .. } => {
+                        !is_lines && (b.name == "text") == has_texture
+                    }
                 })
                 .unwrap_or_else(|| panic!("{label}: no batch for {geom}"));
             let verts = batch_vertices(batch);
             let want = geom["vertices"].as_array().unwrap();
             if verts.len() != want.len() {
-                bad.push(format!("{label}/{}: {} vertices != {}", batch.name, verts.len(), want.len()));
+                bad.push(format!(
+                    "{label}/{}: {} vertices != {}",
+                    batch.name,
+                    verts.len(),
+                    want.len()
+                ));
                 continue;
             }
-            let flat = geom["flat_color"].as_array().map(|_| array4(&geom["flat_color"]));
+            let flat = geom["flat_color"]
+                .as_array()
+                .map(|_| array4(&geom["flat_color"]));
             for (i, ((p, c), w)) in verts.iter().zip(want).enumerate() {
                 let wp = w["p"].as_array().unwrap();
-                                let got = *p;
+                let got = *p;
                 if !(0..3).all(|k| close(got[k], &wp[k])) {
-                    bad.push(format!("{label}/{} vertex {i}: {got:?} != {wp:?}", batch.name));
+                    bad.push(format!(
+                        "{label}/{} vertex {i}: {got:?} != {wp:?}",
+                        batch.name
+                    ));
                     break;
                 }
                 let want_color = match (&w.get("color"), flat) {
@@ -471,11 +599,16 @@ fn onscreen_text_geometry_matches_panda() {
                     (None, Some(f)) => Some(f),
                     _ => None,
                 };
-                if let (Some(wc), true) = (want_color, batch.vertex_colors || matches!(batch.geometry, DrawGeometry::Lines { .. })) {
-                    if !color_close(*c, wc) {
-                        bad.push(format!("{label}/{} vertex {i}: color {c:?} != {wc:?}", batch.name));
-                        break;
-                    }
+                if let (Some(wc), true) = (
+                    want_color,
+                    batch.vertex_colors || matches!(batch.geometry, DrawGeometry::Lines { .. }),
+                ) && !color_close(*c, wc)
+                {
+                    bad.push(format!(
+                        "{label}/{} vertex {i}: color {c:?} != {wc:?}",
+                        batch.name
+                    ));
+                    break;
                 }
             }
             if let DrawGeometry::Triangles { vertices, .. } = &batch.geometry {
@@ -483,19 +616,30 @@ fn onscreen_text_geometry_matches_panda() {
                     if let Some(uv) = w.get("uv")
                         && !(0..2).all(|k| close(v.uv[k], &uv[k]))
                     {
-                        bad.push(format!("{label}/{} vertex {i}: uv {:?} != {uv}", batch.name, v.uv));
+                        bad.push(format!(
+                            "{label}/{} vertex {i}: uv {:?} != {uv}",
+                            batch.name, v.uv
+                        ));
                         break;
                     }
                 }
             }
             let alpha = geom["transparency"].as_u64().unwrap() == 1;
             if batch.alpha != alpha {
-                bad.push(format!("{label}/{}: alpha {} != {alpha}", batch.name, batch.alpha));
+                bad.push(format!(
+                    "{label}/{}: alpha {} != {alpha}",
+                    batch.name, batch.alpha
+                ));
             }
         }
         t.destroy(world);
     }
-    assert!(bad.is_empty(), "{} mismatches, first: {:#?}", bad.len(), &bad[..bad.len().min(15)]);
+    assert!(
+        bad.is_empty(),
+        "{} mismatches, first: {:#?}",
+        bad.len(),
+        &bad[..bad.len().min(15)]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -509,10 +653,22 @@ fn frame_rate_meter_matches_panda() {
     let fx = load_json("gui/g02/frame_rate_meter.json");
     let meta = &fx["meta"];
     let cfg = &meta["config"];
-    assert_eq!(frame_rate_meter::UPDATE_INTERVAL, f(&cfg["frame-rate-meter-update-interval"]));
-    assert_eq!(frame_rate_meter::SCALE, f(&cfg["frame-rate-meter-scale"]) as f32);
-    assert_eq!(frame_rate_meter::SIDE_MARGINS, f(&cfg["frame-rate-meter-side-margins"]) as f32);
-    assert_eq!(i64::from(frame_rate_meter::LAYER_SORT), cfg["frame-rate-meter-layer-sort"].as_i64().unwrap());
+    assert_eq!(
+        frame_rate_meter::UPDATE_INTERVAL,
+        f(&cfg["frame-rate-meter-update-interval"])
+    );
+    assert_eq!(
+        frame_rate_meter::SCALE,
+        f(&cfg["frame-rate-meter-scale"]) as f32
+    );
+    assert_eq!(
+        frame_rate_meter::SIDE_MARGINS,
+        f(&cfg["frame-rate-meter-side-margins"]) as f32
+    );
+    assert_eq!(
+        i64::from(frame_rate_meter::LAYER_SORT),
+        cfg["frame-rate-meter-layer-sort"].as_i64().unwrap()
+    );
     assert_eq!(cfg["frame-rate-meter-text-pattern"], "%0.1f fps");
     assert_eq!(FrameRateMeter::text_for(45.0), "45.0 fps");
     assert_eq!(FrameRateMeter::text_for(59.94), "59.9 fps");
@@ -520,17 +676,32 @@ fn frame_rate_meter_matches_panda() {
     let mut app = gui_app();
     let world = app.world_mut();
     frame_rate_meter::set_frame_rate_meter(world, true);
-    let meter = world.remove_resource::<FrameRateMeter>().expect("the meter exists");
+    let meter = world
+        .remove_resource::<FrameRateMeter>()
+        .expect("the meter exists");
     // the initial text, the transform, the card, the alignment, the color, the font
-    assert_eq!(meter.text_node.get_text(world), meta["initial_text"].as_str().unwrap());
+    assert_eq!(
+        meter.text_node.get_text(world),
+        meta["initial_text"].as_str().unwrap()
+    );
     let (m, align, card, color, has_card) = meter.text_node.read(world, |d| {
-        (d.get_transform(), d.props.align, d.get_card_color(), d.get_text_color(), d.has_card())
+        (
+            d.get_transform(),
+            d.props.align,
+            d.get_card_color(),
+            d.get_text_color(),
+            d.has_card(),
+        )
     });
     let want = meta["transform"].as_array().unwrap();
     for (r, row) in want.iter().enumerate() {
         for (c, v) in row.as_array().unwrap().iter().enumerate() {
             // Panda's matrix has the translation in row 3; glam's columns are Panda's rows
-            assert!(close(m.col(r)[c], v), "transform [{r}][{c}]: {} != {v}", m.col(r)[c]);
+            assert!(
+                close(m.col(r)[c], v),
+                "transform [{r}][{c}]: {} != {v}",
+                m.col(r)[c]
+            );
         }
     }
     assert_eq!(align, Alignment::Right);
@@ -539,28 +710,56 @@ fn frame_rate_meter_matches_panda() {
     assert_eq!(color, array4(&meta["text_color"]));
     assert_eq!(has_card, meta["has_card"].as_bool().unwrap());
     let font = meter.text_node.get_font(world);
-    assert_eq!(world.resource::<FontPool>().get(font).get_name(), meta["font"].as_str().unwrap());
-    assert!(close(world.resource::<FontPool>().get(font).get_line_height(), &meta["line_height"]));
+    assert_eq!(
+        world.resource::<FontPool>().get(font).get_name(),
+        meta["font"].as_str().unwrap()
+    );
+    assert!(close(
+        world.resource::<FontPool>().get(font).get_line_height(),
+        &meta["line_height"]
+    ));
 
     let mut bad = Vec::new();
     for case in fx["cases"].as_array().unwrap() {
         let text = case["text"].as_str().unwrap();
         meter.text_node.set_text(world, text);
-        let (l, r, b, t, card) =
-            meter.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_card_actual()));
-        for (name, got, want) in [("left", l, &case["left"]), ("right", r, &case["right"]), ("bottom", b, &case["bottom"]), ("top", t, &case["top"])] {
+        let (l, r, b, t, card) = meter.text_node.read(world, |d| {
+            (
+                d.get_left(),
+                d.get_right(),
+                d.get_bottom(),
+                d.get_top(),
+                d.get_card_actual(),
+            )
+        });
+        for (name, got, want) in [
+            ("left", l, &case["left"]),
+            ("right", r, &case["right"]),
+            ("bottom", b, &case["bottom"]),
+            ("top", t, &case["top"]),
+        ] {
             if !close(got, want) {
                 bad.push(format!("{text}: {name} {got} != {want}"));
             }
         }
-        if !card.iter().zip(case["card_actual"].as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+        if !card
+            .iter()
+            .zip(case["card_actual"].as_array().unwrap())
+            .all(|(g, w)| close(*g, w))
+        {
             bad.push(format!("{text}: card {card:?} != {}", case["card_actual"]));
         }
         let np = meter.text_node.node_path();
-        match (&case["geom_bounds"], pooltool_gui::panda::gui2d::get_tight_bounds(world, np)) {
+        match (
+            &case["geom_bounds"],
+            pooltool_gui::panda::gui2d::get_tight_bounds(world, np),
+        ) {
             (Value::Array(want), Some((min, max))) => {
                 let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
-                let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                let want_flat: Vec<&Value> = want
+                    .iter()
+                    .flat_map(|v| v.as_array().unwrap().iter())
+                    .collect();
                 if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
                     bad.push(format!("{text}: bounds {min:?} {max:?} != {want:?}"));
                 }
@@ -568,7 +767,12 @@ fn frame_rate_meter_matches_panda() {
             (want, got) => bad.push(format!("{text}: bounds {got:?} != {want}")),
         }
     }
-    assert!(bad.is_empty(), "{} mismatches: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
+    assert!(
+        bad.is_empty(),
+        "{} mismatches: {:#?}",
+        bad.len(),
+        &bad[..bad.len().min(10)]
+    );
     world.insert_resource(meter);
 }
 
@@ -576,19 +780,32 @@ fn frame_rate_meter_matches_panda() {
 fn frame_rate_meter_updates_every_interval_and_goes_away() {
     let mut app = gui_app();
     let world = app.world_mut();
-    world.resource_mut::<pooltool_gui::panda::PandaRuntime>().task_mgr.clock_mut().set_real_time(0.0);
+    world
+        .resource_mut::<pooltool_gui::panda::PandaRuntime>()
+        .task_mgr
+        .clock_mut()
+        .set_real_time(0.0);
     frame_rate_meter::set_frame_rate_meter(world, true);
-    assert_eq!(world.resource::<FrameRateMeter>().text_node.get_text(world), "0.0 fps");
+    assert_eq!(
+        world.resource::<FrameRateMeter>().text_node.get_text(world),
+        "0.0 fps"
+    );
     // placed at the upper right corner with the window's aspect
     let root = world.resource::<FrameRateMeter>().root;
     let (w, h) = world.resource::<Global>().win.size();
     assert_eq!(root.get_pos(world), Vec3::new(1.0, 0.0, 1.0));
-    assert!(close(root.get_scale(world).x, &Value::from(f64::from(h) / f64::from(w))));
+    assert!(close(
+        root.get_scale(world).x,
+        &Value::from(f64::from(h) / f64::from(w))
+    ));
     // a second call does not make a second meter
     frame_rate_meter::set_frame_rate_meter(world, true);
     frame_rate_meter::set_frame_rate_meter(world, false);
     assert!(!world.contains_resource::<FrameRateMeter>());
-    assert!(world.get_entity(root.entity().unwrap()).is_err(), "the meter's nodes are removed with it");
+    assert!(
+        world.get_entity(root.entity().unwrap()).is_err(),
+        "the meter's nodes are removed with it"
+    );
 }
 
 #[test]
@@ -658,8 +875,15 @@ fn wrap_shadow_cases_for(font_name: &str) {
         let t = OnscreenText::new(world, o);
         let label = format!("{text:?} {input}");
         let block = out.get("text").unwrap_or(out);
-        let (l, r, b, tp, rows) =
-            t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
+        let (l, r, b, tp, rows) = t.text_node.read(world, |d| {
+            (
+                d.get_left(),
+                d.get_right(),
+                d.get_bottom(),
+                d.get_top(),
+                d.get_num_rows(),
+            )
+        });
         for (name, got) in [("left", l), ("right", r), ("bottom", b), ("top", tp)] {
             if !close(got, &block[name]) {
                 bad.push(format!("{label}: {name} {got} != {}", block[name]));
@@ -672,7 +896,14 @@ fn wrap_shadow_cases_for(font_name: &str) {
             // the TextNode's own state and the tight bounds in aspect2d
             let t_out = &out["text"];
             let (align, color, m, shadow, shadow_color, text_now) = t.text_node.read(world, |d| {
-                (d.props.align, d.get_text_color(), d.get_transform(), d.get_shadow(), d.get_shadow_color(), d.get_text().to_string())
+                (
+                    d.props.align,
+                    d.get_text_color(),
+                    d.get_transform(),
+                    d.get_shadow(),
+                    d.get_shadow_color(),
+                    d.get_text().to_string(),
+                )
             });
             if text_now != t_out["text"].as_str().unwrap() {
                 bad.push(format!("{label}: text {text_now:?}"));
@@ -686,7 +917,10 @@ fn wrap_shadow_cases_for(font_name: &str) {
             for (r, row) in t_out["transform"].as_array().unwrap().iter().enumerate() {
                 for (c, v) in row.as_array().unwrap().iter().enumerate() {
                     if !close(m.col(r)[c], v) {
-                        bad.push(format!("{label}: transform [{r}][{c}] {} != {v}", m.col(r)[c]));
+                        bad.push(format!(
+                            "{label}: transform [{r}][{c}] {} != {v}",
+                            m.col(r)[c]
+                        ));
                     }
                 }
             }
@@ -701,7 +935,10 @@ fn wrap_shadow_cases_for(font_name: &str) {
             match (&out["bounds"], t.np.get_tight_bounds(world)) {
                 (Value::Array(want), Some((min, max))) => {
                     let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
-                    let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                    let want_flat: Vec<&Value> = want
+                        .iter()
+                        .flat_map(|v| v.as_array().unwrap().iter())
+                        .collect();
                     if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
                         bad.push(format!("{label}: bounds {min:?} {max:?} != {want:?}"));
                     }
@@ -711,7 +948,13 @@ fn wrap_shadow_cases_for(font_name: &str) {
         }
         t.destroy(world);
     }
-    assert!(bad.is_empty(), "{font_name}: {} mismatches in {} cases, first: {:#?}", bad.len(), cases.len(), &bad[..bad.len().min(12)]);
+    assert!(
+        bad.is_empty(),
+        "{font_name}: {} mismatches in {} cases, first: {:#?}",
+        bad.len(),
+        cases.len(),
+        &bad[..bad.len().min(12)]
+    );
 }
 
 #[test]
@@ -739,8 +982,8 @@ fn wrap_and_shadow_default_font() {
 // ---------------------------------------------------------------------------
 
 use pooltool_gui::panda::gui2d::{
-    BINS, CardMaker, ImageSource, LineSegs, OnscreenImage, OnscreenImageOptions, bin_sort, get_tight_bounds, load_texture,
-    sync_gui2d,
+    BINS, CardMaker, ImageSource, LineSegs, OnscreenImage, OnscreenImageOptions, bin_sort,
+    get_tight_bounds, load_texture, sync_gui2d,
 };
 use pooltool_gui::panda::nodepath::Transparency;
 
@@ -751,20 +994,37 @@ fn bounds(world: &World, np: NodePath) -> ([f32; 3], [f32; 3]) {
 
 /// The depth bias `sync_gui2d` gave the draw entities of a node (their drawing rank).
 fn ranks(world: &World, np: NodePath) -> Vec<f32> {
-    let set = world.get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap()).expect("a draw set");
+    let set = world
+        .get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap())
+        .expect("a draw set");
     set.entities
         .iter()
         .map(|e| {
-            let handle = world.get::<MeshMaterial3d<StandardMaterial>>(*e).expect("a material");
-            world.resource::<Assets<StandardMaterial>>().get(&handle.0).unwrap().depth_bias
+            let handle = world
+                .get::<MeshMaterial3d<StandardMaterial>>(*e)
+                .expect("a material");
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&handle.0)
+                .unwrap()
+                .depth_bias
         })
         .collect()
 }
 
 fn base_color(world: &World, np: NodePath) -> [f32; 4] {
-    let set = world.get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap()).expect("a draw set");
-    let handle = world.get::<MeshMaterial3d<StandardMaterial>>(set.entities[0]).expect("a material");
-    let c = world.resource::<Assets<StandardMaterial>>().get(&handle.0).unwrap().base_color.to_srgba();
+    let set = world
+        .get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap())
+        .expect("a draw set");
+    let handle = world
+        .get::<MeshMaterial3d<StandardMaterial>>(set.entities[0])
+        .expect("a material");
+    let c = world
+        .resource::<Assets<StandardMaterial>>()
+        .get(&handle.0)
+        .unwrap()
+        .base_color
+        .to_srgba();
     [c.red, c.green, c.blue, c.alpha]
 }
 
@@ -772,11 +1032,22 @@ fn base_color(world: &World, np: NodePath) -> [f32; 4] {
 fn the_bins_sort_as_panda_sorts_them() {
     assert_eq!(
         BINS,
-        [("background", 10), ("opaque", 20), ("transparent", 30), ("fixed", 40), ("unsorted", 50), ("gui-popup", 60)]
+        [
+            ("background", 10),
+            ("opaque", 20),
+            ("transparent", 30),
+            ("fixed", 40),
+            ("unsorted", 50),
+            ("gui-popup", 60)
+        ]
     );
     assert_eq!(bin_sort("fixed"), 40);
     assert_eq!(bin_sort("gui-popup"), 60);
-    assert_eq!(bin_sort("no such bin"), 50, "an unknown bin sorts as unsorted");
+    assert_eq!(
+        bin_sort("no such bin"),
+        50,
+        "an unknown bin sorts as unsorted"
+    );
 }
 
 #[test]
@@ -788,9 +1059,16 @@ fn a_card_has_panda_frame_and_uv_order() {
     cm.set_frame(-0.5, 1.5, 0.25, 0.75);
     cm.set_uv_range(0.25, 0.75, 0.1, 0.9);
     let batch = cm.batch();
-    let DrawGeometry::Triangles { vertices, indices } = &batch.geometry else { panic!("a card is triangles") };
+    let DrawGeometry::Triangles { vertices, indices } = &batch.geometry else {
+        panic!("a card is triangles")
+    };
     // left top, left bottom, right top, right bottom (the order of Panda's triangle strip)
-    let want = [(-0.5, 0.75, 0.25, 0.9), (-0.5, 0.25, 0.25, 0.1), (1.5, 0.75, 0.75, 0.9), (1.5, 0.25, 0.75, 0.1)];
+    let want = [
+        (-0.5, 0.75, 0.25, 0.9),
+        (-0.5, 0.25, 0.25, 0.1),
+        (1.5, 0.75, 0.75, 0.9),
+        (1.5, 0.25, 0.75, 0.1),
+    ];
     for (v, (x, z, u, w)) in vertices.iter().zip(want) {
         assert_eq!(v.pos, [x, 0.0, z]);
         assert_eq!(v.uv, [u, w]);
@@ -805,7 +1083,9 @@ fn a_card_has_panda_frame_and_uv_order() {
     let batch = cm.batch();
     assert!(batch.alpha && batch.vertex_colors);
     cm.set_has_uvs(false);
-    let DrawGeometry::Triangles { vertices, .. } = &cm.batch().geometry else { panic!() };
+    let DrawGeometry::Triangles { vertices, .. } = &cm.batch().geometry else {
+        panic!()
+    };
     assert!(vertices.iter().all(|v| v.uv == [0.0, 0.0]));
 }
 
@@ -826,8 +1106,18 @@ fn line_segs_make_poly_lines_with_their_points_as_bounds() {
     assert!(!ls.is_empty());
     let batches = ls.batches();
     assert_eq!(batches.len(), 2, "one batch per strip");
-    for (b, (n, color)) in batches.iter().zip([(3, [1.0, 0.0, 0.0, 1.0]), (2, [0.0, 1.0, 0.0, 1.0])]) {
-        let DrawGeometry::Lines { strips, color: c, thickness } = &b.geometry else { panic!("lines") };
+    for (b, (n, color)) in batches
+        .iter()
+        .zip([(3, [1.0, 0.0, 0.0, 1.0]), (2, [0.0, 1.0, 0.0, 1.0])])
+    {
+        let DrawGeometry::Lines {
+            strips,
+            color: c,
+            thickness,
+        } = &b.geometry
+        else {
+            panic!("lines")
+        };
         assert_eq!((strips[0].len(), *c, *thickness), (n, color, 3.0));
     }
     let np = ls.create(world);
@@ -849,8 +1139,18 @@ fn an_onscreen_image_is_a_two_by_two_card_with_its_texture() {
     let a2d = world.resource::<Global>().aspect2d;
     let (w, h) = image::image_dimensions(logo_path()).unwrap();
     let texture = load_texture(world, &logo_path()).unwrap();
-    assert_eq!((texture.get_orig_file_x_size(), texture.get_orig_file_y_size()), (w, h));
-    assert_eq!(load_texture(world, &logo_path()).unwrap().handle, texture.handle, "a texture is loaded once");
+    assert_eq!(
+        (
+            texture.get_orig_file_x_size(),
+            texture.get_orig_file_y_size()
+        ),
+        (w, h)
+    );
+    assert_eq!(
+        load_texture(world, &logo_path()).unwrap().handle,
+        texture.handle,
+        "a texture is loaded once"
+    );
     assert!(load_texture(world, std::path::Path::new("no/such/file.png")).is_err());
 
     let mut img = OnscreenImage::new(
@@ -869,15 +1169,26 @@ fn an_onscreen_image_is_a_two_by_two_card_with_its_texture() {
     assert_eq!(img.np.get_scale(world), Vec3::new(0.2, 1.0, 0.1));
     let ([x0, _, z0], [x1, _, z1]) = bounds(world, img.np);
     for (got, want) in [(x0, -1.0), (x1, 1.0), (z0, -1.0), (z1, 1.0)] {
-        assert!((got - want).abs() < 1e-5, "the card itself spans -1 to 1: {got}");
+        assert!(
+            (got - want).abs() < 1e-5,
+            "the card itself spans -1 to 1: {got}"
+        );
     }
     // set_image keeps the parent and the transform
     let mat = img.np.get_mat(world);
-    img.set_image(world, ImageSource::File(logo_path())).unwrap();
+    img.set_image(world, ImageSource::File(logo_path()))
+        .unwrap();
     assert_eq!(img.np.get_parent(world), a2d);
     assert!(img.np.get_mat(world).abs_diff_eq(mat, 1e-6));
     img.destroy(world);
-    assert!(OnscreenImage::new(world, ImageSource::File("missing.png".into()), Default::default()).is_err());
+    assert!(
+        OnscreenImage::new(
+            world,
+            ImageSource::File("missing.png".into()),
+            Default::default()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -908,15 +1219,33 @@ fn the_draw_order_follows_the_bins_then_the_scene_graph() {
     let transparent_b = card(world, "transparent_b");
     transparent_b.set_transparency(world, Transparency::Alpha);
     sync_gui2d(world);
-    let order = [background, opaque_a, opaque_b, transparent_a, transparent_b, fixed_1, fixed_2, unsorted, popup];
+    let order = [
+        background,
+        opaque_a,
+        opaque_b,
+        transparent_a,
+        transparent_b,
+        fixed_1,
+        fixed_2,
+        unsorted,
+        popup,
+    ];
     let r: Vec<f32> = order.iter().map(|n| ranks(world, *n)[0]).collect();
-    assert!(r.windows(2).all(|w| w[0] < w[1]), "drawing ranks {r:?} follow bin, then draw order, then the graph");
+    assert!(
+        r.windows(2).all(|w| w[0] < w[1]),
+        "drawing ranks {r:?} follow bin, then draw order, then the graph"
+    );
     // a node's own sort among its siblings: later siblings draw later, ChildSort reorders
     let late = card(world, "late");
     let early = card(world, "early");
-    world.entity_mut(early.entity().unwrap()).insert(pooltool_gui::panda::gui2d::ChildSort(-1));
+    world
+        .entity_mut(early.entity().unwrap())
+        .insert(pooltool_gui::panda::gui2d::ChildSort(-1));
     sync_gui2d(world);
-    assert!(ranks(world, early)[0] < ranks(world, opaque_a)[0], "a negative sort draws before its siblings");
+    assert!(
+        ranks(world, early)[0] < ranks(world, opaque_a)[0],
+        "a negative sort draws before its siblings"
+    );
     assert!(ranks(world, late)[0] > ranks(world, opaque_b)[0]);
 }
 
@@ -938,13 +1267,19 @@ fn colors_follow_the_node_and_transparency() {
     r2d.set_color_scale(world, Vec4::new(0.5, 1.0, 1.0, 0.5));
     sync_gui2d(world);
     let c = base_color(world, card);
-    assert!((c[0] - 0.1).abs() < 1e-6 && (c[3] - 0.25).abs() < 1e-6, "{c:?}");
+    assert!(
+        (c[0] - 0.1).abs() < 1e-6 && (c[3] - 0.25).abs() < 1e-6,
+        "{c:?}"
+    );
     r2d.set_color_scale(world, Vec4::ONE);
     // a hidden node is not visited, a detached one is not drawn
     card.hide(world);
     sync_gui2d(world);
     let stray = CardMaker::new("stray").generate(world);
     sync_gui2d(world);
-    let e = world.get::<pooltool_gui::panda::gui2d::DrawSet>(stray.entity().unwrap()).unwrap().entities[0];
+    let e = world
+        .get::<pooltool_gui::panda::gui2d::DrawSet>(stray.entity().unwrap())
+        .unwrap()
+        .entities[0];
     assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Hidden));
 }

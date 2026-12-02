@@ -89,9 +89,14 @@ impl FrameRateMeter {
     /// Puts the meter at the upper right corner with the window's aspect.
     fn place(&self, world: &mut World) {
         let (w, h) = world.resource::<Global>().win.size();
-        let aspect_ratio = if w != 0 && h != 0 { h as f32 / w as f32 } else { 1.0 };
+        let aspect_ratio = if w != 0 && h != 0 {
+            h as f32 / w as f32
+        } else {
+            1.0
+        };
         self.root.set_pos(world, Vec3::new(1.0, 0.0, 1.0));
-        self.root.set_scale(world, Vec3::new(aspect_ratio, 1.0, 1.0));
+        self.root
+            .set_scale(world, Vec3::new(aspect_ratio, 1.0, 1.0));
     }
 
     /// `do_update`: reads the clock's average frame rate and sets the text.
@@ -117,7 +122,11 @@ pub fn update_frame_rate_meter(world: &mut World) {
         return;
     };
     meter.place(world);
-    let now = world.resource::<super::PandaRuntime>().task_mgr.clock().frame_time();
+    let now = world
+        .resource::<super::PandaRuntime>()
+        .task_mgr
+        .clock()
+        .frame_time();
     let elapsed = now - meter.last_update;
     if !(0.0..UPDATE_INTERVAL).contains(&elapsed) {
         meter.do_update(world);

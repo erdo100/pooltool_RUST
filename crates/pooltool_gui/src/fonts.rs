@@ -96,6 +96,9 @@ mod tests {
         let c = load_font(&mut world, None).unwrap();
         assert_eq!(a, b);
         assert_ne!(a, c);
-        assert_eq!(world.resource::<FontPool>().get(c).get_name(), "HackNerdFontMono-Regular");
+        assert_eq!(
+            world.resource::<FontPool>().get(c).get_name(),
+            "HackNerdFontMono-Regular"
+        );
     }
 }
