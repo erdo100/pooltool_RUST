@@ -189,7 +189,8 @@ impl ImageZip {
             }
             let mut bytes = Vec::new();
             archive.by_name(&filename)?.read_to_end(&mut bytes)?;
-            let img = ::image::load_from_memory(&bytes).map_err(|e| ImageIoError::Image(e.to_string()))?;
+            let img = ::image::load_from_memory(&bytes)
+                .map_err(|e| ImageIoError::Image(e.to_string()))?;
             img_arrays.push(img2array(&img)?);
         }
         ImageArray::stack(img_arrays)
@@ -198,8 +199,15 @@ impl ImageZip {
 
 /// The key of `sorted(Path)`: file names, case-folded on Windows.
 fn sort_key(p: &Path) -> String {
-    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if cfg!(windows) { name.to_lowercase() } else { name }
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name
+    }
 }
 
 /// ZIP timestamp of a file (Python stores the modification time of the file).
@@ -243,7 +251,10 @@ impl ImageStorageMethod for ImageZip {
 
         // Write contents to a temp directory that is deleted after zipping.
         let save_dir = if self.compress {
-            self.path.parent().unwrap_or_else(|| Path::new("")).join("tmp")
+            self.path
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .join("tmp")
         } else {
             self.path.clone()
         };
@@ -253,7 +264,10 @@ impl ImageStorageMethod for ImageZip {
         for frame in 0..frames {
             let path = self.get_filepath(&save_dir);
             if path.exists() {
-                return Err(ImageIoError::Assertion(format!("{} already exists!", path.display())));
+                return Err(ImageIoError::Assertion(format!(
+                    "{} already exists!",
+                    path.display()
+                )));
             }
             save_frame(&imgs.frame(frame)?, &path, self.ext)?;
             self.image_count += 1;
@@ -272,9 +286,13 @@ impl ImageStorageMethod for ImageZip {
         names.sort_by_key(|p| p.file_name().map(|n| n.to_os_string()));
         {
             let mut archive = zip::ZipWriter::new(File::create(&self.path)?);
-            let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
             for path in &names {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let options = options.last_modified_time(zip_time(path));
                 if path.is_dir() {
                     archive.add_directory(name, options)?;
@@ -292,7 +310,10 @@ impl ImageStorageMethod for ImageZip {
     /// A directory is read as a directory of images, anything else must end in `.zip`.
     fn read(path: &Path) -> Result<ImageArray, ImageIoError> {
         if !path.exists() {
-            return Err(ImageIoError::Assertion(format!("{} doesn't exist", path.display())));
+            return Err(ImageIoError::Assertion(format!(
+                "{} doesn't exist",
+                path.display()
+            )));
         }
         if path.is_dir() {
             Self::read_dir(path)
@@ -321,7 +342,11 @@ mod npy {
             [n] => format!("({n},)"),
             _ => format!(
                 "({})",
-                shape.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ")
+                shape
+                    .iter()
+                    .map(|d| d.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }
     }
@@ -335,7 +360,11 @@ mod npy {
         );
         let hlen = dict.len() + 1;
         // Version 1.0 has a 2 byte length field, 2.0 a 4 byte one (headers over 64 KiB).
-        let (version, len_field) = if hlen + ARRAY_ALIGN > 65_535 { ((2u8, 0u8), 4usize) } else { ((1, 0), 2) };
+        let (version, len_field) = if hlen + ARRAY_ALIGN > 65_535 {
+            ((2u8, 0u8), 4usize)
+        } else {
+            ((1, 0), 2)
+        };
         let padlen = ARRAY_ALIGN - ((MAGIC.len() + 2 + len_field + hlen) % ARRAY_ALIGN);
         let header = format!("{dict}{}\n", " ".repeat(padlen));
         let mut out = Vec::with_capacity(MAGIC.len() + 2 + len_field + header.len() + a.data.len());
@@ -354,9 +383,9 @@ mod npy {
 
     fn value_after<'a>(header: &'a str, key: &str) -> Result<&'a str, ImageIoError> {
         let pat = format!("'{key}':");
-        let i = header
-            .find(&pat)
-            .ok_or_else(|| ImageIoError::Format(format!("header does not contain the key {key:?}")))?;
+        let i = header.find(&pat).ok_or_else(|| {
+            ImageIoError::Format(format!("header does not contain the key {key:?}"))
+        })?;
         Ok(header[i + pat.len()..].trim_start())
     }
 
@@ -378,8 +407,8 @@ mod npy {
         if bytes.len() < start + hlen {
             return Err(ImageIoError::Format("EOF: reading array header".into()));
         }
-        let header =
-            std::str::from_utf8(&bytes[start..start + hlen]).map_err(|e| ImageIoError::Format(e.to_string()))?;
+        let header = std::str::from_utf8(&bytes[start..start + hlen])
+            .map_err(|e| ImageIoError::Format(e.to_string()))?;
 
         let descr = value_after(header, "descr")?;
         let descr = descr.trim_start_matches(['\'', '"']);
@@ -680,13 +709,23 @@ mod hdf5 {
         }
         let data = r.addr(heap + 24)?;
         let start = data + offset;
-        let tail = r.0.get(start..).ok_or_else(|| err("heap name out of range"))?;
-        let end = tail.iter().position(|b| *b == 0).ok_or_else(|| err("unterminated heap name"))?;
+        let tail =
+            r.0.get(start..)
+                .ok_or_else(|| err("heap name out of range"))?;
+        let end = tail
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or_else(|| err("unterminated heap name"))?;
         Ok(String::from_utf8_lossy(&tail[..end]).into_owned())
     }
 
     /// Walk a group B-tree (version 1) and return the object header of `name`.
-    fn find_link(r: &R, btree: usize, heap: usize, name: &str) -> Result<Option<usize>, ImageIoError> {
+    fn find_link(
+        r: &R,
+        btree: usize,
+        heap: usize,
+        name: &str,
+    ) -> Result<Option<usize>, ImageIoError> {
         if r.bytes(btree, 4)? != b"TREE" {
             return Err(err("bad B-tree signature"));
         }
@@ -780,8 +819,9 @@ mod hdf5 {
                 .ok_or_else(|| err("root group has no symbol table"))?;
             (r.addr(st.at)?, r.addr(st.at + 8)?)
         };
-        let ohdr = find_link(&r, btree, heap, "images")?
-            .ok_or_else(|| err("KeyError: \"Unable to open object (object 'images' doesn't exist)\""))?;
+        let ohdr = find_link(&r, btree, heap, "images")?.ok_or_else(|| {
+            err("KeyError: \"Unable to open object (object 'images' doesn't exist)\"")
+        })?;
 
         let mut shape: Option<Vec<usize>> = None;
         let mut layout: Option<(usize, usize)> = None; // (offset of the data in the file, size)
@@ -817,7 +857,11 @@ mod hdf5 {
                         0 => Some((m.at + 4, r.u16(m.at + 2)? as usize)),
                         // contiguous: address, size
                         1 => Some((r.addr(m.at + 2)?, r.addr(m.at + 10)?)),
-                        c => return Err(err(format!("unsupported data layout class {c} (chunked datasets)"))),
+                        c => {
+                            return Err(err(format!(
+                                "unsupported data layout class {c} (chunked datasets)"
+                            )));
+                        }
                     };
                 }
                 0x000b => return Err(err("filtered (compressed) datasets are not supported")),
@@ -828,9 +872,15 @@ mod hdf5 {
         let (at, size) = layout.ok_or_else(|| err("dataset has no data layout"))?;
         let n: usize = shape.iter().product();
         if size != n {
-            return Err(err(format!("data size {size} does not match the shape {shape:?}")));
+            return Err(err(format!(
+                "data size {size} does not match the shape {shape:?}"
+            )));
         }
-        let data = if n == 0 { Vec::new() } else { r.bytes(at, size)?.to_vec() };
+        let data = if n == 0 {
+            Vec::new()
+        } else {
+            r.bytes(at, size)?.to_vec()
+        };
         ImageArray::new(shape, data)
     }
 }

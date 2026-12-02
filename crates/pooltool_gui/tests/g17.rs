@@ -22,14 +22,17 @@ use pooltool::testkit::fixtures::{Value, load_json, path};
 use pooltool_gui::image::io::img_pattern_matches;
 use pooltool_gui::image::utils::{img2array, path2imgarray};
 use pooltool_gui::image::{
-    GzipArrayImages, HDF5Images, ImageArray, ImageExt, ImageIoError, ImageStorageMethod, ImageZip, NpyImages, gif,
-    rgb2gray,
+    GzipArrayImages, HDF5Images, ImageArray, ImageExt, ImageIoError, ImageStorageMethod, ImageZip,
+    NpyImages, gif, rgb2gray,
 };
 
 const DIR: &str = "gui/g17";
 
 fn cases() -> Vec<Value> {
-    load_json(&format!("{DIR}/cases.json"))["cases"].as_array().expect("cases").clone()
+    load_json(&format!("{DIR}/cases.json"))["cases"]
+        .as_array()
+        .expect("cases")
+        .clone()
 }
 
 fn case(file: &str) -> Value {
@@ -40,8 +43,18 @@ fn case(file: &str) -> Value {
 }
 
 fn arr(v: &Value) -> ImageArray {
-    let shape: Vec<usize> = v["shape"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
-    let data: Vec<u8> = v["data"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8).collect();
+    let shape: Vec<usize> = v["shape"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap() as usize)
+        .collect();
+    let data: Vec<u8> = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap() as u8)
+        .collect();
     ImageArray::new(shape, data).unwrap()
 }
 
@@ -60,7 +73,12 @@ fn scratch(name: &str) -> PathBuf {
 
 fn max_diff(a: &ImageArray, b: &ImageArray) -> u8 {
     assert_eq!(a.shape, b.shape);
-    a.data.iter().zip(&b.data).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0)
+    a.data
+        .iter()
+        .zip(&b.data)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
 }
 
 // ---- ImageZip.read ---------------------------------------------------------------------
@@ -147,15 +165,26 @@ fn zip_roundtrip(file: &str, ext: ImageExt, tol: u8) {
     assert!(!dir.join("tmp").exists(), "tmp directory removed");
     assert_eq!(z.image_count, src.shape[0]);
     assert_eq!(z.paths.len(), src.shape[0]);
-    assert_eq!(z.paths[0], dir.join("tmp").join(format!("shot_000000.{ext}")));
+    assert_eq!(
+        z.paths[0],
+        dir.join("tmp").join(format!("shot_000000.{ext}"))
+    );
 
-    let names: Vec<String> = c["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let names: Vec<String> = c["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     let mut archive = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
     let mut got: Vec<String> = archive.file_names().map(str::to_string).collect();
     got.sort();
     assert_eq!(got, names);
     // stored, not deflated, like Python's ZipFile(mode="w")
-    assert_eq!(archive.by_index(0).unwrap().compression(), zip::CompressionMethod::Stored);
+    assert_eq!(
+        archive.by_index(0).unwrap().compression(),
+        zip::CompressionMethod::Stored
+    );
 
     let back = ImageZip::read(&out).unwrap();
     assert_eq!(back.shape, src.shape);
@@ -194,13 +223,20 @@ fn image_zip_save_uncompressed_directory_with_prefix() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    let want: Vec<String> = c["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let want: Vec<String> = c["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     assert_eq!(names, want);
     assert_eq!(ImageZip::read(&dir).unwrap(), src);
 
     // `assert not path.exists()`: saving again into the same directory fails
     let mut again = ImageZip::with_options(&dir, ImageExt::Png, "frame", false).unwrap();
-    assert!(matches!(again.save(&src), Err(ImageIoError::Assertion(m)) if m.contains("already exists!")));
+    assert!(
+        matches!(again.save(&src), Err(ImageIoError::Assertion(m)) if m.contains("already exists!"))
+    );
 }
 
 #[test]
@@ -245,7 +281,11 @@ fn npy_read_and_bytes_equal_numpy() {
 
         let out = scratch(f).join(f);
         NpyImages::new(&out).save(&src).unwrap();
-        assert_eq!(fs::read(&out).unwrap(), fs::read(fx(f)).unwrap(), "{f}: same bytes as np.save");
+        assert_eq!(
+            fs::read(&out).unwrap(),
+            fs::read(fx(f)).unwrap(),
+            "{f}: same bytes as np.save"
+        );
     }
 }
 
@@ -364,7 +404,10 @@ fn rgb2gray_matches_pillow_and_rejects_a_stack() {
 
     let e = case_by_kind("rgb2gray_stack_error");
     assert_eq!(e["error"], "TypeError");
-    assert!(matches!(rgb2gray(&arr(&e["source"])), Err(ImageIoError::Type(_))));
+    assert!(matches!(
+        rgb2gray(&arr(&e["source"])),
+        Err(ImageIoError::Type(_))
+    ));
 }
 
 fn case_by_kind(kind: &str) -> Value {
@@ -413,7 +456,10 @@ fn decode_gif(path: &Path) -> Vec<ImageArray> {
         .map(|f| {
             let rgba = f.unwrap().into_buffer();
             let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-            let rgb: Vec<u8> = rgba.pixels().flat_map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
+            let rgb: Vec<u8> = rgba
+                .pixels()
+                .flat_map(|p| [p.0[0], p.0[1], p.0[2]])
+                .collect();
             ImageArray::new(vec![h, w, 3], rgb).unwrap()
         })
         .collect()
@@ -438,10 +484,22 @@ fn check_gif(c: &Value, out: &Path) {
     let bytes = fs::read(out).unwrap();
     assert_eq!(&bytes[..6], b"GIF89a");
     let py = &c["gif"];
-    let want_delays: Vec<u16> = py["delays_cs"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u16).collect();
+    let want_delays: Vec<u16> = py["delays_cs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u16)
+        .collect();
     let (delays, looped) = gif_raw(&bytes);
-    assert_eq!(delays, want_delays, "{name}: delay of each frame, identical frames merged");
-    assert_eq!(looped, py["loop"].as_u64().map(|v| v as u16), "{name}: loop forever");
+    assert_eq!(
+        delays, want_delays,
+        "{name}: delay of each frame, identical frames merged"
+    );
+    assert_eq!(
+        looped,
+        py["loop"].as_u64().map(|v| v as u16),
+        "{name}: loop forever"
+    );
 
     let frames = decode_gif(out);
     let want: Vec<ImageArray> = py["frames"].as_array().unwrap().iter().map(arr).collect();
@@ -452,7 +510,13 @@ fn check_gif(c: &Value, out: &Path) {
             assert_eq!(g, w, "{name} frame {i}");
         } else {
             // more than 256 colors: another quantizer, close in the mean
-            let mae = g.data.iter().zip(&w.data).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / g.data.len() as f64;
+            let mae = g
+                .data
+                .iter()
+                .zip(&w.data)
+                .map(|(a, b)| a.abs_diff(*b) as f64)
+                .sum::<f64>()
+                / g.data.len() as f64;
             assert!(mae < 12.0, "{name} frame {i}: mean abs error {mae}");
         }
     }
@@ -472,7 +536,12 @@ fn gif_reads_back_python_gifs() {
     for c in cases().into_iter().filter(|c| c["kind"] == "gif") {
         let name = c["file"].as_str().unwrap();
         let frames = decode_gif(&fx(name));
-        let want: Vec<ImageArray> = c["gif"]["frames"].as_array().unwrap().iter().map(arr).collect();
+        let want: Vec<ImageArray> = c["gif"]["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(arr)
+            .collect();
         assert_eq!(frames.len(), want.len(), "{name}");
         if c["exact"].as_bool().unwrap() {
             assert_eq!(frames, want, "{name}");
@@ -484,10 +553,19 @@ fn gif_reads_back_python_gifs() {
 fn gif_errors() {
     let dir = scratch("gif_err");
     let none: [PathBuf; 0] = [];
-    assert!(gif(&none, dir.join("a.gif"), 30.0).is_err(), "StopIteration");
-    let frames = write_pngs(&dir.join("png"), &[arr(&case("gray.zip")["source"].clone()).frame(0).unwrap()]);
+    assert!(
+        gif(&none, dir.join("a.gif"), 30.0).is_err(),
+        "StopIteration"
+    );
+    let frames = write_pngs(
+        &dir.join("png"),
+        &[arr(&case("gray.zip")["source"].clone()).frame(0).unwrap()],
+    );
     assert!(frames.len() == 1);
-    assert!(gif(&frames, dir.join("a.gif"), 0.0).is_err(), "ZeroDivisionError");
+    assert!(
+        gif(&frames, dir.join("a.gif"), 0.0).is_err(),
+        "ZeroDivisionError"
+    );
     assert!(gif(&[dir.join("missing.png")], dir.join("b.gif"), 30.0).is_err());
 }
 
@@ -500,7 +578,10 @@ fn writes_files_for_python_verification() {
     for f in ["rgb.zip", "rgba.zip", "gray.zip", "jpg.zip"] {
         let c = case(f);
         let ext: ImageExt = c["ext"].as_str().unwrap().parse().unwrap();
-        ImageZip::new(out.join(f), ext).unwrap().save(&arr(&c["source"])).unwrap();
+        ImageZip::new(out.join(f), ext)
+            .unwrap()
+            .save(&arr(&c["source"]))
+            .unwrap();
     }
     let c = case("dir_png");
     ImageZip::with_options(out.join("dir_png"), ImageExt::Png, "frame", false)
@@ -508,11 +589,17 @@ fn writes_files_for_python_verification() {
         .save(&arr(&c["source"]))
         .unwrap();
     for f in ["rgb.npy", "gray.npy"] {
-        NpyImages::new(out.join(f)).save(&arr(&case(f)["source"])).unwrap();
+        NpyImages::new(out.join(f))
+            .save(&arr(&case(f)["source"]))
+            .unwrap();
     }
-    GzipArrayImages::new(out.join("rgb.gz")).save(&arr(&case("rgb.gz")["source"])).unwrap();
+    GzipArrayImages::new(out.join("rgb.gz"))
+        .save(&arr(&case("rgb.gz")["source"]))
+        .unwrap();
     for f in ["rgb.h5", "rgba.h5", "gray.h5", "big.h5"] {
-        HDF5Images::new(out.join(f)).save(&arr(&case(f)["source"])).unwrap();
+        HDF5Images::new(out.join(f))
+            .save(&arr(&case(f)["source"]))
+            .unwrap();
     }
     for c in cases().into_iter().filter(|c| c["kind"] == "gif") {
         let sources: Vec<ImageArray> = c["sources"].as_array().unwrap().iter().map(arr).collect();

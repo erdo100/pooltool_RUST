@@ -74,7 +74,10 @@ impl ImageArray {
     /// "inhomogeneous shape").
     pub fn stack(arrays: Vec<ImageArray>) -> Result<ImageArray, ImageIoError> {
         let Some(first) = arrays.first() else {
-            return Ok(ImageArray { shape: vec![0], data: Vec::new() });
+            return Ok(ImageArray {
+                shape: vec![0],
+                data: Vec::new(),
+            });
         };
         let inner = first.shape.clone();
         let mut data = Vec::with_capacity(arrays.len() * first.data.len());
@@ -133,7 +136,9 @@ impl FromStr for ImageExt {
         match s {
             "png" => Ok(ImageExt::Png),
             "jpg" => Ok(ImageExt::Jpg),
-            other => Err(ImageIoError::Format(format!("{other:?} is not a valid ImageExt"))),
+            other => Err(ImageIoError::Format(format!(
+                "{other:?} is not a valid ImageExt"
+            ))),
         }
     }
 }
@@ -154,7 +159,11 @@ fn open_rgba(path: &Path) -> Result<RgbaImage, ImageIoError> {
 /// durations added, as Pillow does. An empty `paths` is an error
 /// (`StopIteration` in Python), and so is `fps == 0` (`ZeroDivisionError`).
 /// Frames of different sizes are rejected (Pillow would write sub-rectangles).
-pub fn gif<P: AsRef<Path>>(paths: &[P], output: impl AsRef<Path>, fps: f64) -> Result<PathBuf, ImageIoError> {
+pub fn gif<P: AsRef<Path>>(
+    paths: &[P],
+    output: impl AsRef<Path>,
+    fps: f64,
+) -> Result<PathBuf, ImageIoError> {
     let output = output.as_ref().to_path_buf();
     if paths.is_empty() {
         return Err(ImageIoError::Format("StopIteration: no images".into()));
@@ -171,7 +180,9 @@ pub fn gif<P: AsRef<Path>>(paths: &[P], output: impl AsRef<Path>, fps: f64) -> R
         let img = open_rgba(p.as_ref())?;
         if let Some((last, dur)) = frames.last_mut() {
             if last.dimensions() != img.dimensions() {
-                return Err(ImageIoError::Format("all gif frames must have the same size".into()));
+                return Err(ImageIoError::Format(
+                    "all gif frames must have the same size".into(),
+                ));
             }
             if *last == img {
                 // Pillow: `if encoderinfo.get("duration")` (a zero duration is not added)
@@ -241,18 +252,22 @@ pub fn img2array(img: &DynamicImage) -> Result<ImageArray, ImageIoError> {
         DynamicImage::ImageRgba8(i) => ImageArray::new(vec![h, w, 4], i.as_raw().clone()),
         DynamicImage::ImageLuma8(i) => ImageArray::new(vec![h, w], i.as_raw().clone()),
         DynamicImage::ImageLumaA8(i) => ImageArray::new(vec![h, w, 2], i.as_raw().clone()),
-        DynamicImage::ImageLuma16(i) => {
-            ImageArray::new(vec![h, w], i.as_raw().iter().map(|v| (*v & 0xff) as u8).collect())
-        }
-        DynamicImage::ImageLumaA16(i) => {
-            ImageArray::new(vec![h, w, 2], i.as_raw().iter().map(|v| (*v & 0xff) as u8).collect())
-        }
-        DynamicImage::ImageRgb16(i) => {
-            ImageArray::new(vec![h, w, 3], i.as_raw().iter().map(|v| (*v >> 8) as u8).collect())
-        }
-        DynamicImage::ImageRgba16(i) => {
-            ImageArray::new(vec![h, w, 4], i.as_raw().iter().map(|v| (*v >> 8) as u8).collect())
-        }
+        DynamicImage::ImageLuma16(i) => ImageArray::new(
+            vec![h, w],
+            i.as_raw().iter().map(|v| (*v & 0xff) as u8).collect(),
+        ),
+        DynamicImage::ImageLumaA16(i) => ImageArray::new(
+            vec![h, w, 2],
+            i.as_raw().iter().map(|v| (*v & 0xff) as u8).collect(),
+        ),
+        DynamicImage::ImageRgb16(i) => ImageArray::new(
+            vec![h, w, 3],
+            i.as_raw().iter().map(|v| (*v >> 8) as u8).collect(),
+        ),
+        DynamicImage::ImageRgba16(i) => ImageArray::new(
+            vec![h, w, 4],
+            i.as_raw().iter().map(|v| (*v >> 8) as u8).collect(),
+        ),
         other => img2array(&DynamicImage::ImageRgba8(other.to_rgba8())),
     }
 }
@@ -262,7 +277,11 @@ pub fn img2array(img: &DynamicImage) -> Result<ImageArray, ImageIoError> {
 ///
 /// JPEG is written with Pillow's default quality 75; an RGBA frame cannot be
 /// written as JPEG (`OSError: cannot write mode RGBA as JPEG` in Pillow).
-pub(crate) fn save_frame(frame: &ImageArray, path: &Path, ext: ImageExt) -> Result<(), ImageIoError> {
+pub(crate) fn save_frame(
+    frame: &ImageArray,
+    path: &Path,
+    ext: ImageExt,
+) -> Result<(), ImageIoError> {
     let (h, w, color) = match frame.shape.as_slice() {
         [h, w] => (*h, *w, ExtendedColorType::L8),
         [h, w, 3] => (*h, *w, ExtendedColorType::Rgb8),

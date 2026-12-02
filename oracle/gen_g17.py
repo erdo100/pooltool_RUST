@@ -305,6 +305,8 @@ def verify(rust_dir: Path) -> int:
             failures += 1
             continue
         src = np.array(case["source"]["data"], dtype=np.uint8).reshape(case["source"]["shape"])
+        if kind == "gzip":
+            src = src.reshape(-1)  # the gzip file holds no shape
         if case.get("ext") == "jpg":
             ok = got.shape == src.shape and int(np.abs(got.astype(int) - src.astype(int)).max()) <= 24
         else:
