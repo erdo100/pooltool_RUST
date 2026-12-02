@@ -447,6 +447,16 @@ impl TextNodeData {
         self.shadow.is_some()
     }
 
+    /// `get_shadow()`: the offset of the shadow, if there is one.
+    pub fn get_shadow(&self) -> Option<[f32; 2]> {
+        self.shadow
+    }
+
+    /// `get_shadow_color()`.
+    pub fn get_shadow_color(&self) -> [f32; 4] {
+        self.shadow_color
+    }
+
     /// `has_card()`.
     pub fn has_card(&self) -> bool {
         self.card.is_some()

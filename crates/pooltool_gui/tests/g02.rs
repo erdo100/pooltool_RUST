@@ -616,3 +616,120 @@ fn frame_rate_meter_text_follows_the_clock_every_one_and_a_half_seconds() {
     frame_rate_meter::update_frame_rate_meter(world);
     assert_eq!(text(world), "1.9 fps", "the next update is 1.5 s later");
 }
+
+// ---------------------------------------------------------------------------
+// word wrap and shadow: fixtures/gui/layout/text_<font>_wrap_shadow.json (package O01)
+// ---------------------------------------------------------------------------
+
+fn wrap_shadow_cases_for(font_name: &str) {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let font = fixture_font(world, font_name);
+    let fx = load_json(&format!("gui/layout/text_{font_name}_wrap_shadow.json"));
+    let a2d = world.resource::<Global>().aspect2d;
+    let root = a2d.attach_new_node(world, "wrap_samples");
+    let mut bad: Vec<String> = Vec::new();
+    let cases = fx["cases"].as_array().unwrap();
+    for case in cases {
+        let input = &case["in"];
+        let out = &case["out"];
+        let text = input["text"].as_str().unwrap();
+        let mut o = OnscreenTextOptions {
+            text: text.to_string(),
+            font: Some(font),
+            parent: Some(root),
+            fg: Some([1.0; 4]),
+            ..Default::default()
+        };
+        if let Some(a) = input.get("align") {
+            o.align = Some(align_of(a.as_str().unwrap()));
+        }
+        if let Some(w) = input.get("wordwrap") {
+            o.wordwrap = Some(f(w) as f32);
+        }
+        if let Some(s) = input.get("shadow") {
+            o.shadow = Some(array4(s));
+            // the HUD's "Points" text: the fixture's transform holds its position
+            o.pos = (-0.33, 0.36);
+        }
+        if let Some(s) = input.get("scale") {
+            o.scale = Some((f(s) as f32, f(s) as f32));
+        }
+        let t = OnscreenText::new(world, o);
+        let label = format!("{text:?} {input}");
+        let block = out.get("text").unwrap_or(out);
+        let (l, r, b, tp, rows) =
+            t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
+        for (name, got) in [("left", l), ("right", r), ("bottom", b), ("top", tp)] {
+            if !close(got, &block[name]) {
+                bad.push(format!("{label}: {name} {got} != {}", block[name]));
+            }
+        }
+        if rows as u64 != block["num_rows"].as_u64().unwrap() {
+            bad.push(format!("{label}: rows {rows} != {}", block["num_rows"]));
+        }
+        if out.get("text").is_some() {
+            // the TextNode's own state and the tight bounds in aspect2d
+            let t_out = &out["text"];
+            let (align, color, m, shadow, shadow_color, text_now) = t.text_node.read(world, |d| {
+                (d.props.align, d.get_text_color(), d.get_transform(), d.get_shadow(), d.get_shadow_color(), d.get_text().to_string())
+            });
+            if text_now != t_out["text"].as_str().unwrap() {
+                bad.push(format!("{label}: text {text_now:?}"));
+            }
+            if t_out["align"].as_u64() != Some(2) || align != Alignment::Center {
+                bad.push(format!("{label}: align {align:?}"));
+            }
+            if color != array4(&t_out["text_color"]) {
+                bad.push(format!("{label}: text color {color:?}"));
+            }
+            for (r, row) in t_out["transform"].as_array().unwrap().iter().enumerate() {
+                for (c, v) in row.as_array().unwrap().iter().enumerate() {
+                    if !close(m.col(r)[c], v) {
+                        bad.push(format!("{label}: transform [{r}][{c}] {} != {v}", m.col(r)[c]));
+                    }
+                }
+            }
+            let want_shadow = t_out["shadow"].as_array().unwrap();
+            match shadow {
+                Some(s) if close(s[0], &want_shadow[0]) && close(s[1], &want_shadow[1]) => {}
+                other => bad.push(format!("{label}: shadow {other:?} != {want_shadow:?}")),
+            }
+            if shadow_color != array4(&t_out["shadow_color"]) {
+                bad.push(format!("{label}: shadow color {shadow_color:?}"));
+            }
+            match (&out["bounds"], t.np.get_tight_bounds(world)) {
+                (Value::Array(want), Some((min, max))) => {
+                    let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
+                    let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                    if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
+                        bad.push(format!("{label}: bounds {min:?} {max:?} != {want:?}"));
+                    }
+                }
+                (want, got) => bad.push(format!("{label}: bounds {got:?} != {want}")),
+            }
+        }
+        t.destroy(world);
+    }
+    assert!(bad.is_empty(), "{font_name}: {} mismatches in {} cases, first: {:#?}", bad.len(), cases.len(), &bad[..bad.len().min(12)]);
+}
+
+#[test]
+fn wrap_and_shadow_hack() {
+    wrap_shadow_cases_for("HackNerdFontMono-Regular");
+}
+
+#[test]
+fn wrap_and_shadow_labtsecs() {
+    wrap_shadow_cases_for("LABTSECS");
+}
+
+#[test]
+fn wrap_and_shadow_labtsecw() {
+    wrap_shadow_cases_for("LABTSECW");
+}
+
+#[test]
+fn wrap_and_shadow_default_font() {
+    wrap_shadow_cases_for("default_font");
+}
