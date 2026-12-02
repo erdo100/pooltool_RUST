@@ -1,0 +1,2 @@
+{"meta":{"panda3d":"1.11.0","window_size":[1400,875],"aspect_ratio":1.6,"aspect2d_scale":[0.625,1.0,1.0],"units":"aspect2d: x in [-1.6, 1.6], z in [-1, 1]; render2d: x, z in [-1, 1]","screen":"FrameRateMeter (show-frame-rate-meter #t)","meter":{"present":true,"update_interval":1.5,"text_color":[1.0,1.0,1.0,1.0],"font":"default_font","align":1,"type":"FrameRateMeter"},"note":"the meter draws in its own display region; its text is '{fps:.1f} fps'"},"nodes":[
+]}
