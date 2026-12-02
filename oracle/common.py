@@ -261,10 +261,13 @@ def case_table(
 
     Each case is ``{"in": {...}, "out": ...}`` or ``{"in": {...}, "error": "ExcName"}``.
     """
+    import copy
+
     rows = []
     for inp in cases:
-        res = record(call, inp)
-        rows.append({"in": to_data(inp), **res})
+        in_data = to_data(inp)  # snapshot before the call: callees may mutate arrays in place
+        res = record(call, copy.deepcopy(inp))
+        rows.append({"in": in_data, **res})
     meta = {
         "function": fn,
         "note": note,
