@@ -1,7 +1,6 @@
-//! No Python original (module of `pooltool/objects/*/render.py`)
-//!
-//! Stub written by G01 so that the module tree exists; package G09 fills it in:
-//! the render parts of the objects.
+//! The render parts of the pool objects: `Render` and its helpers
+//! (`objects/datatypes.py`, [`datatypes`]), the balls ([`ball`], package G09), the
+//! table ([`table`], package G09) and the cue ([`cue`], package G10).
 
 pub mod ball;
 pub mod cue;

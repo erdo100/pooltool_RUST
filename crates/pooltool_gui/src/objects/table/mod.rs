@@ -1,6 +1,4 @@
-//! No Python original (module of `pooltool/objects/table/render.py`)
-//!
-//! Stub written by G01 so that the module tree exists; package G09 fills it in:
-//! module file for `render.rs`.
+//! Module file of `pooltool/objects/table/` (render part): `TableRender` of
+//! `objects/table/render.py` (package G09).
 
 pub mod render;
