@@ -1,5 +1,5 @@
 {"meta":{"panda3d":"1.11.0","window_size":[1400,875],"aspect_ratio":1.6,"aspect2d_scale":[0.625,1.0,1.0],"units":"aspect2d: x in [-1.6, 1.6], z in [-1, 1]; render2d: x, z in [-1, 1]","screen":"DirectFrame: relief flat/raised/sunken/groove/ridge/none x borderWidth 0.1 and 0.02 (row 1: 0.1, row 2: 0.02)","bounds_in":"aspect2d","relief_order":["flat","raised","sunken","groove","ridge","none"],"border_widths":[[0.1,0.1],[0.02,0.02]]},"nodes":[
-{"name":"sampler","type":"PandaNode","parent":-1,"bounds":null},
+{"name":"sampler","type":"PandaNode","parent":-1,"attach":"render2d/aspect2d","bounds":null},
 {"name":"DirectFrame","type":"PGItem","parent":0,"pos":[-1.2,0.0,0.5],"bounds":null,"pg":{"getFrame":[-0.2,0.2,-0.12,0.12],"getActive":false,"getState":0},"to_a2d":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[-1.2,0.0,0.5,1.0]]},
 {"name":"state_0","type":"PandaNode","parent":1,"kind":"state","state":0,"bounds":[[-0.7421875,0.0,-0.12],[0.8335937,0.0,0.725]],"bounds_a2d":[[-1.9421875,0.0,0.38],[-0.36640632,0.0,1.225]]},
 {"name":"flat","type":"GeomNode","parent":2,"bounds":[[-0.2,0.0,-0.12],[0.2,0.0,0.12]],"bounds_a2d":[[-1.4000001,0.0,0.38],[-1.0,0.0,0.62]],"geom":{"num_vertices":4,"geoms":[{"vertices":4,"faces":2,"vertex":[[-0.2,0.0,0.12],[-0.2,0.0,-0.12],[0.2,0.0,0.12],[0.2,0.0,-0.12]]}]}},

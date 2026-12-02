@@ -1,5 +1,5 @@
 {"meta":{"panda3d":"1.11.0","window_size":[1400,875],"aspect_ratio":1.6,"aspect2d_scale":[0.625,1.0,1.0],"units":"aspect2d: x in [-1.6, 1.6], z in [-1, 1]; render2d: x, z in [-1, 1]","screen":"DirectLabel and DirectButton variants (ready; the four state definitions are in the dump)","bounds_in":"aspect2d"},"nodes":[
-{"name":"sampler","type":"PandaNode","parent":-1,"bounds":null},
+{"name":"sampler","type":"PandaNode","parent":-1,"attach":"render2d/aspect2d","bounds":null},
 {"name":"DirectLabel","type":"PGItem","parent":0,"pos":[-1.0,0.0,0.8],"bounds":null,"pg":{"getFrame":[-2.8982422,3.0396485,-0.11250001,0.725],"getActive":false,"getState":0},"to_a2d":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[-1.0,0.0,0.8,1.0]]},
 {"name":"state_0","type":"PandaNode","parent":1,"kind":"state","state":0,"bounds":[[-2.8982425,0.0,-0.11250001],[3.0396485,0.0,0.725]],"bounds_a2d":[[-3.8982425,0.0,0.6875],[2.0396485,0.0,1.5250001]]},
 {"name":"flat","type":"GeomNode","parent":2,"bounds":[[-2.8982425,0.0,-0.11250001],[3.0396485,0.0,0.725]],"bounds_a2d":[[-3.8982425,0.0,0.6875],[2.0396485,0.0,1.5250001]],"geom":{"num_vertices":4,"geoms":[{"vertices":4,"faces":2,"vertex":[[-2.8982425,0.0,0.725],[-2.8982425,0.0,-0.11250001],[3.0396485,0.0,0.725],[3.0396485,0.0,-0.11250001]]}]}},

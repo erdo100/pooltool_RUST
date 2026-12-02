@@ -1,5 +1,5 @@
 {"meta":{"panda3d":"1.11.0","window_size":[1400,875],"aspect_ratio":1.6,"aspect2d_scale":[0.625,1.0,1.0],"units":"aspect2d: x in [-1.6, 1.6], z in [-1, 1]; render2d: x, z in [-1, 1]","screen":"DirectScrolledFrame as the menu builds it, value 0.25 (depth 3 only: canvas position and scroll bar thumb)","bounds_in":"aspect2d","scroll_value":0.25},"nodes":[
-{"name":"sampler","type":"PandaNode","parent":-1,"bounds":null},
+{"name":"sampler","type":"PandaNode","parent":-1,"attach":"render2d/aspect2d","bounds":null},
 {"name":"DirectScrolledFrame","type":"PGScrollFrame","parent":0,"bounds":null,"pg":{"getFrame":[-1.0,1.0,-0.9,0.3],"getActive":false,"getState":0,"getClipFrame":[-1.0,0.96,-0.9,0.30000004],"getManagePieces":true,"getAutoHide":true},"to_a2d":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]},
 {"name":"canvas_parent","type":"ModelNode","parent":1,"bounds":null},
 {"name":"canvas","type":"ModelNode","parent":2,"bounds":null},

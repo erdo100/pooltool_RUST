@@ -1,5 +1,5 @@
 {"meta":{"panda3d":"1.11.0","window_size":[1400,875],"aspect_ratio":1.6,"aspect2d_scale":[0.625,1.0,1.0],"units":"aspect2d: x in [-1.6, 1.6], z in [-1, 1]; render2d: x, z in [-1, 1]","screen":"DirectOptionMenu popups open; pooltool dropdown with the second item highlighted","bounds_in":"aspect2d"},"nodes":[
-{"name":"sampler","type":"PandaNode","parent":-1,"bounds":null},
+{"name":"sampler","type":"PandaNode","parent":-1,"attach":"render2d/aspect2d","bounds":null},
 {"name":"DirectLabel","type":"PGItem","parent":0,"pos":[-0.9,0.0,0.5],"scale":[0.07,0.07,0.07],"bounds":null,"pg":{"getFrame":[0.055555556,3.8909724,-0.27222222,0.8055556],"getActive":false,"getState":0},"to_a2d":[[0.07,0.0,0.0,0.0],[0.0,0.07,0.0,0.0],[0.0,0.0,0.07,0.0],[-0.9,0.0,0.5,1.0]]},
 {"name":"state_0","type":"PandaNode","parent":1,"kind":"state","state":0,"bounds":[[0.055555556,0.0,-0.27222222],[3.8909724,0.0,0.8055556]],"bounds_a2d":[[-0.8961111,0.0,0.48094445],[-0.6276319,0.0,0.5563889]]},
 {"name":"","type":"TextNode","parent":2,"bounds":[[0.055555556,0.0,-0.27222222],[3.8909724,0.0,0.8055556]],"bounds_a2d":[[-0.8961111,0.0,0.48094445],[-0.6276319,0.0,0.5563889]],"text":{"text":"Game Type:","font":"LABTSECW","align":0,"text_color":[0.1,0.1,0.1,1.0],"left":0.0,"right":3.9262154,"bottom":-0.2525,"top":1.0100001,"num_rows":1}},

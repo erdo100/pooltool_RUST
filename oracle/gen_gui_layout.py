@@ -390,7 +390,7 @@ class Dumper:
         return (not node.hasPythonTag(_SEEN)) or node.getPythonTag(_SEEN) > self.before
 
     def dump(self, root: Any) -> None:
-        self._walk(root, -1, attach=None)
+        self._walk(root, -1, attach=self._path(root.getParent()) if root.hasParent() else "")
 
     def _walk(self, np_: Any, parent_idx: int, attach: str | None, depth: int = 0) -> None:
         if not self._new(np_):

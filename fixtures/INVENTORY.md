@@ -71,16 +71,16 @@ Total: 878 files, 38.40 MB.
 | `gui/layout/overlay_shotviewer_title.json` | 722 |
 | `gui/layout/overlay_stroke_call_required.json` | 2671 |
 | `gui/layout/scene_eightball.json` | 249337 |
-| `gui/layout/scene_eightball_aim.json` | 3180 |
-| `gui/layout/scene_environment.json` | 107407 |
+| `gui/layout/scene_eightball_aim.json` | 3240 |
+| `gui/layout/scene_environment.json` | 107455 |
 | `gui/layout/scene_nineball.json` | 164756 |
-| `gui/layout/scene_nineball_aim.json` | 3166 |
+| `gui/layout/scene_nineball_aim.json` | 3226 |
 | `gui/layout/scene_snooker.json` | 336022 |
-| `gui/layout/scene_snooker_aim.json` | 5047 |
+| `gui/layout/scene_snooker_aim.json` | 5107 |
 | `gui/layout/scene_sumtothree.json` | 41592 |
-| `gui/layout/scene_sumtothree_aim.json` | 3145 |
+| `gui/layout/scene_sumtothree_aim.json` | 3205 |
 | `gui/layout/scene_threecushion.json` | 55624 |
-| `gui/layout/scene_threecushion_aim.json` | 3148 |
+| `gui/layout/scene_threecushion_aim.json` | 3208 |
 | `gui/layout/text_default_font.json` | 207246 |
 | `gui/layout/text_default_font_wrap_shadow.json` | 4180 |
 | `gui/layout/text_HackNerdFontMono-Regular.json` | 206048 |
@@ -89,17 +89,17 @@ Total: 878 files, 38.40 MB.
 | `gui/layout/text_LABTSECS_wrap_shadow.json` | 4217 |
 | `gui/layout/text_LABTSECW.json` | 219926 |
 | `gui/layout/text_LABTSECW_wrap_shadow.json` | 4242 |
-| `gui/layout/widgets_check_button.json` | 18846 |
-| `gui/layout/widgets_entry.json` | 14389 |
-| `gui/layout/widgets_frames.json` | 19746 |
-| `gui/layout/widgets_label_button.json` | 23569 |
-| `gui/layout/widgets_option_menu_closed.json` | 48006 |
-| `gui/layout/widgets_option_menu_popup_open.json` | 49826 |
-| `gui/layout/widgets_scrolled_frame.json` | 44014 |
-| `gui/layout/widgets_scrolled_frame_small_canvas.json` | 20001 |
-| `gui/layout/widgets_scrolled_frame_value_0_25.json` | 3205 |
-| `gui/layout/widgets_scrolled_frame_value_0_5.json` | 3227 |
-| `gui/layout/widgets_scrolled_frame_value_1_0.json` | 3211 |
+| `gui/layout/widgets_check_button.json` | 18875 |
+| `gui/layout/widgets_entry.json` | 14418 |
+| `gui/layout/widgets_frames.json` | 19775 |
+| `gui/layout/widgets_label_button.json` | 23598 |
+| `gui/layout/widgets_option_menu_closed.json` | 48035 |
+| `gui/layout/widgets_option_menu_popup_open.json` | 49855 |
+| `gui/layout/widgets_scrolled_frame.json` | 44043 |
+| `gui/layout/widgets_scrolled_frame_small_canvas.json` | 20030 |
+| `gui/layout/widgets_scrolled_frame_value_0_25.json` | 3234 |
+| `gui/layout/widgets_scrolled_frame_value_0_5.json` | 3256 |
+| `gui/layout/widgets_scrolled_frame_value_1_0.json` | 3240 |
 
 ## `layouts`
 
