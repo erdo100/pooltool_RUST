@@ -106,7 +106,9 @@ fn extras_cloth_factor(style: TableStyle, cloth: Cloth) -> [f64; 4] {
         .find(|m| m["name"] == "cloth")
         .expect("a material named cloth");
     let f = &material["extras"]["carom_cloth_factors"][cloth.id()];
-    let a = f.as_array().unwrap_or_else(|| panic!("no factor for {cloth:?}"));
+    let a = f
+        .as_array()
+        .unwrap_or_else(|| panic!("no factor for {cloth:?}"));
     [0, 1, 2, 3].map(|i| a[i].as_f64().unwrap())
 }
 
@@ -145,7 +147,11 @@ fn every_style_has_its_file_in_the_layout_of_get_path() {
             model_asset_path(*style),
             format!("models/table/{name}/{name}.glb")
         );
-        assert!(model_file(*style).is_file(), "{}", model_file(*style).display());
+        assert!(
+            model_file(*style).is_file(),
+            "{}",
+            model_file(*style).display()
+        );
     }
 }
 
@@ -260,7 +266,11 @@ fn the_cloth_has_the_chosen_color_and_nothing_else_changes() {
             assert!(!colors.is_empty());
             for c in colors {
                 for (i, v) in [c.red, c.green, c.blue, c.alpha].into_iter().enumerate() {
-                    close(f64::from(v), expected[i], &format!("{style:?} {cloth:?}[{i}]"));
+                    close(
+                        f64::from(v),
+                        expected[i],
+                        &format!("{style:?} {cloth:?}[{i}]"),
+                    );
                 }
             }
             // A part that is not the cloth keeps the file's material.
@@ -289,7 +299,11 @@ fn recolored_materials_are_shared_and_the_model_cache_is_kept() {
         materials,
         "the recolored material is reused"
     );
-    assert_eq!(world.resource::<ModelCache>().len(), misses, "the file is cached");
+    assert_eq!(
+        world.resource::<ModelCache>().len(),
+        misses,
+        "the file is cached"
+    );
     // The glTF material of the model cache is still the file's cloth.
     let third = load_carom_table(world, TableStyle::TOURNAMENT, Cloth::GREY).unwrap();
     assert_eq!(

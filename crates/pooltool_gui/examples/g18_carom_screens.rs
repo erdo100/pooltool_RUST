@@ -21,7 +21,7 @@ use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use pooltool::config::{Cloth, TableStyle};
 use pooltool_gui::assets::asset_dir;
-use pooltool_gui::camera::{CameraState, spawn_rig};
+use pooltool_gui::camera::{SpikeRigState as CameraState, spawn_rig};
 use pooltool_gui::carom::{lamp_visible, load_carom_table};
 use pooltool_gui::environment::{Environment, TableDims};
 use pooltool_gui::globals::Global;
@@ -104,11 +104,7 @@ fn camera(name: &str) -> Option<(CameraState, f64)> {
                 cam_hpr: Vec3::new(90.0, 0.0, 0.0),
                 cam_pos: Vec3::new(2.303_744_6 * SCALE, 0.0, 0.0),
                 fixation_hpr: Vec3::new(236.4764, 0.0, -33.249_542),
-                fixation_pos: Vec3::new(
-                    0.384_081_96 * SCALE,
-                    0.445_207_8 * SCALE,
-                    0.028_575,
-                ),
+                fixation_pos: Vec3::new(0.384_081_96 * SCALE, 0.445_207_8 * SCALE, 0.028_575),
             },
             1.8,
         ),
