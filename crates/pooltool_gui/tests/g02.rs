@@ -1,0 +1,308 @@
+//! Package G02: text, fonts, the 2D layer and the frame-rate meter.
+//!
+//! Replays `fixtures/gui/g02/*.json` (written by `oracle/gen_g02.py` from Panda3D
+//! itself) and `fixtures/gui/layout/text_*.json` (package O01) on
+//! `pooltool_gui::panda::text`. The layout tests need no window and no GPU.
+
+use pooltool::testkit::fixtures::{Value, load_json};
+use pooltool::testkit::tol::Tol;
+use pooltool_gui::panda::text::assembler::{self, Alignment, TextProps};
+use pooltool_gui::panda::text::font::DynamicTextFont;
+
+fn f(v: &Value) -> f64 {
+    v.as_f64().unwrap_or_else(|| panic!("not a number: {v}"))
+}
+
+fn font_path(file: &str) -> std::path::PathBuf {
+    pooltool::assets::font_dir().join(file)
+}
+
+/// The four fonts of the fixtures: `(fixture name, font file or None for the default font, pixels per unit)`.
+const FONTS: [(&str, Option<&str>, f32); 5] = [
+    ("HackNerdFontMono-Regular", Some("HackNerdFontMono-Regular.ttf"), 40.0),
+    ("LABTSECS", Some("LABTSECS.ttf"), 40.0),
+    ("LABTSECW", Some("LABTSECW.ttf"), 90.0),
+    ("LABTSECW_40", Some("LABTSECW.ttf"), 40.0),
+    ("default_font", None, 40.0),
+];
+
+fn load_font(name: &str) -> DynamicTextFont {
+    let (_, file, ppu) = FONTS.iter().find(|(n, _, _)| *n == name).expect("known font");
+    let mut font = match file {
+        Some(file) => DynamicTextFont::load(&font_path(file)).expect("font file"),
+        None => pooltool_gui::panda::text::default_text_font(),
+    };
+    if font.get_pixels_per_unit() != *ppu {
+        assert!(font.set_pixels_per_unit(*ppu));
+    }
+    font
+}
+
+fn width_units(font: &mut DynamicTextFont, text: &str, unit: f64) -> i64 {
+    let a = assembler::assemble(font, text, &TextProps::default());
+    (f64::from(a.lr[0] - a.ul[0]) * unit).round() as i64
+}
+
+fn glyph_fixture(name: &str) -> Value {
+    load_json(&format!("gui/g02/glyphs_{name}.json"))
+}
+
+#[test]
+fn glyph_advances_match_panda() {
+    for (name, _, _) in FONTS {
+        let mut font = load_font(name);
+        let fx = glyph_fixture(name);
+        let meta = &fx["meta"];
+        assert!(
+            Tol::GuiF32.accepts(f64::from(font.get_line_height()), f(&meta["line_height"])),
+            "{name}: line height {} != {}",
+            font.get_line_height(),
+            f(&meta["line_height"])
+        );
+        assert!(
+            Tol::GuiF32.accepts(f64::from(font.get_space_advance()), f(&meta["space_advance"])),
+            "{name}: space advance {} != {}",
+            font.get_space_advance(),
+            f(&meta["space_advance"])
+        );
+        let mut bad = Vec::new();
+        for g in fx["glyphs"].as_array().unwrap() {
+            let code = g["code"].as_u64().unwrap() as u32;
+            let c = char::from_u32(code).unwrap();
+            let unit = f(&meta["units_per_text_unit"]);
+            let units = width_units(&mut font, &c.to_string(), unit);
+            if units != g["units"].as_i64().unwrap() {
+                bad.push(format!("{code}: hb {units} != {}", g["units"]));
+            }
+            let calc = f64::from(font.char_advance(c));
+            if !Tol::GuiF32.accepts(calc, f(&g["calc_width"])) {
+                bad.push(format!("{code}: calc_width {calc} != {}", g["calc_width"]));
+            }
+        }
+        assert!(bad.is_empty(), "{name}: {} advance mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+    }
+}
+
+#[test]
+fn glyph_quads_match_panda() {
+    for (name, _, _) in FONTS {
+        let mut font = load_font(name);
+        let fx = glyph_fixture(name);
+        let mut bad = Vec::new();
+        for g in fx["glyphs"].as_array().unwrap() {
+            let code = g["code"].as_u64().unwrap() as u32;
+            let c = char::from_u32(code).unwrap();
+            let a = assembler::assemble(&mut font, &c.to_string(), &TextProps::default());
+            let quad = a.placed.first().and_then(|p| p.glyph.quad);
+            match (&g["quad"], quad) {
+                (Value::Null, None) => {}
+                (Value::Array(want), Some(q)) => {
+                    for i in 0..4 {
+                        if !Tol::GuiF32.accepts(f64::from(q.dimensions[i]), f(&want[i])) {
+                            bad.push(format!("{code}: quad {:?} != {want:?}", q.dimensions));
+                            break;
+                        }
+                    }
+                }
+                (want, got) => bad.push(format!("{code}: quad {got:?} != {want}")),
+            }
+        }
+        assert!(bad.is_empty(), "{name}: {} quad mismatches, first: {:?}", bad.len(), &bad[..bad.len().min(8)]);
+    }
+}
+
+#[test]
+fn kerning_matches_panda() {
+    for (name, _, _) in FONTS {
+        let mut font = load_font(name);
+        let fx = load_json(&format!("gui/g02/kerning_{name}.json"));
+        let unit = f(&fx["meta"]["units_per_text_unit"]);
+        let glyphs = glyph_fixture(name);
+        let codes: Vec<u32> = glyphs["glyphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["code"].as_u64().unwrap() as u32)
+            .collect();
+        let mut want = std::collections::HashMap::new();
+        for p in fx["pairs"].as_array().unwrap() {
+            let p = p.as_array().unwrap();
+            want.insert((p[0].as_u64().unwrap() as u32, p[1].as_u64().unwrap() as u32), p[2].as_i64().unwrap());
+        }
+        let mut single = std::collections::HashMap::new();
+        for &c in &codes {
+            let s = char::from_u32(c).unwrap().to_string();
+            single.insert(c, width_units(&mut font, &s, unit));
+        }
+        let mut bad = Vec::new();
+        let mut checked = 0;
+        for &a in &codes {
+            for &b in &codes {
+                if b == 32 {
+                    continue; // a trailing space is dropped
+                }
+                let text: String = [char::from_u32(a).unwrap(), char::from_u32(b).unwrap()].iter().collect();
+                let got = width_units(&mut font, &text, unit) - single[&a] - single[&b];
+                let expected = want.get(&(a, b)).copied().unwrap_or(0);
+                checked += 1;
+                if got != expected {
+                    bad.push(format!("({a},{b}): {got} != {expected}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{name}: {} of {checked} pairs differ, first: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+    }
+}
+
+#[allow(dead_code)]
+fn default_props(align: Alignment) -> TextProps {
+    TextProps {
+        align,
+        ..TextProps::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// whole strings: the text tables of fixtures/gui/layout (package O01)
+// ---------------------------------------------------------------------------
+
+use bevy::asset::AssetPlugin;
+use bevy::prelude::*;
+use pooltool_gui::globals::Global;
+use pooltool_gui::panda::gui2d::{OnscreenText, OnscreenTextOptions};
+use pooltool_gui::panda::text::{FontId, FontPool, TextNode};
+use pooltool_gui::panda::{NodePath, PandaRuntimePlugin};
+
+/// A headless app with the Panda runtime and the asset stores the 2D layer fills.
+fn gui_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default(), PandaRuntimePlugin));
+    app.init_asset::<Mesh>().init_asset::<Image>().init_asset::<StandardMaterial>();
+    app.init_resource::<FontPool>();
+    app
+}
+
+fn align_of(name: &str) -> Alignment {
+    match name {
+        "left" => Alignment::Left,
+        "right" => Alignment::Right,
+        "center" => Alignment::Center,
+        other => panic!("unknown alignment {other}"),
+    }
+}
+
+/// The font of a text fixture the way pooltool loads it: from the font pool, with the
+/// menu's `setPixelsPerUnit(90)` for LABTSECW while it has no pages.
+fn fixture_font(world: &mut World, name: &str) -> FontId {
+    match name {
+        "default_font" => TextNode::get_default_font(world),
+        other => {
+            let font = pooltool_gui::fonts::load_font(world, Some(other)).expect("a known font");
+            if other == "LABTSECW" {
+                let mut pool = world.resource_mut::<FontPool>();
+                if pool.get(font).get_num_pages() == 0 {
+                    assert!(pool.get_mut(font).set_pixels_per_unit(90.0));
+                }
+            }
+            font
+        }
+    }
+}
+
+fn close(got: f32, want: &Value) -> bool {
+    Tol::GuiF32.accepts(f64::from(got), f(want))
+}
+
+fn text_cases_for(font_name: &str) {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let font = fixture_font(world, font_name);
+    let fx = load_json(&format!("gui/layout/text_{font_name}.json"));
+    let a2d = world.resource::<Global>().aspect2d;
+    let root = a2d.attach_new_node(world, "text_samples");
+    let mut bad: Vec<String> = Vec::new();
+    let cases = fx["cases"].as_array().unwrap();
+    for case in cases {
+        let input = &case["in"];
+        let text = input["text"].as_str().unwrap();
+        let scale = f(&input["scale"]) as f32;
+        let opts = OnscreenTextOptions {
+            text: text.to_string(),
+            font: Some(font),
+            scale: Some((scale, scale)),
+            align: Some(align_of(input["align"].as_str().unwrap())),
+            parent: Some(root),
+            fg: Some([1.0; 4]),
+            ..Default::default()
+        };
+        let t = OnscreenText::new(world, opts);
+        let out = &case["out"];
+        let label = format!("{text:?} scale {scale} {}", input["align"]);
+        // extents (not recorded for the empty text)
+        if let Some(left) = out.get("left") {
+            let (l, r, b, tp, rows) =
+                t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
+            for (name, got, want) in [("left", l, left), ("right", r, &out["right"]), ("bottom", b, &out["bottom"]), ("top", tp, &out["top"])] {
+                if !close(got, want) {
+                    bad.push(format!("{label}: {name} {got} != {want}"));
+                }
+            }
+            let want_rows = out.get("num_rows").map(|v| v.as_u64().unwrap() as usize).unwrap_or(1);
+            if rows != want_rows {
+                bad.push(format!("{label}: rows {rows} != {want_rows}"));
+            }
+        }
+        let first = text.split('\n').next().unwrap();
+        let calc = if first.is_empty() { 0.0 } else { t.text_node.calc_width(world, first) };
+        if !close(calc, &out["calc_width"]) {
+            bad.push(format!("{label}: calc_width {calc} != {}", out["calc_width"]));
+        }
+        // tight bounds in aspect2d
+        let got = t.np.get_tight_bounds(world);
+        match (&out["bounds"], got) {
+            (Value::Null, None) => {}
+            (Value::Array(want), Some((min, max))) => {
+                let lo = want[0].as_array().unwrap();
+                let hi = want[1].as_array().unwrap();
+                for (i, (g, w)) in min.to_array().iter().zip(lo).chain(max.to_array().iter().zip(hi)).enumerate() {
+                    if !close(*g, w) {
+                        bad.push(format!("{label}: bounds component {i}: {min:?} {max:?} != {want:?}"));
+                        break;
+                    }
+                }
+            }
+            (want, got) => bad.push(format!("{label}: bounds {got:?} != {want}")),
+        }
+        t.destroy(world);
+    }
+    assert!(
+        bad.is_empty(),
+        "{font_name}: {} mismatches in {} cases, first: {:#?}",
+        bad.len(),
+        cases.len(),
+        &bad[..bad.len().min(12)]
+    );
+}
+
+#[test]
+fn text_layout_hack() {
+    text_cases_for("HackNerdFontMono-Regular");
+}
+
+#[test]
+fn text_layout_labtsecs() {
+    text_cases_for("LABTSECS");
+}
+
+#[test]
+fn text_layout_labtsecw() {
+    text_cases_for("LABTSECW");
+}
+
+#[test]
+fn text_layout_default_font() {
+    text_cases_for("default_font");
+}
+
+#[allow(dead_code)]
+fn unused(_: NodePath) {}
