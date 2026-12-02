@@ -495,6 +495,43 @@ fn written_files() {
         );
         assert_eq!(glb.doc["scenes"][0]["extras"]["carom_style"], style.id);
 
+        // The table box in the scene extras is the extent of everything but the lamp (what
+        // pooltool's `TableRender.bounding_box` would measure with the lamp node hidden), in
+        // pooltool's axes, and close to the box the server assumes.
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for (m, node) in nodes.iter().enumerate() {
+            let name = node["name"].as_str().unwrap();
+            let Some(mesh) = glb.mesh_of_node(name) else {
+                continue;
+            };
+            let _ = m;
+            if name.starts_with("lamp") {
+                continue;
+            }
+            for p in glb.primitive(mesh).positions {
+                for c in 0..3 {
+                    lo[c] = lo[c].min(p[c]);
+                    hi[c] = hi[c].max(p[c]);
+                }
+            }
+        }
+        let tb = &glb.doc["scenes"][0]["extras"]["carom_table_box"];
+        let get = |key: &str| tb[key].as_f64().unwrap();
+        // glTF (x, y, z) = pooltool (x, z, -y).
+        assert!(
+            (get("x_min") - lo[0] as f64).abs() < 1e-5
+                && (get("x_max") - hi[0] as f64).abs() < 1e-5
+        );
+        assert!(
+            (get("y_min") + hi[2] as f64).abs() < 1e-5
+                && (get("y_max") + lo[2] as f64).abs() < 1e-5
+        );
+        assert!((get("top") - hi[1] as f64).abs() < 1e-5 && (get("floor") + 0.708).abs() < 1e-9);
+        let server = TableGeometry::billiard_wip().server_box();
+        assert!((get("x_min") - server.0).abs() < 0.06 && (get("x_max") - server.1).abs() < 0.06);
+        assert!((get("y_min") - server.2).abs() < 0.06 && (get("y_max") - server.3).abs() < 0.06);
+
         // The cloth is a separate material with a recolorable factor and a texture; the
         // factors of every cloth are in its extras.
         let cloth = materials.iter().find(|m| m["name"] == "cloth").unwrap();

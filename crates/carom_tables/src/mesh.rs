@@ -206,7 +206,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    pub fn add(self, o: Bounds) -> Bounds {
+    pub fn union(self, o: Bounds) -> Bounds {
         Bounds {
             min: v3(
                 self.min.x.min(o.min.x),
@@ -278,7 +278,7 @@ impl Section {
             max: first,
         };
         for v in &self.vertices {
-            b = b.add(Bounds { min: *v, max: *v });
+            b = b.union(Bounds { min: *v, max: *v });
         }
         Some(b)
     }

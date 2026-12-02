@@ -170,9 +170,14 @@ fn to_srgb_byte(c: f32) -> u8 {
 
 /// The base color texture of a wood look (see the module documentation).
 pub fn bake_wood(look: &SurfaceLook, sources: &Sources) -> RgbImage {
-    let lum = Tile::luminance_of(&sources.wood);
-    // A broad copy for the tone variation; one pixel of the blurred copy is 1/8 of a tile.
-    let broad = lum.blurred(96);
+    let full = Tile::luminance_of(&sources.wood);
+    // A broad copy for the tone variation.
+    let broad = full.blurred(96);
+    // The grain mask is taken from a slightly softened copy: a run-time material thresholds
+    // the *mip-mapped* texture, so the filled grain of the cerused ash shows as lines of a
+    // few millimetres and not as single-pixel speckle; the baked texture is mip-mapped after
+    // the threshold, so the softening is done before it.
+    let lum = full.blurred(1);
     let pivot = look.grain_pivot;
     let contrast = look.grain_contrast;
     let base: Rgb = look.color;

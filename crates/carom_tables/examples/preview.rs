@@ -179,11 +179,11 @@ fn load_scene(glb: &Glb, cloth: Option<&str>, show_lamp: bool) -> Scene {
                 factor[i] = v.as_f64().unwrap() as f32;
             }
         }
-        if let (Some(name), Some(extras)) = (cloth, m["extras"].get("carom_cloth_factors")) {
-            if let Some(f) = extras[name].as_array() {
-                for (i, v) in f.iter().enumerate() {
-                    factor[i] = v.as_f64().unwrap() as f32;
-                }
+        if let (Some(name), Some(extras)) = (cloth, m["extras"].get("carom_cloth_factors"))
+            && let Some(f) = extras[name].as_array()
+        {
+            for (i, v) in f.iter().enumerate() {
+                factor[i] = v.as_f64().unwrap() as f32;
             }
         }
         let strength = m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"]
@@ -300,7 +300,6 @@ fn shade(
     normal: V,
     eye: V,
     lights: &[Light],
-    two_sided_fix: bool,
 ) -> V {
     let mut base = [material.factor[0], material.factor[1], material.factor[2]];
     if let Some(t) = material.texture {
@@ -308,10 +307,7 @@ fn shade(
         base = [base[0] * s[0], base[1] * s[1], base[2] * s[2]];
     }
     let v = norm(sub(eye, world));
-    let mut n = norm(normal);
-    if two_sided_fix && dot(n, v) < 0.0 {
-        n = mul(n, -1.0);
-    }
+    let n = norm(normal);
     let metal = material.metallic;
     let diffuse_color = mul(base, 1.0 - metal);
     let f0 = lerp3([0.04; 3], base, metal);
@@ -459,9 +455,7 @@ fn draw_triangle(
                     clipped[0].uv[0] * pw[0] + clipped[1].uv[0] * pw[1] + clipped[2].uv[0] * pw[2],
                     clipped[0].uv[1] * pw[0] + clipped[1].uv[1] * pw[1] + clipped[2].uv[1] * pw[2],
                 ];
-                target.color[index] = shade(
-                    material, textures, uv, world, normal, cam.eye, lights, false,
-                );
+                target.color[index] = shade(material, textures, uv, world, normal, cam.eye, lights);
             }
         }
     }

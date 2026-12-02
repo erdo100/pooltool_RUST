@@ -41,23 +41,27 @@ fn main() -> ExitCode {
         if !only.is_empty() && !only.iter().any(|id| id == style.id) {
             continue;
         }
+        let build = carom_tables::build_style(&style);
         let bytes = generate_glb(&style, &sources);
         let path = out.join(model_relative_path(&style));
-        if let Some(dir) = path.parent() {
-            if let Err(error) = std::fs::create_dir_all(dir) {
-                eprintln!("cannot create {}: {error}", dir.display());
-                return ExitCode::FAILURE;
-            }
+        if let Some(dir) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(dir)
+        {
+            eprintln!("cannot create {}: {error}", dir.display());
+            return ExitCode::FAILURE;
         }
         if let Err(error) = std::fs::write(&path, &bytes) {
             eprintln!("cannot write {}: {error}", path.display());
             return ExitCode::FAILURE;
         }
         println!(
-            "{}: {} bytes ({:.2} MB)",
+            "{}: {} bytes ({:.2} MB), {} triangles, outer frame {:.1} x {:.1} cm",
             path.display(),
             bytes.len(),
-            bytes.len() as f64 / 1e6
+            bytes.len() as f64 / 1e6,
+            build.mesh.num_triangles(),
+            build.outer.1.x - build.outer.0.x,
+            build.outer.1.y - build.outer.0.y,
         );
     }
     ExitCode::SUCCESS

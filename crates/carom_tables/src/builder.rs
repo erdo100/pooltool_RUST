@@ -58,7 +58,7 @@ impl TableMesh {
         parts
             .iter()
             .filter_map(|p| self[*p].bounds())
-            .reduce(Bounds::add)
+            .reduce(Bounds::union)
     }
 }
 
@@ -837,8 +837,7 @@ fn build_lamp(build: &mut CaromBuild, f: &Frame, style: &Style, lights_height: f
     let z = lights_height;
     build.lamp_z = z;
     build.lamp_center = v3(f.center.x, f.center.y, z);
-    let hangers: [V2; 4];
-    if style.lamp == LampStyle::Frame {
+    let hangers: [V2; 4] = if style.lamp == LampStyle::Frame {
         // A thin rectangular frame a little larger than the table, an LED strip under it.
         let outline = Outline {
             corner_at: 1e6, // square corners at every distance
@@ -860,12 +859,12 @@ fn build_lamp(build: &mut CaromBuild, f: &Frame, style: &Style, lights_height: f
         let strip = [hard(outer - 1.0, z), hard(inner + 1.0, z)];
         sweep_around_table(&mut build.mesh[Part::LampLight], &outline, &strip);
         let reach = f.half + v2(outer - 3.0, outer - 3.0) - v2(30.0, 0.0);
-        hangers = [
+        [
             f.center + v2(-reach.x, -reach.y),
             f.center + v2(reach.x, -reach.y),
             f.center + v2(-reach.x, reach.y),
             f.center + v2(reach.x, reach.y),
-        ];
+        ]
     } else {
         // A flat canopy over the playing surface with a glowing underside.
         let half = v2(0.47 * 2.0 * f.half.x, 0.48 * 2.0 * f.half.y);
@@ -892,13 +891,13 @@ fn build_lamp(build: &mut CaromBuild, f: &Frame, style: &Style, lights_height: f
             -V3::Z,
         );
         let reach = half - v2(25.0, 15.0);
-        hangers = [
+        [
             f.center + v2(-reach.x, -reach.y),
             f.center + v2(reach.x, -reach.y),
             f.center + v2(-reach.x, reach.y),
             f.center + v2(reach.x, reach.y),
-        ];
-    }
+        ]
+    };
     for at in hangers {
         add_cylinder(
             &mut build.mesh[Part::Lamp],

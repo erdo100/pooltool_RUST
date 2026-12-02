@@ -45,7 +45,7 @@ struct Gltf {
 
 impl Gltf {
     fn align(&mut self) {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
     }
@@ -280,6 +280,21 @@ pub fn write_glb(build: &CaromBuild, style: &Style, sources: &Sources) -> Vec<u8
     if uses_emissive_strength {
         extensions_used.push("KHR_materials_emissive_strength");
     }
+    // The table's outer extent in pooltool's axes, as `TableBox` of pooltool measures it
+    // from a model: everything but the lamp, which hangs high above the table.
+    let non_lamp: Vec<Part> = Part::ALL.into_iter().filter(|p| !p.is_lamp()).collect();
+    let bounds = build
+        .mesh
+        .bounds_of(&non_lamp)
+        .expect("a table has non-lamp parts");
+    let table_box = json!({
+        "x_min": bounds.min.y / 100.0,
+        "x_max": bounds.max.y / 100.0,
+        "y_min": bounds.min.x / 100.0,
+        "y_max": bounds.max.x / 100.0,
+        "top": bounds.max.z / 100.0,
+        "floor": build.floor_z / 100.0,
+    });
     let total = gltf.bin.len();
     let mut doc = json!({
         "asset": {
@@ -294,6 +309,7 @@ pub fn write_glb(build: &CaromBuild, style: &Style, sources: &Sources) -> Vec<u8
                 "carom_style": style.id,
                 "carom_display_name": style.display_name,
                 "carom_lamp_node": "lamp",
+                "carom_table_box": table_box,
             },
         }],
         "nodes": nodes,
@@ -318,11 +334,11 @@ pub fn write_glb(build: &CaromBuild, style: &Style, sources: &Sources) -> Vec<u8
 /// A `.glb` container: header, JSON chunk (padded with spaces), BIN chunk (padded with zeros).
 fn assemble(doc: &Value, bin: &[u8]) -> Vec<u8> {
     let mut json_bytes = serde_json::to_vec(doc).expect("the glTF document serializes");
-    while json_bytes.len() % 4 != 0 {
+    while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
     let mut bin = bin.to_vec();
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
