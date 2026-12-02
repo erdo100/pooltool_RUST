@@ -486,6 +486,14 @@ class Harness:
         from pooltool.game.datatypes import GameType
         from pooltool.objects.table.collection import TableName
 
+        # One settings file per scenario: scenario processes run side by side and the proxy
+        # re-reads its file on every access.
+        own = Path.home() / ".config" / f"pooltool_o03_{self.scenario.name}" / "general.yaml"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        if own.exists():
+            own.unlink()
+        settings.path = own
+        settings._valid_cache = False
         with settings.write() as s:
             s.graphics = GraphicsConfig()
             s.gameplay = GameplayConfig()
@@ -717,7 +725,7 @@ class Harness:
                 continue
             self.queue_event(name)
             g = self.Global.game
-            if name == "escape" and g is not None and getattr(g.shot_info, "game_over", False):
+            if name == "escape" and g is not None and getattr(getattr(g, "shot_info", None), "game_over", False):
                 self.tags.add("game_over escape")
             self.observed.add((mode_before + ("(view_only)" if self.is_view_only() else ""), name))
         return rec
@@ -1043,6 +1051,8 @@ class Harness:
             return True
         except Exception as e:  # noqa: BLE001
             self.exception = f"{type(e).__name__}: {e}"
+            if isinstance(e, NotImplementedError):
+                self.tags.add("pick_ball raised")
             extra["exception"] = self.exception
             return True
         if self.pending_size is not None:
@@ -1342,7 +1352,8 @@ def _scenarios() -> list[Scenario]:
     s.ev("v").wait(2)                                         # view with move_active
     s.slide(0, 0, 0.2, 0.2, 4)                                # move the fixation
     s.ev("v-up").wait(2)
-    s.slide(0.2, 0.2, 0.3, 0.3, 4)                            # mouse: rotate
+    s.ev("v").wait(1).slide(0.2, 0.2, 0.25, 0.2, 2).ev("v-up").wait(2)       # v again, inside view
+    s.slide(0.25, 0.2, 0.3, 0.3, 4)                           # mouse: rotate
     s.ev("mouse1").wait(1).slide(0.3, 0.3, 0.3, 0.1, 3).ev("mouse1-up").wait(2)
     s.ev("b").wait(1).slide(0.3, 0.1, 0.3, 0.15, 3).ev("b-up").wait(3)       # elevation, then hide_cue
     s.ev("e").wait(1).slide(0.3, 0.15, 0.4, 0.2, 3).ev("e-up").wait(3)       # english
@@ -1354,7 +1365,6 @@ def _scenarios() -> list[Scenario]:
     s.hold("g", 3, 3)                                         # ball in hand from view
     s.hold("c", 3, 3)                                         # call shot from view (not required in free play)
     s.ev("q").wait(1)                                         # pick ball (broken)
-    s.ev("mouse1-up", "q-up", "escape").wait(1)
     out.append(Scenario(
         "view_mode", "game",
         "View mode: move, rotate, zoom, elevation/english/power with hide_cue on release, help, "
@@ -1380,7 +1390,6 @@ def _scenarios() -> list[Scenario]:
     # -- pick ball (broken upstream) -----------------------------------------------------
     s = _begin(Script()).wait(3)
     s.ev("q").wait(1)
-    s.ev("mouse1-up", "q-up", "escape").wait(1)
     out.append(Scenario(
         "pick_ball_aim", "game",
         "q in aim mode: pick-ball mode is entered and its task raises NotImplementedError.",
@@ -1396,10 +1405,7 @@ def _scenarios() -> list[Scenario]:
     s.slide(0.3, 0.25, 0.5, 0.2, 4)
     s.ev("2").wait(2).gui("within", "slot:5").wait(2).ev("2-up").wait(3)           # load an empty slot: nothing
     s.ev("1").wait(2).gui("within", "slot:7").wait(2).ev("1-up").wait(3)           # save slot 7 from view
-    s.ev("1").wait(2).hold("escape", 2, 5)                                         # escape inside cam_save
-    s.hold("n", 2, 3)
-    s.wait(4)
-    s.ev("2").wait(2).hold("escape", 2, 5)                                         # escape inside cam_load
+    s.ev("1").wait(2).hold("escape", 2, 3).ev("1-up").wait(3)                     # escape inside cam_save: nothing
     out.append(Scenario(
         "cam_slots", "game",
         "Camera slots: 1 saves and 2 loads with the pointer over a slot button when the key is "
@@ -1415,6 +1421,13 @@ def _scenarios() -> list[Scenario]:
     s.hold("escape", 2, 5)
     out.append(Scenario(
         "cam_slots_shot", "game", "Camera slots from shot mode.", s, None))
+
+    s = _begin(Script()).wait(3)
+    s.ev("2").wait(2).hold("escape", 2, 3).ev("2-up").wait(3)                      # escape inside cam_load: nothing
+    s.ev("v").wait(2).ev("v-up").wait(1)
+    out.append(Scenario(
+        "cam_load_escape", "game", "Escape inside cam_load mode does nothing; releasing 2 leaves the mode (aim becomes view).",
+        s, None))
 
     # -- menu corner cases --------------------------------------------------------------------
     s = Script().wait(2)
@@ -1668,7 +1681,12 @@ TOKENLESS = {
 
 
 def coverage(target: Path) -> list[dict[str, Any]]:
-    """Which scenarios exercise each binding row of port/keys.md B.1 (checked, not claimed)."""
+    """Which scenarios exercise each binding row of port/keys.md B.1 (checked, not claimed).
+
+    A row with key tokens is covered when every token was fed in a matching mode (in some
+    scenario); ``scenarios`` lists those that fed at least one of them. A row without key tokens
+    (mouse movement, hover, the quit flag) is covered by the tag the harness sets when the
+    situation occurred."""
     metas = {}
     for f in sorted(target.glob("*.json")):
         if f.name == "index.json":
@@ -1679,37 +1697,35 @@ def coverage(target: Path) -> list[dict[str, Any]]:
     result = []
     for i, row in enumerate(rows):
         rid = row_id(i, row)
+        base = row["mode"].split(" (")[0]
         hit: list[str] = []
+        if not row["tokens"] or base in ("game_over", "pick_ball"):
+            key = row["input"]
+            tag = TOKENLESS.get(key)
+            if key == "mouse move (default)":
+                tag = f"{row['mode']} mouse move"
+            if base == "game_over":
+                tag = "game_over escape"      # game_over is never the mode of a frame (Q-GU12)
+            if base == "pick_ball":
+                tag = "pick_ball raised"      # the mode raises in the frame it is entered: no input reaches it
+            hit = [n for n, m in metas.items() if tag and tag in m["tags"]]
+            result.append({"row": rid, "scenarios": hit})
+            continue
+        entry = ENTRY_KEYS.get(base, set())
+        fed: dict[str, set[str]] = {tok: set() for tok in row["tokens"]}
         for name, meta in metas.items():
-            obs = [tuple(x.split(" ", 1)) for x in meta["observed"]]
-            tags = set(meta["tags"])
-            if not row["tokens"]:
-                key = row["input"]
-                tag = TOKENLESS.get(key)
-                if key == "mouse move (default)":
-                    tag = f"{row['mode']} mouse move"
-                if row["mode"] == "game_over":
-                    tag = "game_over escape"
-                if tag and tag in tags:
-                    hit.append(name)
-                continue
-            ok = True
-            for tok in row["tokens"]:
-                entry = ENTRY_KEYS.get(row["mode"].split(" (")[0], set())
-                seen = False
-                for m, e in obs:
-                    if e != tok:
-                        continue
-                    vo = m.endswith("(view_only)")
-                    mode = m.replace("(view_only)", "")
-                    if mode_matches(row["mode"], mode, vo) or (tok in entry):
-                        seen = True
-                        break
-                if not seen:
-                    ok = False
-                    break
-            if ok:
-                hit.append(name)
+            for x in meta["observed"]:
+                m, e = x.split(" ", 1)
+                vo = m.endswith("(view_only)")
+                mode = m.replace("(view_only)", "")
+                for tok in row["tokens"]:
+                    # A release (`x-up`) is fed after every press and mostly in another mode; it
+                    # counts when the press was fed in this mode.
+                    same = e == tok or (tok.endswith("-up") and e == tok[:-3] and tok[:-3] != "mouse1")
+                    if same and (mode_matches(row["mode"], mode, vo) or tok in entry):
+                        fed[tok].add(name)
+        if all(fed.values()):
+            hit = sorted(set().union(*fed.values()))
         result.append({"row": rid, "scenarios": hit})
     return result
 
@@ -1810,7 +1826,7 @@ State paths (floats are Python's repr, f32 values from Panda are widened to f64 
 
 | path | content |
 |---|---|
-| `t` | `globalClock.getFrameTime()` after the step; frame 0 is 3 frames (three ticks happen before the first scripted step) |
+| `t` | `globalClock.getFrameTime()` after the step; frame 0 is already 3 ticks (`Game`) or 4 ticks (`ShotViewer`) of 1/45 s: start-up ticks the clock before the first scripted step |
 | `clock_request.mode`, `.frame_rate` | what pooltool last asked of `Global.clock` (`setMode`, `setFrameRate`); the real clock stays fixed |
 | `mode`, `last_mode`, `stroked_from` | `ModeManager.mode`, `.last_mode`, `.mode_stroked_from` (`none` between modes) |
 | `keymap.<action>` | the keymap of the current mode, all actions |
@@ -1885,7 +1901,8 @@ the cursor warp of relative mouse mode, key repeat, modifier keys, the window cl
   The same happens in the menu after leaving a game: the menu has no `shared_task`.
 * Escape in call-shot or ball-in-hand mode raises (`call_shot_escape`, `ball_in_hand_nine`): `close-scene`
   removes the scene, then leaving the mode touches removed nodes (`cam.fixation` is `None`, `KeyError: 'pos'`).
-* `q` enters pick-ball mode and its first task run raises `NotImplementedError` (D4 replaces the crash).
+* `q` enters pick-ball mode and its task raises `NotImplementedError` in the very frame the mode is entered (a task added
+  during a frame runs in that frame), so no key can reach the mode; D4 replaces the crash.
 * `cam_load` rewrites `last_mode` from aim to view, so a load from aim ends in view mode (`cam_slots`).
 * A non-numeric frame rate raises out of the entry's accept handler (`menu_fps_error`, inventory quirk 2).
 * Focus lost during `calculate` goes to purgatory and the click re-enters `calculate`, which queues the
@@ -1908,10 +1925,14 @@ def main() -> None:
     ap.add_argument("--scenario")
     ap.add_argument("--out", default=str(REPO / "fixtures" / OUT_SUB))
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--index", action="store_true", help="rebuild index.json and README.md from the traces in --out")
     a = ap.parse_args()
     if a.list:
         for s in SCENARIOS:
             print(s.name)
+        return
+    if a.index:
+        write_index(Path(a.out), SCENARIOS)
         return
     if a.scenario:
         raise SystemExit(run_scenario(a.scenario, Path(a.out)))
