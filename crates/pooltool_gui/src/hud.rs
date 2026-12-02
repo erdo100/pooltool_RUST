@@ -128,6 +128,18 @@ fn make_dummy_right(ctx: &mut Ctx) -> NodePath {
     dummy
 }
 
+/// `NodePath.wrtReparentTo(parent)`, with the matrix product in double precision.
+///
+/// The Panda original keeps the world transform; `NodePath::wrt_reparent_to` multiplies
+/// the f32 matrices, which leaves 1e-5 of noise in a component that should be zero
+/// when the parent is scaled 0.15 below a scale of 0.075 (the cue cartoon of the
+/// jack), the size of the tolerance. The result here is the exact one.
+fn wrt_reparent_to(world: &mut World, node: NodePath, parent: NodePath) {
+    let local = parent.net_mat(world).as_dmat4().inverse() * node.net_mat(world).as_dmat4();
+    node.reparent_to(world, parent);
+    node.set_mat(world, local.as_mat4());
+}
+
 fn image(
     ctx: &mut Ctx,
     path: std::path::PathBuf,
@@ -392,10 +404,7 @@ pub fn has_game() -> bool {
 
 /// Runs `f` with `Global.game`. Python raises `AttributeError` for
 /// `None.<attribute>` when there is no game.
-fn with_game<R>(
-    ctx: &mut Ctx,
-    f: impl FnOnce(&mut Ctx, &mut dyn Ruleset) -> R,
-) -> Result<R> {
+fn with_game<R>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx, &mut dyn Ruleset) -> R) -> Result<R> {
     let mut f = Some(f);
     let mut result = None;
     if let Some(access) = GAME_ACCESS.with(|a| a.get()) {
@@ -638,7 +647,11 @@ impl PlayerStats {
         for (i, player) in game.players.iter().enumerate() {
             let msg = format!("{}: {}", player.name, game.score.get(&player.name));
             let is_active = i == game.active_idx;
-            let color = if is_active { self.active } else { self.inactive };
+            let color = if is_active {
+                self.active
+            } else {
+                self.inactive
+            };
             let text = self.init_text_object(ctx, i, &msg, color, is_active);
             self.on_screen.push(text);
         }
@@ -1031,7 +1044,7 @@ impl Jack {
         )
         .unwrap_or_else(|e| panic!("{e}"));
 
-        cue_cartoon.wrt_reparent_to(ctx.world(), rotational_point.np);
+        wrt_reparent_to(ctx.world(), cue_cartoon.np, rotational_point.np);
 
         let text = custom_onscreen_text(
             ctx.world(),

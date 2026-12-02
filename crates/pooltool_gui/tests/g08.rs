@@ -8,6 +8,8 @@
 //! the task `update_hud`, the fade-in of the log messages and the glow of
 //! "BALL IN HAND". No window and no GPU.
 
+#![allow(clippy::field_reassign_with_default)]
+
 use std::cell::RefCell;
 
 use bevy::asset::AssetPlugin;
@@ -128,11 +130,8 @@ fn sorted_children(world: &World, np: NodePath) -> Vec<NodePath> {
         .get_children(world)
         .into_iter()
         .filter(|c| {
-            c.entity().is_some_and(|e| {
-                world
-                    .get::<pooltool_gui::panda::gui2d::Draw2d>(e)
-                    .is_none()
-            })
+            c.entity()
+                .is_some_and(|e| world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none())
         })
         .enumerate()
         .map(|(i, c)| {
@@ -181,7 +180,10 @@ fn type_name(world: &World, np: NodePath) -> &'static str {
     if world.get::<TextNodeData>(e).is_some() {
         return "TextNode";
     }
-    if world.get::<DrawSet>(e).is_some_and(|d| !d.entities.is_empty()) {
+    if world
+        .get::<DrawSet>(e)
+        .is_some_and(|d| !d.entities.is_empty())
+    {
         return "GeomNode";
     }
     "PandaNode"
@@ -244,14 +246,16 @@ fn compare(world: &World, fx: &Value, label: &str) -> Vec<String> {
         }
         // bounds in aspect2d
         let bounds = item::tight_bounds_rel(world, d.np, a2d);
+        // a node with a zero scale has no bounds in Panda (`degenerate`)
+        let degenerate = want.get("degenerate").and_then(|v| v.as_bool()) == Some(true);
         match (&want["bounds"], bounds) {
+            _ if degenerate => {}
             (Value::Null, None) => {}
             (Value::Array(w), Some((lo, hi))) => {
                 let wl = vec3_of(&w[0]);
                 let wh = vec3_of(&w[1]);
-                let fits = (0..3).all(|k| {
-                    ok(lo[k], f64::from(wl[k])) && ok(hi[k], f64::from(wh[k]))
-                });
+                let fits =
+                    (0..3).all(|k| ok(lo[k], f64::from(wl[k])) && ok(hi[k], f64::from(wh[k])));
                 if !fits {
                     bad.push(format!("{at}: bounds {lo:?} {hi:?} != {w:?}"));
                 }
@@ -274,18 +278,21 @@ fn compare(world: &World, fx: &Value, label: &str) -> Vec<String> {
             if mine != wa {
                 bad.push(format!("{at}: align {mine} != {wa}"));
             }
-            let color = data.props.text_color;
+            let color = data.get_text_color();
             let wc = t["text_color"].as_array().unwrap();
             if !(0..4).all(|k| ok(color[k], f(&wc[k]))) {
                 bad.push(format!("{at}: text color {color:?} != {}", t["text_color"]));
             }
             // the transform of the text: scale, roll and position of OnscreenText
-            let tr = data.props.transform.to_cols_array_2d();
+            let tr = data.get_transform().to_cols_array_2d();
             let wt = t["transform"].as_array().unwrap();
             for r in 0..4 {
                 for c in 0..4 {
                     if !ok(tr[r][c], f(&wt[r][c])) {
-                        bad.push(format!("{at}: transform [{r}][{c}] {} != {}", tr[r][c], wt[r][c]));
+                        bad.push(format!(
+                            "{at}: transform [{r}][{c}] {} != {}",
+                            tr[r][c], wt[r][c]
+                        ));
                     }
                 }
             }
@@ -308,7 +315,10 @@ fn compare(world: &World, fx: &Value, label: &str) -> Vec<String> {
             .cloned()
             .unwrap_or_default();
         let sa = want.get("state_attribs");
-        let want_alpha = sa.and_then(|s| s.get("transparency")).and_then(|v| v.as_i64()) == Some(1);
+        let want_alpha = sa
+            .and_then(|s| s.get("transparency"))
+            .and_then(|v| v.as_i64())
+            == Some(1);
         if (attribs.transparency == Transparency::Alpha) != want_alpha {
             bad.push(format!("{at}: transparency {:?}", attribs.transparency));
         }
@@ -446,7 +456,11 @@ fn hud_screens_against_the_oracle() {
     bad.extend(snap(world, "hud_log_3_messages"));
 
     for i in 0..9 {
-        broadcast(world, &format!("(3.{i}) message number {}", i + 4), "neutral");
+        broadcast(
+            world,
+            &format!("(3.{i}) message number {}", i + 4),
+            "neutral",
+        );
     }
     finish_fades(world);
     bad.extend(snap(world, "hud_log_full"));
@@ -523,7 +537,10 @@ fn toggle_flips_the_body_and_show_never_shows_it() {
         help.hide(ctx);
         assert!(node.is_hidden(ctx.world()));
         help.show(ctx);
-        assert!(node.is_hidden(ctx.world()), "display is false: the body stays hidden");
+        assert!(
+            node.is_hidden(ctx.world()),
+            "display is false: the body stays hidden"
+        );
         assert!(!help.help_hint.unwrap().is_hidden(ctx.world()));
     });
 }
@@ -547,7 +564,10 @@ fn toggle_help_before_init_does_nothing() {
 fn hide_list_hides_the_elements() {
     let mut app = gui_app();
     let world = app.world_mut();
-    hud_init(world, Some(&[HudElement::help_text, HudElement::logo, HudElement::power]));
+    hud_init(
+        world,
+        Some(&[HudElement::help_text, HudElement::logo, HudElement::power]),
+    );
     hud_do(world, |ctx, hud| {
         let e = hud.elements.as_ref().unwrap();
         let w = ctx.world();
@@ -564,7 +584,12 @@ fn update_hud_task_is_added_once_and_removed_by_destroy() {
     let mut app = timed_app();
     let world = app.world_mut();
     hud_init(world, None);
-    assert!(world.resource::<PandaRuntime>().task_mgr.has_task_named(UPDATE_HUD_TASK));
+    assert!(
+        world
+            .resource::<PandaRuntime>()
+            .task_mgr
+            .has_task_named(UPDATE_HUD_TASK)
+    );
     hud_init(world, None);
     assert_eq!(
         world
@@ -575,7 +600,12 @@ fn update_hud_task_is_added_once_and_removed_by_destroy() {
         1
     );
     hud_do(world, |ctx, hud| hud.destroy(ctx));
-    assert!(!world.resource::<PandaRuntime>().task_mgr.has_task_named(UPDATE_HUD_TASK));
+    assert!(
+        !world
+            .resource::<PandaRuntime>()
+            .task_mgr
+            .has_task_named(UPDATE_HUD_TASK)
+    );
 }
 
 #[test]
@@ -586,10 +616,15 @@ fn hint_is_shown_again_in_every_frame_even_without_a_game() {
     set_game_access(access);
     assert!(!has_game());
     hud_init(world, Some(&[HudElement::help_text]));
-    let hint = hud_do(world, |_, hud| hud.elements.as_ref().unwrap().help_text.help_hint.unwrap());
+    let hint = hud_do(world, |_, hud| {
+        hud.elements.as_ref().unwrap().help_text.help_hint.unwrap()
+    });
     assert!(hint.is_hidden(world));
     app.update();
-    assert!(!hint.is_hidden(app.world()), "update_hud undoes the hide request");
+    assert!(
+        !hint.is_hidden(app.world()),
+        "update_hud undoes the hide request"
+    );
 }
 
 #[test]
@@ -630,7 +665,13 @@ fn log_messages_are_broadcast_once_with_a_fade_and_the_order_of_the_dump() {
     app.update();
     let world = app.world_mut();
     assert_eq!(
-        hud_do(world, |_, hud| hud.elements.as_ref().unwrap().log_win.on_screen.len()),
+        hud_do(world, |_, hud| hud
+            .elements
+            .as_ref()
+            .unwrap()
+            .log_win
+            .on_screen
+            .len()),
         10
     );
     detach_game();
@@ -679,10 +720,18 @@ fn eleventh_message_drops_the_oldest_and_stops_its_fade() {
     hud_do(world, |ctx, hud| {
         let log = &hud.elements.as_ref().unwrap().log_win;
         assert_eq!(log.on_screen.len(), 10);
-        assert_eq!(log.fades.len(), 10, "the fade of every removed text is gone");
+        assert_eq!(
+            log.fades.len(),
+            10,
+            "the fade of every removed text is gone"
+        );
         // the ten empty slots were popped from the end by the first ten messages;
         // the 11th pops the oldest message `m0`
-        let texts: Vec<String> = log.on_screen.iter().map(|t| t.get_text(ctx.world())).collect();
+        let texts: Vec<String> = log
+            .on_screen
+            .iter()
+            .map(|t| t.get_text(ctx.world()))
+            .collect();
         assert_eq!(texts[0], "m10");
         assert_eq!(texts[9], "m1");
         for (i, t) in log.on_screen.iter().enumerate() {
@@ -714,7 +763,14 @@ fn player_stats_are_rebuilt_every_frame() {
     app.update();
     let first: Vec<NodePath> = {
         let hud = app.world().resource::<Global>().get::<Hud>().unwrap();
-        hud.elements.as_ref().unwrap().player_stats.on_screen.iter().map(|t| t.np).collect()
+        hud.elements
+            .as_ref()
+            .unwrap()
+            .player_stats
+            .on_screen
+            .iter()
+            .map(|t| t.np)
+            .collect()
     };
     assert_eq!(first.len(), 2);
     app.update();
@@ -731,7 +787,10 @@ fn player_stats_are_rebuilt_every_frame() {
         .collect();
     assert_eq!(second.len(), 2);
     for (a, b) in first.iter().zip(&second) {
-        assert!(world.get_entity(a.entity().unwrap()).is_err(), "the old text is gone");
+        assert!(
+            world.get_entity(a.entity().unwrap()).is_err(),
+            "the old text is gone"
+        );
         assert!(world.get_entity(b.entity().unwrap()).is_ok());
     }
     detach_game();
@@ -743,14 +802,21 @@ fn ball_in_hand_glows_and_resets_to_the_active_color() {
     attach_game();
     let world = app.world_mut();
     hud_init(world, None);
-    let text = hud_do(world, |_, hud| hud.elements.as_ref().unwrap().ball_in_hand.text.unwrap());
+    let text = hud_do(world, |_, hud| {
+        hud.elements.as_ref().unwrap().ball_in_hand.text.unwrap()
+    });
     assert!(text.is_hidden(world));
     with_game(|game| game.base_mut().shot_constraints.ball_in_hand = BallInHandOptions::ANYWHERE);
     // frame 1: update_hud shows the text and adds the task, which runs in the same frame
     app.update();
     let world = app.world_mut();
     assert!(!text.is_hidden(world));
-    assert!(world.resource::<PandaRuntime>().task_mgr.has_task_named(BALL_IN_HAND_TASK));
+    assert!(
+        world
+            .resource::<PandaRuntime>()
+            .task_mgr
+            .has_task_named(BALL_IN_HAND_TASK)
+    );
     let mut seen = Vec::new();
     for _ in 0..12 {
         app.update();
@@ -773,7 +839,12 @@ fn ball_in_hand_glows_and_resets_to_the_active_color() {
     app.update();
     let world = app.world();
     assert!(text.is_hidden(world));
-    assert!(!world.resource::<PandaRuntime>().task_mgr.has_task_named(BALL_IN_HAND_TASK));
+    assert!(
+        !world
+            .resource::<PandaRuntime>()
+            .task_mgr
+            .has_task_named(BALL_IN_HAND_TASK)
+    );
     assert_eq!(text.get_fg(world), [0.5, 1.0, 0.5, 1.0]);
     assert_eq!(text.get_text_scale(world), (0.05, 0.05));
     detach_game();
@@ -786,7 +857,9 @@ fn glow_formula_at_a_quarter_period() {
     attach_game();
     let world = app.world_mut();
     hud_init(world, None);
-    let text = hud_do(world, |_, hud| hud.elements.as_ref().unwrap().ball_in_hand.text.unwrap());
+    let text = hud_do(world, |_, hud| {
+        hud.elements.as_ref().unwrap().ball_in_hand.text.unwrap()
+    });
     let mut ctx = Ctx::new(world);
     ctx.slot_scope::<Hud, _>(|ctx, hud| {
         let b = &mut hud.elements.as_mut().unwrap().ball_in_hand;
@@ -812,7 +885,10 @@ fn glow_formula_at_a_quarter_period() {
         assert!((text.get_text_scale(ctx.world()).0 - 0.05).abs() < 1e-6);
         // invisible: the task ends
         b.visible = false;
-        assert_eq!(b.animate_glow(ctx, &task), pooltool_gui::panda::task::TaskStatus::Done);
+        assert_eq!(
+            b.animate_glow(ctx, &task),
+            pooltool_gui::panda::task::TaskStatus::Done
+        );
     });
     detach_game();
 }
@@ -853,7 +929,10 @@ fn english_text_has_no_space_after_the_comma_and_keeps_the_sign_of_zero() {
         e.set(ctx, 0.12349, -0.45051);
         assert_eq!(e.text.get_text(ctx.world()), "(0.123,-0.451)");
         // crosshairs are mirrored in x
-        assert_eq!(e.crosshairs.get_pos(ctx.world()), Vec3::new(-0.12349, 0.0, -0.45051));
+        assert_eq!(
+            e.crosshairs.get_pos(ctx.world()),
+            Vec3::new(-0.12349, 0.0, -0.45051)
+        );
     });
 }
 
@@ -870,5 +949,9 @@ fn destroy_twice_and_reinit_start_from_scratch() {
     assert_eq!(after, 0, "no node of the HUD is left");
     hud_init(world, None);
     // help rows start at row 0 again (a new `Help()`), the dump is the same size as at the start
-    assert_eq!(dump(world).len(), 57, "the 59 nodes of hud_initial without the two player texts");
+    assert_eq!(
+        dump(world).len(),
+        57,
+        "the 59 nodes of hud_initial without the two player texts"
+    );
 }
