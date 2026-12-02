@@ -39,6 +39,7 @@ GENERATORS = {
     "g17": "gen_g17",
     "c08": "gen_c08",
     "c11": "gen_c11",
+    "c14": "gen_c14",
     "c15": "gen_c15",
     "c16": "gen_c16",
     "o03": "gen_mode_traces",
