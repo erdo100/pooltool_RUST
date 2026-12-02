@@ -629,3 +629,193 @@ fn files_api_reports_missing_files_like_python() {
             .starts_with("[Errno 2] No such file or directory: '")
     );
 }
+
+// ---------------------------------------------------------------------------
+// The YAML texts fixed by CONTRACT.md 4.4 and port/settings.md D.1
+// ---------------------------------------------------------------------------
+
+fn m(entries: Vec<(&str, Value)>) -> Value {
+    Value::Map(
+        entries
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+fn s(x: &str) -> Value {
+    Value::Str(x.into())
+}
+
+/// The first ```yaml block after the line that starts with `heading`.
+fn yaml_block(file: &str, heading: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join(file);
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let after = text
+        .split_once(heading)
+        .unwrap_or_else(|| panic!("{heading} not found in {file}"))
+        .1;
+    let body = after.split_once("```yaml\n").expect("yaml fence").1;
+    let (block, _) = body.split_once("```").expect("closing fence");
+    block.to_string()
+}
+
+#[test]
+fn resolver_yaml_text_of_contract_4_4_is_written_byte_for_byte() {
+    let friction = m(vec![
+        ("a", Value::Float(0.009951)),
+        ("b", Value::Float(0.108)),
+        ("c", Value::Float(1.088)),
+        ("model", s("alciatore")),
+    ]);
+    let tree = m(vec![
+        (
+            "ball_ball",
+            m(vec![
+                ("friction", friction),
+                ("model", s("frictional_inelastic_2d")),
+                ("dim", s("two")),
+            ]),
+        ),
+        (
+            "ball_linear_cushion",
+            m(vec![
+                ("omega_ratio", Value::Float(1.8)),
+                ("model", s("stronge_compliant_2d")),
+                ("dim", s("two")),
+            ]),
+        ),
+        (
+            "ball_circular_cushion",
+            m(vec![
+                ("omega_ratio", Value::Float(1.8)),
+                ("model", s("stronge_compliant_2d")),
+                ("dim", s("two")),
+            ]),
+        ),
+        (
+            "ball_pocket",
+            m(vec![("model", s("canonical")), ("dim", s("both"))]),
+        ),
+        (
+            "stick_ball",
+            m(vec![
+                ("english_throttle", Value::Float(1.0)),
+                ("squirt_throttle", Value::Float(1.0)),
+                ("model", s("instantaneous_point_2d")),
+                ("dim", s("both")),
+            ]),
+        ),
+        (
+            "ball_table",
+            m(vec![
+                ("min_bounce_height", Value::Float(0.005)),
+                ("model", s("frictional_inelastic")),
+            ]),
+        ),
+        ("ball_off_table", m(vec![("model", s("freeze"))])),
+        (
+            "transition",
+            m(vec![("model", s("canonical")), ("dim", s("both"))]),
+        ),
+        ("version", Value::Int(14)),
+    ]);
+    let want = yaml_block("CONTRACT.md", "### 4.4 Resolver YAML (exact text)");
+    assert_eq!(yaml::dump(&tree).unwrap(), want);
+    // And the fixture of the 2D default is the same text.
+    let fixture = std::fs::read_to_string(fixture_path(
+        "serialization/config/resolver_2d_default.yaml",
+    ))
+    .unwrap();
+    assert_eq!(fixture, want);
+    assert_eq!(yaml::safe_load(&want).unwrap(), tree);
+}
+
+#[test]
+fn general_yaml_text_of_settings_md_d1_is_written_byte_for_byte() {
+    let b = Value::Bool;
+    let tree = m(vec![
+        (
+            "graphics",
+            m(vec![
+                ("room", b(true)),
+                ("floor", b(true)),
+                ("table", b(true)),
+                ("shadows", b(false)),
+                ("shader", b(true)),
+                ("lights", b(true)),
+                ("max_lights", Value::Int(13)),
+                ("physical_based_rendering", b(false)),
+                ("debug", b(false)),
+                ("fps", Value::Int(45)),
+                ("fps_inactive", Value::Int(5)),
+                ("hud", b(true)),
+                ("table_style", s("Tournament")),
+                ("cloth", s("Blue")),
+            ]),
+        ),
+        (
+            "gameplay",
+            m(vec![
+                ("game_type", s("Nine Ball")),
+                ("table_name", s("7 Ft Showood")),
+                ("enforce_rules", b(false)),
+                ("three_dimensional", b(false)),
+                ("cue_collision", b(true)),
+            ]),
+        ),
+        (
+            "system",
+            m(vec![
+                ("show_frame_rate", b(true)),
+                ("window_width", Value::Int(1400)),
+                ("sync_video", b(false)),
+                ("gl_check_errors", b(false)),
+                ("gl_version_major", Value::Int(3)),
+                ("gl_version_minor", Value::Int(2)),
+            ]),
+        ),
+    ]);
+    let want = yaml_block(
+        "port/settings.md",
+        "Default `general.yaml` of the Rust port",
+    );
+    assert_eq!(yaml::dump(&tree).unwrap(), want);
+    assert_eq!(yaml::safe_load(&want).unwrap(), tree);
+
+    // The other carom dropdown values (settings.md D.4) need no quotes.
+    for value in [
+        "Black ash, fluted legs",
+        "Anthracite curved apron",
+        "Black frame, V legs",
+        "Green",
+        "Grey",
+        "Snooker",
+        "Generic Snooker",
+        "Billiard (work in progress)",
+        "Sum to Three (work in progress)",
+        "Eight Ball",
+        "Three Cushion",
+    ] {
+        let text = yaml::dump(&m(vec![("k", s(value))])).unwrap();
+        assert_eq!(text, format!("k: {value}\n"), "{value}");
+        assert_eq!(yaml::safe_load(&text).unwrap().get("k"), Some(&s(value)));
+    }
+}
+
+/// The Python file is the same without the two carom keys: reading ignores
+/// nothing here (that is `Settings`' job), but both texts parse.
+#[test]
+fn python_general_yaml_parses_and_is_rewritten_identically() {
+    let text =
+        std::fs::read_to_string(fixture_path("serialization/config/general_default.yaml")).unwrap();
+    let v = yaml::safe_load(&text).unwrap();
+    assert_eq!(yaml::dump(&v).unwrap(), text);
+    let g = v.get("graphics").unwrap().as_map().unwrap();
+    assert_eq!(g.len(), 12);
+}

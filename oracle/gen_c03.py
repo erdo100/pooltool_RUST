@@ -39,6 +39,8 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_OUT = HERE.parent / "fixtures" / "c03"
+RANDOM_N = 150
+RANDOM_SEED = 20261202
 
 
 def bits(x: float) -> str:
@@ -173,8 +175,56 @@ def write_cases() -> list[dict]:
     cases.append(write_case("str_lengths", ["x" * n for n in (0, 31, 32, 255, 256, 65535, 65536)]))
     cases.append(write_case("big_list", list(range(20)) + [list(range(70000))] if False else list(range(20))))
     cases.append(write_case("big_dict", {f"k{i}": i for i in range(17)}))
+    cases.extend(random_cases(RANDOM_N, RANDOM_SEED))
     cases.append(write_case("unicode_json", ["é", "\U0001F600", "\u2028", "\x7f", "\x1f", "a\"b\\c/d"]))
     return cases
+
+
+def random_cases(n: int, seed: int) -> list[dict]:
+    """Random nested structures (fixed seed): long and awkward strings, floats from random
+    bit patterns, ints of every size, nested empty containers."""
+    import random
+
+    rnd = random.Random(seed)
+    alphabet = list("abcxyzAZ019 ") * 3 + list(":-#,[]{}&*!|>'\"%@`?\\/.~=\n\t") + ["é", " ", "\U0001F600", "\x00"]
+    words = ["alpha", "beta", "true", "no", "null", "12", "1.5", "a: b", "- x", "Nine Ball", "7 Ft", "x" * 40]
+
+    def rstr():
+        k = rnd.random()
+        if k < 0.35:
+            return rnd.choice(words)
+        if k < 0.6:
+            return " ".join(rnd.choice(words) for _ in range(rnd.randint(1, 30)))
+        return "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 40)))
+
+    def rfloat():
+        k = rnd.random()
+        if k < 0.3:
+            return struct.unpack(">d", struct.pack(">Q", rnd.getrandbits(64)))[0]
+        if k < 0.6:
+            return rnd.uniform(-1000, 1000)
+        if k < 0.8:
+            return float(rnd.randint(-(10**6), 10**6))
+        return rnd.choice([0.0, -0.0, 1e-5, 1e16, 1e22, 0.1, 5e-324, float("inf"), float("-inf")])
+
+    def rint():
+        if rnd.random() < 0.3:
+            return rnd.choice([0, 1, -1])
+        return rnd.randint(-(2**63), 2**63 - 1) >> rnd.randint(0, 62)
+
+    def rval(depth):
+        k = rnd.random()
+        if depth >= 4 or k < 0.45:
+            return rnd.choice([lambda: None, lambda: rnd.random() < 0.5, rint, rfloat, rstr, rstr])()
+        if k < 0.75:
+            return [rval(depth + 1) for _ in range(rnd.randint(0, 5))]
+        return {rstr(): rval(depth + 1) for _ in range(rnd.randint(0, 5))}
+
+    out = []
+    for i in range(n):
+        v = rval(0) if i % 3 else {rstr(): rval(1) for _ in range(rnd.randint(1, 6))}
+        out.append(write_case(f"random_{i}", v))
+    return out
 
 
 YAML_READ = [
@@ -290,7 +340,11 @@ def _has_nonstr_key(v) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--random", type=int, default=150, help="number of random structures")
+    ap.add_argument("--seed", type=int, default=20261202)
     args = ap.parse_args()
+    global RANDOM_N, RANDOM_SEED
+    RANDOM_N, RANDOM_SEED = args.random, args.seed
 
     out = {
         "meta": {

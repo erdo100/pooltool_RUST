@@ -720,8 +720,11 @@ impl Emitter {
                     for (k, item) in map {
                         self.write_indent();
                         let analysis = analyze_scalar(k);
-                        let simple =
-                            analysis.scalar.len() < 128 && !analysis.empty && !analysis.multiline;
+                        // `check_simple_key`: the length counts the prepared tag
+                        // `!!str` (5 characters) of the key scalar.
+                        let simple = 5 + analysis.scalar.len() < 128
+                            && !analysis.empty
+                            && !analysis.multiline;
                         let key_implicit = resolve_plain(k) == Tag::Str;
                         if simple {
                             self.root_context = false;
@@ -998,11 +1001,14 @@ pub fn safe_load(text: &str) -> Result<Value> {
     let mut p = Parser {
         s: normalized.chars().collect(),
         i: 0,
+        key_explicit: false,
     };
     p.load()
 }
 
 struct Parser {
+    /// The key just read was written as `? key` (its value may be compact).
+    key_explicit: bool,
     s: Vec<char>,
     i: usize,
 }
@@ -1339,7 +1345,8 @@ impl Parser {
         let mut map: IndexMap<String, Value> = IndexMap::new();
         let mut key = first_key;
         loop {
-            let value = self.parse_map_value(n)?;
+            let explicit = std::mem::take(&mut self.key_explicit);
+            let value = self.parse_map_value(n, explicit)?;
             map.insert(key, value);
             match self.peek_content()? {
                 None => break,
@@ -1413,15 +1420,24 @@ impl Parser {
         match self.peek_content()? {
             Some(col) if col == n && self.cur() == Some(':') && self.ws_or_end(1) => {
                 self.i += 1;
+                self.key_explicit = true;
                 Ok(text)
             }
             _ => Err(self.err("could not find expected ':'")),
         }
     }
 
-    /// The value after `key:` of a mapping at indentation `n`.
-    fn parse_map_value(&mut self, n: usize) -> Result<Value> {
+    /// The value after `key:` of a mapping at indentation `n`. After the `:`
+    /// of an explicit (`? `) key a compact block collection may start on the
+    /// same line (`: - a` or `: k: v`).
+    fn parse_map_value(&mut self, n: usize, explicit: bool) -> Result<Value> {
         self.skip_inline_ws();
+        if explicit
+            && let Some(c) = self.cur()
+            && !matches!(c, '\n' | '#' | '|' | '>' | '[' | '{' | '&' | '*' | '!')
+        {
+            return self.parse_block_node(n as i64);
+        }
         match self.cur() {
             None | Some('\n') | Some('#') => {
                 let save = self.i;
