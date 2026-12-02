@@ -497,3 +497,122 @@ fn onscreen_text_geometry_matches_panda() {
     }
     assert!(bad.is_empty(), "{} mismatches, first: {:#?}", bad.len(), &bad[..bad.len().min(15)]);
 }
+
+// ---------------------------------------------------------------------------
+// the frame-rate meter (fixtures/gui/g02/frame_rate_meter.json)
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::frame_rate_meter::{self, FrameRateMeter};
+
+#[test]
+fn frame_rate_meter_matches_panda() {
+    let fx = load_json("gui/g02/frame_rate_meter.json");
+    let meta = &fx["meta"];
+    let cfg = &meta["config"];
+    assert_eq!(frame_rate_meter::UPDATE_INTERVAL, f(&cfg["frame-rate-meter-update-interval"]));
+    assert_eq!(frame_rate_meter::SCALE, f(&cfg["frame-rate-meter-scale"]) as f32);
+    assert_eq!(frame_rate_meter::SIDE_MARGINS, f(&cfg["frame-rate-meter-side-margins"]) as f32);
+    assert_eq!(i64::from(frame_rate_meter::LAYER_SORT), cfg["frame-rate-meter-layer-sort"].as_i64().unwrap());
+    assert_eq!(cfg["frame-rate-meter-text-pattern"], "%0.1f fps");
+    assert_eq!(FrameRateMeter::text_for(45.0), "45.0 fps");
+    assert_eq!(FrameRateMeter::text_for(59.94), "59.9 fps");
+
+    let mut app = gui_app();
+    let world = app.world_mut();
+    frame_rate_meter::set_frame_rate_meter(world, true);
+    let meter = world.remove_resource::<FrameRateMeter>().expect("the meter exists");
+    // the initial text, the transform, the card, the alignment, the color, the font
+    assert_eq!(meter.text_node.get_text(world), meta["initial_text"].as_str().unwrap());
+    let (m, align, card, color, has_card) = meter.text_node.read(world, |d| {
+        (d.get_transform(), d.props.align, d.get_card_color(), d.get_text_color(), d.has_card())
+    });
+    let want = meta["transform"].as_array().unwrap();
+    for (r, row) in want.iter().enumerate() {
+        for (c, v) in row.as_array().unwrap().iter().enumerate() {
+            // Panda's matrix has the translation in row 3; glam's columns are Panda's rows
+            assert!(close(m.col(r)[c], v), "transform [{r}][{c}]: {} != {v}", m.col(r)[c]);
+        }
+    }
+    assert_eq!(align, Alignment::Right);
+    assert_eq!(meta["align"].as_u64(), Some(1));
+    assert_eq!(card, array4(&meta["card_color"]));
+    assert_eq!(color, array4(&meta["text_color"]));
+    assert_eq!(has_card, meta["has_card"].as_bool().unwrap());
+    let font = meter.text_node.get_font(world);
+    assert_eq!(world.resource::<FontPool>().get(font).get_name(), meta["font"].as_str().unwrap());
+    assert!(close(world.resource::<FontPool>().get(font).get_line_height(), &meta["line_height"]));
+
+    let mut bad = Vec::new();
+    for case in fx["cases"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        meter.text_node.set_text(world, text);
+        let (l, r, b, t, card) =
+            meter.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_card_actual()));
+        for (name, got, want) in [("left", l, &case["left"]), ("right", r, &case["right"]), ("bottom", b, &case["bottom"]), ("top", t, &case["top"])] {
+            if !close(got, want) {
+                bad.push(format!("{text}: {name} {got} != {want}"));
+            }
+        }
+        if !card.iter().zip(case["card_actual"].as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+            bad.push(format!("{text}: card {card:?} != {}", case["card_actual"]));
+        }
+        let np = meter.text_node.node_path();
+        match (&case["geom_bounds"], pooltool_gui::panda::gui2d::get_tight_bounds(world, np)) {
+            (Value::Array(want), Some((min, max))) => {
+                let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
+                let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
+                    bad.push(format!("{text}: bounds {min:?} {max:?} != {want:?}"));
+                }
+            }
+            (want, got) => bad.push(format!("{text}: bounds {got:?} != {want}")),
+        }
+    }
+    assert!(bad.is_empty(), "{} mismatches: {:#?}", bad.len(), &bad[..bad.len().min(10)]);
+    world.insert_resource(meter);
+}
+
+#[test]
+fn frame_rate_meter_updates_every_interval_and_goes_away() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    world.resource_mut::<pooltool_gui::panda::PandaRuntime>().task_mgr.clock_mut().set_real_time(0.0);
+    frame_rate_meter::set_frame_rate_meter(world, true);
+    assert_eq!(world.resource::<FrameRateMeter>().text_node.get_text(world), "0.0 fps");
+    // placed at the upper right corner with the window's aspect
+    let root = world.resource::<FrameRateMeter>().root;
+    let (w, h) = world.resource::<Global>().win.size();
+    assert_eq!(root.get_pos(world), Vec3::new(1.0, 0.0, 1.0));
+    assert!(close(root.get_scale(world).x, &Value::from(f64::from(h) / f64::from(w))));
+    // a second call does not make a second meter
+    frame_rate_meter::set_frame_rate_meter(world, true);
+    frame_rate_meter::set_frame_rate_meter(world, false);
+    assert!(!world.contains_resource::<FrameRateMeter>());
+    assert!(world.get_entity(root.entity().unwrap()).is_err(), "the meter's nodes are removed with it");
+}
+
+#[test]
+fn frame_rate_meter_text_follows_the_clock_every_one_and_a_half_seconds() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let tick = |world: &mut World, t: f64| {
+        let mut rt = world.resource_mut::<pooltool_gui::panda::PandaRuntime>();
+        rt.task_mgr.clock_mut().set_real_time(t);
+        rt.task_mgr.clock_mut().tick();
+    };
+    tick(world, 0.0);
+    frame_rate_meter::set_frame_rate_meter(world, true);
+    let text = |world: &mut World| world.resource::<FrameRateMeter>().text_node.get_text(world);
+    assert_eq!(text(world), "0.0 fps");
+    for t in [0.5, 1.0] {
+        tick(world, t);
+        frame_rate_meter::update_frame_rate_meter(world);
+    }
+    assert_eq!(text(world), "0.0 fps", "no update before 1.5 s have passed");
+    tick(world, 1.6);
+    frame_rate_meter::update_frame_rate_meter(world);
+    assert_eq!(text(world), "1.9 fps");
+    tick(world, 1.7);
+    frame_rate_meter::update_frame_rate_meter(world);
+    assert_eq!(text(world), "1.9 fps", "the next update is 1.5 s later");
+}
