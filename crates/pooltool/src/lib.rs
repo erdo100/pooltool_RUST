@@ -41,3 +41,17 @@ pub mod system;
 #[doc(hidden)]
 pub mod testkit;
 pub mod utils;
+
+/// `pooltool.__version__` (`version("pooltool-billiards")` of the pinned
+/// upstream release).
+pub const VERSION: &str = "0.6.0";
+
+pub use crate::ai::aim;
+pub use crate::ai::pot;
+pub use crate::events::EventType;
+pub use crate::evolution::{continuize, interpolate_ball_states, simulate};
+pub use crate::game::datatypes::GameType;
+pub use crate::layouts::{generate_layout, get_rack};
+pub use crate::objects::{Ball, BallParams, Cue, Table, TableType};
+pub use crate::ruleset::{Player, get_ruleset};
+pub use crate::system::{MultiSystem, System};
