@@ -707,3 +707,111 @@ fn ball_textures_keep_their_minification_filter() {
     let floor_image = images.get(&floor_texture).unwrap();
     assert!(floor_image.texture_descriptor.mip_level_count > 1);
 }
+
+// ---------------------------------------------------------------------------
+// Environment.init on the real loader
+// ---------------------------------------------------------------------------
+
+const TABLE: TableDims = TableDims {
+    w: 0.9906,
+    l: 1.9812,
+    height: 0.708,
+    lights_height: 1.5,
+};
+
+/// `render/scene/table` in a world with the loader.
+fn scene_with_table(world: &mut World) -> NodePath {
+    let render = world.resource::<Global>().render;
+    let scene = render.attach_new_node(world, "scene");
+    scene.attach_new_node(world, "table");
+    scene
+}
+
+#[test]
+fn init_follows_the_graphics_settings() {
+    let mut app = loader_app();
+    let world = app.world_mut();
+    scene_with_table(world);
+
+    // Nothing asked for: nothing loaded, no light node.
+    let nothing = GraphicsConfig {
+        room: false,
+        floor: false,
+        lights: false,
+        ..GraphicsConfig::default()
+    };
+    let mut env = Environment::new(&nothing);
+    env.init(world, TABLE, &nothing).unwrap();
+    assert!(!env.room_loaded && !env.floor_loaded && !env.lights_loaded);
+    assert!(env.room.is_empty() && env.floor.is_empty());
+    assert!(env.slights.is_empty() && env.plights.is_empty() && env.dlights.is_empty());
+
+    // Lights without room and floor: the spotlights illuminate nothing (an empty
+    // path is skipped, as `if illuminated is not None` does).
+    let lights_only = GraphicsConfig {
+        room: false,
+        floor: false,
+        ..GraphicsConfig::default()
+    };
+    let mut env = Environment::new(&lights_only);
+    env.init(world, TABLE, &lights_only).unwrap();
+    assert!(env.lights_loaded);
+    assert_eq!(env.slights.len(), 6);
+    let scene = world.resource::<Global>().render.find(world, "scene");
+    assert_eq!(lights_on(world, scene).len(), 4);
+    env.teardown(world);
+    assert!(!env.lights_loaded);
+}
+
+#[test]
+fn init_loads_room_and_floor_around_the_table() {
+    for pbr in [false, true] {
+        let mut app = loader_app();
+        let world = app.world_mut();
+        let scene = scene_with_table(world);
+        let graphics = GraphicsConfig {
+            physical_based_rendering: pbr,
+            ..GraphicsConfig::default()
+        };
+        let mut env = Environment::new(&graphics);
+        env.init(world, TABLE, &graphics).unwrap();
+
+        // The room and the floor are children of `scene` at the table offset,
+        // named "room" and "floor".
+        let offset = Vec3::new(0.9906 / 2.0, 1.9812 / 2.0, -0.708);
+        for (name, node) in [("room", env.room), ("floor", env.floor)] {
+            assert_eq!(node.get_name(world), name);
+            assert_eq!(node.get_parent(world), scene);
+            close_vec(node.get_pos(world), offset, &format!("{name} pos"));
+            assert_eq!(lights_on(world, node).len(), 6, "{name}: six spotlights");
+        }
+        assert_eq!(env.lights_height, 1.5 + 0.708);
+
+        // The shader sees ambient + 4 point lights + 6 spotlights on the room.
+        update_materials(world);
+        let mut stack = vec![env.room.entity().unwrap()];
+        let mut checked = 0;
+        while let Some(e) = stack.pop() {
+            if let Some(m) = world.get::<MeshMaterial3d<SimplePbrMaterial>>(e) {
+                let material = world
+                    .resource::<Assets<SimplePbrMaterial>>()
+                    .get(&m.0)
+                    .unwrap();
+                assert_eq!(material.rig.lights.len(), 10);
+                close_vec(material.rig.ambient, Vec3::splat(0.1), "ambient");
+                checked += 1;
+            }
+            if let Some(c) = world.get::<Children>(e) {
+                stack.extend(c.iter());
+            }
+        }
+        assert!(checked > 100, "{checked} room meshes with a material");
+
+        // Teardown removes the models and the lights.
+        let room = env.room;
+        env.teardown(world);
+        assert!(!env.room_loaded && !env.floor_loaded && !env.lights_loaded);
+        assert!(room.get_parent(world).is_empty());
+        assert!(world.get_entity(room.entity().unwrap()).is_err());
+    }
+}
