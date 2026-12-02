@@ -776,6 +776,10 @@ accident:
 
 ## 13. Open decisions for the user
 
+**Status 2026-12-02:** Q1 to Q5 are decided as recommended (by the
+coordinator, since none of them changes what the user sees in the game; the
+user may still overrule any of them). Packages follow the recommendations.
+
 | # | Question | Recommendation |
 |---|---|---|
 | Q1 | Should the port share pooltool's settings directory `~/.config/pooltool` instead of its own `~/.config/pooltool_rust`? | Own directory (D2). Sharing would let Python erase the carom settings on every save and would mix two programs' files; copying pooltool's files over is a documented one-line step. |
