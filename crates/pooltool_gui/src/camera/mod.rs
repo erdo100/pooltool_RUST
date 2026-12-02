@@ -7,6 +7,9 @@
 //! frame under the table; Bevy's camera sits one level below, turned from
 //! Panda's "look along +y, up is +z" to Bevy's "look along -z, up is +y".
 
+pub mod _camera;
+pub mod states;
+
 use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::prelude::*;

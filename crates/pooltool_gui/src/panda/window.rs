@@ -1,0 +1,353 @@
+//! No Python original (Panda3D `WindowProperties`, `GraphicsWindow`, window events).
+//!
+//! * [`WindowProperties`] and [`PandaWindow`] are `base.win`: the size, whether
+//!   the window has the foreground (focus), the cursor visibility and the mouse
+//!   mode. `requestProperties` changes the state at once and queues the change
+//!   for the real window.
+//! * [`PandaWindowPlugin`] connects Bevy's window and input messages to the
+//!   runtime: keyboard, mouse buttons, wheel, cursor and focus become
+//!   [`InputEvent`]s that the `dataLoop` task turns into Panda events, and queued
+//!   property requests are applied to the primary window.
+//! * [`snap_to_aspect`] is the arithmetic of pooltool's `window_task` (the window
+//!   is held at the aspect ratio 1.6): the resize that keeps the area.
+//!
+//! Panda throws the event `window-event` whenever a window property changes
+//! (focus, size); pooltool's `window_task` is registered for it. The window
+//! opens at 1400x875 with the title `pooltool` (deviation D6: Panda's default is
+//! "Panda"), without the operating system's scaling (`win-size 1400 875` is
+//! pixels, so the scale factor is fixed to 1).
+
+use bevy::input::ButtonState;
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel};
+use bevy::prelude::*;
+use bevy::window::{
+    CursorEntered, CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, PrimaryWindow,
+    WindowFocused, WindowResized, WindowResolution,
+};
+
+use super::messenger::InputEvent;
+use super::{Ctx, PandaRuntime};
+use crate::settings::SystemConfig;
+
+/// `WindowProperties.M_absolute` / `M_relative`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowMouseMode {
+    Absolute,
+    Relative,
+}
+
+/// `WindowProperties`: the fields pooltool sets, each optional (a request only
+/// changes what it names).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowProperties {
+    pub size: Option<(u32, u32)>,
+    pub cursor_hidden: Option<bool>,
+    pub mouse_mode: Option<WindowMouseMode>,
+    pub title: Option<String>,
+}
+
+/// `base.win` (`GraphicsWindow`): the current properties.
+#[derive(Debug, Clone)]
+pub struct PandaWindow {
+    size: (u32, u32),
+    /// `win.get_properties().foreground`.
+    pub foreground: bool,
+    pub cursor_hidden: bool,
+    pub mouse_mode: WindowMouseMode,
+    pub title: String,
+    /// Requests the real window has not seen yet.
+    pending: Vec<WindowProperties>,
+}
+
+impl Default for PandaWindow {
+    fn default() -> Self {
+        let config = SystemConfig::default();
+        Self::new(config.window_width, config.window_height())
+    }
+}
+
+impl PandaWindow {
+    /// A window of `width` x `height` pixels that has the foreground.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            size: (width, height),
+            foreground: true,
+            cursor_hidden: false,
+            mouse_mode: WindowMouseMode::Absolute,
+            title: "pooltool".to_string(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// `getXSize()`.
+    pub fn get_x_size(&self) -> u32 {
+        self.size.0
+    }
+
+    /// `getYSize()`.
+    pub fn get_y_size(&self) -> u32 {
+        self.size.1
+    }
+
+    /// `(getXSize(), getYSize())`.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The window reports a new size (a user resize, or the answer to a request).
+    pub fn set_size_from_system(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+    }
+
+    /// `requestProperties(props)`: the properties take effect immediately in the
+    /// state and are passed to the real window with the next flush.
+    pub fn request_properties(&mut self, properties: WindowProperties) {
+        if let Some(size) = properties.size {
+            self.size = size;
+        }
+        if let Some(hidden) = properties.cursor_hidden {
+            self.cursor_hidden = hidden;
+        }
+        if let Some(mode) = properties.mouse_mode {
+            self.mouse_mode = mode;
+        }
+        if let Some(title) = &properties.title {
+            self.title = title.clone();
+        }
+        self.pending.push(properties);
+    }
+
+    /// The requests the real window has not applied yet.
+    pub fn take_pending(&mut self) -> Vec<WindowProperties> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// The resize `window_task` requests when the window is off the aspect ratio:
+/// within 5 % of `aspect_ratio` nothing happens, otherwise the window gets the
+/// size with the same area at exactly that ratio (`height = sqrt(area / r)`,
+/// `width = height * r`, both truncated).
+pub fn snap_to_aspect(width: u32, height: u32, aspect_ratio: f32) -> Option<(u32, u32)> {
+    let requested_width = f64::from(width);
+    let requested_height = f64::from(height);
+    let aspect = f64::from(aspect_ratio);
+    let diff = (requested_width / requested_height - aspect).abs();
+    if diff / aspect < 0.05 {
+        return None;
+    }
+    let requested_area = requested_width * requested_height;
+    let new_height = (requested_area / aspect).powf(0.5);
+    let new_width = new_height * aspect;
+    Some((new_width as u32, new_height as u32))
+}
+
+/// The `dataLoop` task: raw input becomes mouse state, window state and queued
+/// Panda events, in the order it happened.
+pub(crate) fn data_loop(ctx: &mut Ctx) {
+    let pending = std::mem::take(&mut ctx.runtime().input.pending);
+    for event in pending {
+        match &event {
+            InputEvent::CursorMoved { x, y } => {
+                let mut global = ctx.global();
+                let size = global.win.size();
+                if global.win.mouse_mode == WindowMouseMode::Absolute {
+                    global.mouse.watcher.move_to_pixel(*x, *y, size);
+                }
+            }
+            InputEvent::CursorEntered => {}
+            InputEvent::CursorLeft => {
+                let mut global = ctx.global();
+                if global.win.mouse_mode == WindowMouseMode::Absolute {
+                    global.mouse.watcher.has_mouse = false;
+                }
+            }
+            InputEvent::MouseMotion { dx, dy } => {
+                let mut global = ctx.global();
+                let size = global.win.size();
+                if global.win.mouse_mode == WindowMouseMode::Relative {
+                    global.mouse.watcher.has_mouse = true;
+                    global.mouse.watcher.move_by_pixels(*dx, *dy, size);
+                }
+            }
+            InputEvent::Focus(focused) => {
+                ctx.global().win.foreground = *focused;
+                ctx.runtime().input.throw_event("window-event", Vec::new());
+            }
+            InputEvent::Resized { width, height } => {
+                ctx.global().win.set_size_from_system(*width, *height);
+                crate::globals::update_aspect2d(ctx);
+                ctx.runtime().input.throw_event("window-event", Vec::new());
+            }
+            _ => ctx.runtime().input.convert_event(&event),
+        }
+    }
+    flush_window_requests(ctx);
+}
+
+/// Hands the mouse's window requests to the window and keeps its state in step.
+pub fn flush_window_requests(ctx: &mut Ctx) {
+    let mut global = ctx.global();
+    let global = &mut *global;
+    for request in global.mouse.requests.drain(..) {
+        global.win.request_properties(request);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bevy side
+// ---------------------------------------------------------------------------
+
+/// Connects the primary Bevy window and Bevy's input messages to the runtime.
+/// Needs `DefaultPlugins` (or at least the window and input plugins).
+pub struct PandaWindowPlugin;
+
+impl Plugin for PandaWindowPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, collect_input)
+            .add_systems(PostUpdate, apply_window_requests);
+    }
+}
+
+/// The window the plugin should open: 1400x875 pixels, title `pooltool`, scale
+/// factor 1 (`win-size 1400 875`; deviation D6 for the title).
+pub fn primary_window() -> Window {
+    let config = SystemConfig::default();
+    Window {
+        title: "pooltool".into(),
+        resolution: WindowResolution::new(config.window_width, config.window_height())
+            .with_scale_factor_override(1.0),
+        ..default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_input(
+    mut runtime: ResMut<PandaRuntime>,
+    mut keyboard: MessageReader<KeyboardInput>,
+    mut buttons: MessageReader<MouseButtonInput>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut moved: MessageReader<CursorMoved>,
+    mut entered: MessageReader<CursorEntered>,
+    mut left: MessageReader<CursorLeft>,
+    mut motion: MessageReader<MouseMotion>,
+    mut focused: MessageReader<WindowFocused>,
+    mut resized: MessageReader<WindowResized>,
+) {
+    let input = &mut runtime.input;
+    for e in keyboard.read() {
+        input.push(InputEvent::Key {
+            logical: e.logical_key.clone(),
+            code: e.key_code,
+            pressed: e.state == ButtonState::Pressed,
+            repeat: e.repeat,
+        });
+    }
+    for e in buttons.read() {
+        input.push(InputEvent::MouseButton {
+            button: e.button,
+            pressed: e.state == ButtonState::Pressed,
+        });
+    }
+    for e in wheel.read() {
+        // One wheel notch is a button press in Panda whatever the unit.
+        let _ = matches!(e.unit, MouseScrollUnit::Line | MouseScrollUnit::Pixel);
+        input.push(InputEvent::Wheel { y: e.y });
+    }
+    for e in moved.read() {
+        input.push(InputEvent::CursorMoved {
+            x: e.position.x,
+            y: e.position.y,
+        });
+    }
+    for _ in entered.read() {
+        input.push(InputEvent::CursorEntered);
+    }
+    for _ in left.read() {
+        input.push(InputEvent::CursorLeft);
+    }
+    for e in motion.read() {
+        input.push(InputEvent::MouseMotion {
+            dx: e.delta.x,
+            dy: e.delta.y,
+        });
+    }
+    for e in focused.read() {
+        input.push(InputEvent::Focus(e.focused));
+    }
+    for e in resized.read() {
+        input.push(InputEvent::Resized {
+            width: e.width as u32,
+            height: e.height as u32,
+        });
+    }
+}
+
+/// Applies the queued property requests to the primary window.
+fn apply_window_requests(
+    mut global: ResMut<Global>,
+    mut windows: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
+) {
+    let requests = global.win.take_pending();
+    let Ok((mut window, mut cursor)) = windows.single_mut() else {
+        return;
+    };
+    for request in requests {
+        if let Some((w, h)) = request.size {
+            window.resolution.set(w as f32, h as f32);
+        }
+        if let Some(hidden) = request.cursor_hidden {
+            cursor.visible = !hidden;
+        }
+        if let Some(mode) = request.mouse_mode {
+            cursor.grab_mode = match mode {
+                WindowMouseMode::Absolute => CursorGrabMode::None,
+                WindowMouseMode::Relative => CursorGrabMode::Locked,
+            };
+        }
+        if let Some(title) = request.title {
+            window.title = title;
+        }
+    }
+}
+
+use crate::globals::Global;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aspect_within_five_percent_is_left_alone() {
+        assert_eq!(snap_to_aspect(1400, 875, 1.6), None);
+        assert_eq!(snap_to_aspect(1450, 875, 1.6), None);
+        assert_eq!(snap_to_aspect(1000, 650, 1.6), None);
+    }
+
+    #[test]
+    fn aspect_is_restored_with_the_same_area() {
+        let (w, h) = snap_to_aspect(1000, 1000, 1.6).unwrap();
+        assert_eq!((w, h), (1264, 790));
+        let area_before = 1000.0 * 1000.0;
+        let area_after = f64::from(w) * f64::from(h);
+        assert!((area_after / area_before - 1.0).abs() < 0.01);
+        assert!((f64::from(w) / f64::from(h) - 1.6).abs() < 0.01);
+    }
+
+    #[test]
+    fn requests_change_the_state_at_once() {
+        let mut win = PandaWindow::default();
+        assert_eq!(win.size(), (1400, 875));
+        assert!(win.foreground);
+        win.request_properties(WindowProperties {
+            size: Some((800, 500)),
+            cursor_hidden: Some(true),
+            ..WindowProperties::default()
+        });
+        assert_eq!(win.size(), (800, 500));
+        assert!(win.cursor_hidden);
+        assert_eq!(win.mouse_mode, WindowMouseMode::Absolute);
+        assert_eq!(win.take_pending().len(), 1);
+        assert!(win.take_pending().is_empty());
+    }
+}
