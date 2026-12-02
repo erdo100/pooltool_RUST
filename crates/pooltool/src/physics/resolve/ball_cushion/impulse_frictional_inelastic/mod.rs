@@ -3,3 +3,8 @@
 //! Work package C15 (see `port/packages.md`).
 
 pub mod model;
+
+pub use model::{
+    ImpulseFrictionalInelasticCircular2D, ImpulseFrictionalInelasticCircular3D,
+    ImpulseFrictionalInelasticLinear2D, ImpulseFrictionalInelasticLinear3D,
+};
