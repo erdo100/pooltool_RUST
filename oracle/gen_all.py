@@ -29,6 +29,7 @@ GENERATORS = {
     "layouts": "gen_layouts",
     "serialization": "gen_serialization",
     "upstream_tests": "gen_upstream_tests",
+    "c05": "gen_c05",
     "inventory": "gen_inventory",
 }
 
