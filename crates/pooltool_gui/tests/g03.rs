@@ -661,7 +661,7 @@ fn glb_materials_follow_the_node_attributes() {
     );
     let geoms = world.query::<&PandaGeom>().iter(world).count();
     assert!(
-        geoms >= 3 && geoms % 3 == 0,
+        geoms >= 3 && geoms.is_multiple_of(3),
         "{geoms} meshes in three copies"
     );
 
