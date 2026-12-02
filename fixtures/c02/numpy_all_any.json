@@ -1,0 +1,8 @@
+{"meta":{"function":"numpy.all / numpy.any (1-d bool arrays)","note":"out = [all, any]","n_cases":6,"n_errors":0},"cases":[
+{"in":{"a":[]},"out":[true,false]},
+{"in":{"a":[true]},"out":[true,true]},
+{"in":{"a":[false]},"out":[false,false]},
+{"in":{"a":[true,true]},"out":[true,true]},
+{"in":{"a":[true,false]},"out":[false,true]},
+{"in":{"a":[false,false]},"out":[false,false]}
+]}
