@@ -75,7 +75,11 @@ impl BaseMode for TestMode {
         let load = args.take::<AimEnter>();
         note(
             ctx,
-            &format!("enter {} {:?}", self.name.value(), load.map(|a| a.load_prev_cam)),
+            &format!(
+                "enter {} {:?}",
+                self.name.value(),
+                load.map(|a| a.load_prev_cam)
+            ),
         );
         self.base.register_keymap_event(ctx, "x", Action::aim, true);
         for (key, action) in [
@@ -261,7 +265,12 @@ fn shared_task_quit_closes_the_scene_and_goes_to_the_menu() {
     assert_eq!(with_ctx(&mut app, last_mode), Some(Mode::aim));
     assert_eq!(
         log_of(&app),
-        ["enter aim None", "close-scene", "exit aim", "enter menu None"]
+        [
+            "enter aim None",
+            "close-scene",
+            "exit aim",
+            "enter menu None"
+        ]
     );
 }
 
@@ -277,7 +286,10 @@ fn shared_task_introspect_and_help() {
     press(&mut app, "i");
     app.update();
     assert!(!keymap.get(Action::introspect), "consumed");
-    assert_eq!(with_ctx(&mut app, |c| with_mgr(c, |m| m.introspect_calls)), 1);
+    assert_eq!(
+        with_ctx(&mut app, |c| with_mgr(c, |m| m.introspect_calls)),
+        1
+    );
     press(&mut app, "h");
     app.update();
     assert!(log_of(&app).contains(&"toggle-help".to_string()));
@@ -324,7 +336,9 @@ fn with_mode_reaches_the_concrete_mode() {
 #[should_panic(expected = "KeyError")]
 fn starting_a_mode_that_was_not_built_is_a_key_error() {
     let mut app = test_app();
-    with_ctx(&mut app, |ctx| start_mode(ctx, Mode::shot, ModeArgs::none()));
+    with_ctx(&mut app, |ctx| {
+        start_mode(ctx, Mode::shot, ModeArgs::none())
+    });
 }
 
 #[test]
@@ -472,7 +486,11 @@ fn cam_load_rewrites_aim_to_view_and_loads_the_slot() {
     press(&mut app, "2");
     app.update();
     assert_eq!(mode_of(&mut app), Some(Mode::cam_load));
-    assert_eq!(with_ctx(&mut app, last_mode), Some(Mode::view), "aim became view");
+    assert_eq!(
+        with_ctx(&mut app, last_mode),
+        Some(Mode::view),
+        "aim became view"
+    );
     let verbs: Vec<String> = with_ctx(&mut app, |ctx| {
         with_mode::<CamLoadMode, _>(ctx, Mode::cam_load, |m| {
             m.cam_load_slots
@@ -601,7 +619,10 @@ fn menu_shows_main_menu_scrolls_starts_a_game_and_hides_on_exit() {
     press(&mut app, "n");
     app.update();
     assert!(log_of(&app).contains(&"enter-game".to_string()));
-    assert!(!with_ctx(&mut app, |c| tasks::has(c, "menu_task")), "task.done");
+    assert!(
+        !with_ctx(&mut app, |c| tasks::has(c, "menu_task")),
+        "task.done"
+    );
 
     change(&mut app, Mode::aim);
     assert_eq!(fake.calls.lock().unwrap().last().unwrap(), "hide_all");
@@ -656,7 +677,10 @@ fn game_over_builds_and_removes_its_screen() {
     assert_eq!(events(&mut app), ["escape"]);
     press(&mut app, "escape");
     app.update();
-    assert!(with_ctx(&mut app, get_keymap).get(Action::quit), "set, never consumed");
+    assert!(
+        with_ctx(&mut app, get_keymap).get(Action::quit),
+        "set, never consumed"
+    );
     change(&mut app, Mode::aim);
     let gone = with_ctx(&mut app, |ctx| {
         with_mode::<GameOverMode, _>(ctx, Mode::game_over, |m| {

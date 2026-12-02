@@ -29,7 +29,10 @@ pub use datatypes::{BaseMode, Mode, ModeArgs, ModeFactory, ModeManager};
 /// packages are merged; only the modes of G12 are listed now.
 pub fn all_modes() -> Vec<(Mode, ModeFactory)> {
     vec![
-        (Mode::cam_load, cam_load::CamLoadMode::factory as ModeFactory),
+        (
+            Mode::cam_load,
+            cam_load::CamLoadMode::factory as ModeFactory,
+        ),
         (Mode::cam_save, cam_save::CamSaveMode::factory),
         (Mode::game_over, game_over::GameOverMode::factory),
         (Mode::menu, menu::MenuMode::factory),

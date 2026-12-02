@@ -111,9 +111,13 @@ impl BaseMode for CamSaveMode {
 
         self.render_camera_save_buttons(ctx);
         let keymap = self.base.keymap();
-        tasks::add(ctx, "cam_save_task", move |ctx, _task| cam_save_task(ctx, &keymap));
+        tasks::add(ctx, "cam_save_task", move |ctx, _task| {
+            cam_save_task(ctx, &keymap)
+        });
         let keymap = self.base.keymap();
-        tasks::add(ctx, "shared_task", move |ctx, _task| shared_task(ctx, &keymap));
+        tasks::add(ctx, "shared_task", move |ctx, _task| {
+            shared_task(ctx, &keymap)
+        });
     }
 
     fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {

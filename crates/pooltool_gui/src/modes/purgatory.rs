@@ -66,7 +66,10 @@ impl PurgatoryMode {
 
     /// `self.is_window_active`.
     pub fn is_window_active(&self) -> Option<bool> {
-        *self.is_window_active.lock().unwrap_or_else(|p| p.into_inner())
+        *self
+            .is_window_active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
     }
 }
 
@@ -118,7 +121,9 @@ impl BaseMode for PurgatoryMode {
             purgatory_task(ctx, &keymap, &active)
         });
         let keymap = self.base.keymap();
-        tasks::add(ctx, "shared_task", move |ctx, _task| shared_task(ctx, &keymap));
+        tasks::add(ctx, "shared_task", move |ctx, _task| {
+            shared_task(ctx, &keymap)
+        });
     }
 
     fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
