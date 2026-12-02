@@ -2,18 +2,18 @@
 //!
 //! * the fixture tables `fixtures/unit/resolve/{han2005, han_get_ball_cushion_*,
 //!   resolve_sphere_half_space_collision*}.json` and every
-//!   `ball_{linear,circular}_cushion__<model>__<variant>.json` of the models of
-//!   this package (`make_kiss`, `solve` and `resolve` of every case; the
-//!   Mathavan tables belong to C16): class `Unit` for one closed-form call,
-//!   `Iter` where the path runs a root find (`make_kiss`, Stronge), CONTRACT.md 5.6;
+//!   `ball_{linear,circular}_cushion__<model>__<variant>.json` (`make_kiss`,
+//!   `solve` and `resolve` of every case; the Mathavan tables run through the
+//!   shared `make_kiss` and `resolve` of this package, their `solve` is
+//!   C16's): class `Unit` for one closed-form call, `Iter` where the path
+//!   runs a root find (`make_kiss`, Stronge, Mathavan), CONTRACT.md 5.6;
 //! * `fixtures/c15/*.json` (`oracle/gen_c15.py`): the random stress inputs of the
 //!   upstream `test_make_kiss.py` (numpy `default_rng(42)` cannot be rebuilt in
 //!   Rust) and 545 edge cases (zero divisors, asserts, NaN, degenerate cushions);
 //! * the upstream pytest files `tests/physics/resolve/ball_cushion/
 //!   {conftest, test_ball_cushion, test_make_kiss, test_make_kiss_circular}.py`,
-//!   ported case by case over the six models of this package (the registry
-//!   `ball_lcushion_models`, which also holds Mathavan, is C21's; the
-//!   Mathavan model runs through the same tests there);
+//!   ported case by case; the parametrisation over `ball_lcushion_models`
+//!   (the registry belongs to C21) is the seven models, listed here by hand;
 //! * unit tests for every quirk ported.
 
 #![allow(non_snake_case)]
@@ -38,10 +38,14 @@ use pooltool::physics::resolve::ball_cushion::han_2005::properties::{
     get_ball_cushion_friction, get_ball_cushion_restitution,
 };
 use pooltool::physics::resolve::ball_cushion::impulse_frictional_inelastic::model::*;
+use pooltool::physics::resolve::ball_cushion::mathavan_2010::model::{
+    Mathavan2010Circular, Mathavan2010Linear,
+};
 use pooltool::physics::resolve::ball_cushion::stronge_compliant::model::*;
 use pooltool::physics::resolve::ball_cushion::unrealistic::{
     UnrealisticCircular, UnrealisticLinear,
 };
+use pooltool::physics::resolve::models::{BallCCushionModel, BallLCushionModel};
 use pooltool::physics::resolve::sphere_half_space_collision::{
     resolve_sphere_half_space_collision, resolve_sphere_half_space_collision_z_normal,
 };
@@ -181,49 +185,106 @@ fn table_named(cache: &mut HashMap<String, Table>, name: &str) -> Table {
 // the models, built from their fixture description
 // ---------------------------------------------------------------------------
 
-/// `Some(model)` for the models of this package, `None` for Mathavan (C16).
-fn lmodel(
-    name: &str,
-    omega_ratio: Option<f64>,
-    restitution: Option<bool>,
-) -> Option<Box<dyn BallLCushionCollisionStrategy>> {
-    let omega = omega_ratio.unwrap_or(DEFAULT_OMEGA_RATIO);
-    let restitution = restitution.unwrap_or(false);
-    Some(match name {
-        "mathavan_2010" => return None,
+/// Mathavan's models (C16) as they are before C21 wires them to the traits:
+/// inherent `solve`, `model` and `dim`. The wrappers make them usable through
+/// the `Core*` traits of this package (the orphan rule forbids implementing
+/// the traits for the C16 types in a test crate), so that the shared
+/// `make_kiss` and the upstream tests also run over them.
+struct MathL(Mathavan2010Linear);
+struct MathC(Mathavan2010Circular);
+
+impl CoreBallLCushionCollision for MathL {
+    fn solve(&self, ball: &mut Ball, cushion: &LinearCushionSegment) -> Result<()> {
+        self.0.solve(ball, cushion)
+    }
+}
+impl BallLCushionCollisionStrategy for MathL {
+    fn model(&self) -> BallLCushionModel {
+        self.0.model()
+    }
+    fn dim(&self) -> Dim {
+        self.0.dim()
+    }
+}
+impl CoreBallCCushionCollision for MathC {
+    fn solve(&self, ball: &mut Ball, cushion: &CircularCushionSegment) -> Result<()> {
+        self.0.solve(ball, cushion)
+    }
+}
+impl BallCCushionCollisionStrategy for MathC {
+    fn model(&self) -> BallCCushionModel {
+        self.0.model()
+    }
+    fn dim(&self) -> Dim {
+        self.0.dim()
+    }
+}
+
+/// The parameters of a model description (`omega_ratio`, `restitution`,
+/// `max_steps`, `delta_p`; the others are class defaults).
+fn pf(params: &Value, key: &str) -> Option<f64> {
+    params.get(key).map(f64_of)
+}
+
+fn lmodel(name: &str, params: &Value) -> Box<dyn BallLCushionCollisionStrategy> {
+    let omega_ratio = pf(params, "omega_ratio").unwrap_or(DEFAULT_OMEGA_RATIO);
+    let restitution = params
+        .get("restitution")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match name {
+        "mathavan_2010" => {
+            let d = Mathavan2010Linear::default();
+            Box::new(MathL(Mathavan2010Linear::new(
+                params
+                    .get("max_steps")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(d.max_steps),
+                pf(params, "delta_p").unwrap_or(d.delta_p),
+            )))
+        }
         "han_2005" => Box::new(Han2005Linear),
         "impulse_frictional_inelastic_2d" => Box::new(ImpulseFrictionalInelasticLinear2D),
         "impulse_frictional_inelastic_3d" => Box::new(ImpulseFrictionalInelasticLinear3D),
-        "stronge_compliant_2d" => Box::new(StrongeCompliantLinear2D { omega_ratio: omega }),
-        "stronge_compliant_3d" => Box::new(StrongeCompliantLinear3D { omega_ratio: omega }),
+        "stronge_compliant_2d" => Box::new(StrongeCompliantLinear2D { omega_ratio }),
+        "stronge_compliant_3d" => Box::new(StrongeCompliantLinear3D { omega_ratio }),
         "unrealistic" => Box::new(UnrealisticLinear { restitution }),
         other => panic!("unknown ball-linear cushion model {other}"),
-    })
+    }
 }
 
-fn cmodel(
-    name: &str,
-    omega_ratio: Option<f64>,
-    restitution: Option<bool>,
-) -> Option<Box<dyn BallCCushionCollisionStrategy>> {
-    let omega = omega_ratio.unwrap_or(DEFAULT_OMEGA_RATIO);
-    let restitution = restitution.unwrap_or(false);
-    Some(match name {
-        "mathavan_2010" => return None,
+fn cmodel(name: &str, params: &Value) -> Box<dyn BallCCushionCollisionStrategy> {
+    let omega_ratio = pf(params, "omega_ratio").unwrap_or(DEFAULT_OMEGA_RATIO);
+    let restitution = params
+        .get("restitution")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    match name {
+        "mathavan_2010" => {
+            let d = Mathavan2010Circular::default();
+            Box::new(MathC(Mathavan2010Circular::new(
+                params
+                    .get("max_steps")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(d.max_steps),
+                pf(params, "delta_p").unwrap_or(d.delta_p),
+            )))
+        }
         "han_2005" => Box::new(Han2005Circular),
         "impulse_frictional_inelastic_2d" => Box::new(ImpulseFrictionalInelasticCircular2D),
         "impulse_frictional_inelastic_3d" => Box::new(ImpulseFrictionalInelasticCircular3D),
-        "stronge_compliant_2d" => Box::new(StrongeCompliantCircular2D { omega_ratio: omega }),
-        "stronge_compliant_3d" => Box::new(StrongeCompliantCircular3D { omega_ratio: omega }),
+        "stronge_compliant_2d" => Box::new(StrongeCompliantCircular2D { omega_ratio }),
+        "stronge_compliant_3d" => Box::new(StrongeCompliantCircular3D { omega_ratio }),
         "unrealistic" => Box::new(UnrealisticCircular { restitution }),
         other => panic!("unknown ball-circular cushion model {other}"),
-    })
+    }
 }
 
-/// The six models of this package, default parameters (Python:
-/// `ball_lcushion_models.values()` without Mathavan, instantiated with `()`).
+/// The seven models of the registry, default parameters, in registry order
+/// (Python: `ball_lcushion_models.values()` instantiated with `()`).
 fn all_lmodels() -> Vec<Box<dyn BallLCushionCollisionStrategy>> {
     [
+        "mathavan_2010",
         "han_2005",
         "impulse_frictional_inelastic_2d",
         "impulse_frictional_inelastic_3d",
@@ -232,7 +293,7 @@ fn all_lmodels() -> Vec<Box<dyn BallLCushionCollisionStrategy>> {
         "unrealistic",
     ]
     .iter()
-    .map(|n| lmodel(n, None, None).unwrap())
+    .map(|n| lmodel(n, &Value::Null))
     .collect()
 }
 
@@ -344,8 +405,9 @@ fn fixture_resolve_sphere_half_space_collision_z_normal() {
 // fixture tables: the models on table cushions
 // ---------------------------------------------------------------------------
 
-/// Run every `ball_<kind>_cushion__*.json` table of the models of this
-/// package. Returns the number of tables run (Mathavan's are C16's).
+/// Run every `ball_<kind>_cushion__*.json` table, Mathavan's (C16) included
+/// (their `solve` is C16's; the shared `make_kiss` and `resolve` are this
+/// package's). Returns the number of tables run.
 fn run_cushion_tables(kind: &str) -> usize {
     let dir = pooltool::testkit::fixtures_dir().join("unit/resolve");
     let prefix = format!("ball_{kind}_cushion__");
@@ -363,20 +425,20 @@ fn run_cushion_tables(kind: &str) -> usize {
         let t = load_table(&rel);
         let m = &t.meta["model"];
         let model_name = m["model"].as_str().expect("model name");
-        let omega = m.get("omega_ratio").map(f64_of);
-        let restitution = m.get("restitution").and_then(|v| v.as_bool());
-        let stronge = model_name.starts_with("stronge");
-        let solve_tol = if stronge { Tol::Iter } else { Tol::Unit };
+        let solve_tol = if model_name.starts_with("stronge") || model_name == "mathavan_2010" {
+            Tol::Iter
+        } else {
+            Tol::Unit
+        };
         enum M {
             L(Box<dyn BallLCushionCollisionStrategy>),
             C(Box<dyn BallCCushionCollisionStrategy>),
         }
         let model = if kind == "linear" {
-            lmodel(model_name, omega, restitution).map(M::L)
+            M::L(lmodel(model_name, m))
         } else {
-            cmodel(model_name, omega, restitution).map(M::C)
+            M::C(cmodel(model_name, m))
         };
-        let Some(model) = model else { continue };
         assert_eq!(t.meta["slot"], format!("ball_{kind}_cushion"));
         run_table(&t, |case: &Case| {
             let i = &case.input;
@@ -472,13 +534,13 @@ fn case_row(rel: &str, index: usize) -> Value {
 
 #[test]
 fn fixture_ball_linear_cushion_models() {
-    // han (1), impulse (2), stronge (5), unrealistic (2); Mathavan (3) is C16's
-    assert_eq!(run_cushion_tables("linear"), 10);
+    // mathavan (2), han (1), impulse (2), stronge (5), unrealistic (2)
+    assert_eq!(run_cushion_tables("linear"), 12);
 }
 
 #[test]
 fn fixture_ball_circular_cushion_models() {
-    assert_eq!(run_cushion_tables("circular"), 10);
+    assert_eq!(run_cushion_tables("circular"), 12);
 }
 
 // ---------------------------------------------------------------------------
@@ -607,16 +669,16 @@ fn dist_to_cushion_axis(ball: &Ball, cushion: &LinearCushionSegment) -> f64 {
     ptmath::norm3d(&d)
 }
 
-/// Run `make_kiss` (upstream arbitrarily uses the Mathavan model; the shared
-/// core is the same for every model).
+/// Run `make_kiss` (arbitrarily uses the Mathavan model, like upstream; the
+/// shared core is the same for every model).
 fn make_kiss_linear_test(ball: &mut Ball, cushion: &LinearCushionSegment) {
-    StrongeCompliantLinear2D::default()
+    MathL(Mathavan2010Linear::default())
         .make_kiss(ball, cushion)
         .unwrap();
 }
 
 fn make_kiss_circular_test(ball: &mut Ball, cushion: &CircularCushionSegment) {
-    StrongeCompliantCircular2D::default()
+    MathC(Mathavan2010Circular::default())
         .make_kiss(ball, cushion)
         .unwrap();
 }
@@ -720,13 +782,11 @@ fn circular_of(v: &Value) -> CircularCushionSegment {
 fn model_call(case_in: &Value) -> Result<Ball> {
     let mdl = &case_in["model"];
     let name = mdl["name"].as_str().unwrap();
-    let omega = mdl["params"].get("omega_ratio").map(f64_of);
-    let restitution = mdl["params"].get("restitution").and_then(|v| v.as_bool());
     let mut ball = ball_of(&case_in["ball"]);
     let call = case_in["call"].as_str().unwrap();
     match case_in["slot"].as_str().unwrap() {
         "linear" => {
-            let m = lmodel(name, omega, restitution).expect("model of this package");
+            let m = lmodel(name, &mdl["params"]);
             let seg = linear_of(&case_in["cushion"]);
             match call {
                 "make_kiss" => m.make_kiss(&mut ball, &seg)?,
@@ -735,7 +795,7 @@ fn model_call(case_in: &Value) -> Result<Ball> {
             }
         }
         _ => {
-            let m = cmodel(name, omega, restitution).expect("model of this package");
+            let m = cmodel(name, &mdl["params"]);
             let seg = circular_of(&case_in["cushion"]);
             match call {
                 "make_kiss" => m.make_kiss(&mut ball, &seg)?,
@@ -1314,9 +1374,6 @@ fn models_match_the_registry_fixture() {
     ] {
         let models = doc[slot]["models"].as_object().expect("models");
         for (name, entry) in models {
-            if name == "mathavan_2010" {
-                continue;
-            }
             let field = |n: &str| {
                 entry["fields"]
                     .as_array()
@@ -1327,10 +1384,10 @@ fn models_match_the_registry_fixture() {
                     .clone()
             };
             let (model, dim) = if circular {
-                let m = cmodel(name, None, None).expect(name);
+                let m = cmodel(name, &Value::Null);
                 (m.model().value(), m.dim())
             } else {
-                let m = lmodel(name, None, None).expect(name);
+                let m = lmodel(name, &Value::Null);
                 (m.model().value(), m.dim())
             };
             assert_eq!(field("model")["default"], model, "{slot} {name}");
@@ -1344,6 +1401,13 @@ fn models_match_the_registry_fixture() {
                 );
                 assert_eq!(field("omega_ratio")["init"], true);
             }
+            if name == "mathavan_2010" {
+                // C16's defaults
+                assert_eq!(field("max_steps")["default"], 1000);
+                assert_eq!(field("delta_p")["default"], 0.001);
+                assert_eq!(Mathavan2010Linear::default().max_steps, 1000);
+                assert_eq!(Mathavan2010Circular::default().delta_p, 0.001);
+            }
             if name == "unrealistic" {
                 assert_eq!(field("restitution")["default"], false);
                 assert_eq!(field("restitution")["init"], true);
@@ -1353,8 +1417,8 @@ fn models_match_the_registry_fixture() {
             seen += 1;
         }
     }
-    // six models in each of the two slots
-    assert_eq!(seen, 12);
+    // seven models in each of the two slots
+    assert_eq!(seen, 14);
     assert_eq!(
         StrongeCompliantLinear2D::default().omega_ratio,
         1.7,
