@@ -1,6 +1,10 @@
-//! Port of `pooltool/ani/camera/_camera.py`: the camera rig.
+//! Port of pooltool/ani/camera/__init__.py
 //!
-//! The Python camera is two nodes: a *fixation* node (the point the camera
+//! Exports `Camera`, `CameraState` and `camera_states`; the global `cam` is the
+//! [`Camera`] slot of `Global`. Below them the rig of the rendering spike
+//! ([`spawn_rig`]), which G11 retires.
+//!
+//! The spike rig: //! The Python camera is two nodes: a *fixation* node (the point the camera
 //! looks at and rotates about) and the *camera* node, a child of the fixation at
 //! `(distance, 0, 0)` with `lookAt` pointing back at it. A `CameraState` is the
 //! position and HPR of both. The same two entities exist here, in Panda3D's
@@ -10,19 +14,22 @@
 pub mod _camera;
 pub mod states;
 
-use bevy::camera::{PerspectiveProjection, Projection, RenderTarget};
+pub use _camera::{Camera, CameraState, Vec3D, msaa, projection};
+pub use states::{camera_states, load_camera_states};
+
+use bevy::camera::RenderTarget;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::prelude::*;
 
-use crate::constants::{
-    BACKGROUND_COLOR, CAMERA_FAR, CAMERA_NEAR, CAMERA_VFOV_DEGREES, MSAA_SAMPLES,
-};
+use crate::constants::BACKGROUND_COLOR;
 use crate::panda::{gltf_to_panda, hpr_to_quat};
 use crate::simplepbr::SimplePbrTonemap;
 
-/// `CameraState`: positions are meters, angles degrees, all in Panda3D's frame.
+/// The spike's `CameraState`: single precision vectors for [`spawn_rig`]. The
+/// real `CameraState` is [`_camera::CameraState`]; G11 retires this type with
+/// the spike scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CameraState {
+pub struct SpikeRigState {
     pub cam_hpr: Vec3,
     pub cam_pos: Vec3,
     pub fixation_hpr: Vec3,
@@ -47,7 +54,7 @@ pub struct CameraRig {
 }
 
 /// `Camera.load_state`: puts both nodes where the state says.
-pub fn state_transforms(state: &CameraState) -> (Transform, Transform) {
+pub fn state_transforms(state: &SpikeRigState) -> (Transform, Transform) {
     (
         Transform {
             translation: state.fixation_pos,
@@ -66,24 +73,13 @@ pub fn state_transforms(state: &CameraState) -> (Transform, Transform) {
     )
 }
 
-/// The lens of `Camera.init` and `animate.Interface`: Panda3D's default
-/// 30 degree vertical field of view with `setNear(0.02)`.
-pub fn projection() -> Projection {
-    Projection::Perspective(PerspectiveProjection {
-        fov: CAMERA_VFOV_DEGREES.to_radians(),
-        near: CAMERA_NEAR,
-        far: CAMERA_FAR,
-        ..default()
-    })
-}
-
 /// Spawns the rig below `parent` (the table node) and the render settings of
 /// pooltool's pipeline on the camera: a float framebuffer, 4x MSAA, the
 /// simplepbr tonemapper instead of Bevy's, and `setBackgroundColor(0.04, ...)`.
 pub fn spawn_rig(
     commands: &mut Commands,
     parent: Entity,
-    state: &CameraState,
+    state: &SpikeRigState,
     target: Option<RenderTarget>,
 ) -> CameraRig {
     let (fixation_tf, node_tf) = state_transforms(state);
@@ -106,7 +102,7 @@ pub fn spawn_rig(
     let mut lens = commands.spawn((
         Name::new("camera_lens"),
         Camera3d::default(),
-        Camera {
+        bevy::prelude::Camera {
             clear_color: ClearColorConfig::Custom(Color::linear_rgb(
                 BACKGROUND_COLOR[0],
                 BACKGROUND_COLOR[1],
@@ -133,14 +129,5 @@ pub fn spawn_rig(
         fixation,
         node,
         lens,
-    }
-}
-
-fn msaa() -> Msaa {
-    match MSAA_SAMPLES {
-        0 | 1 => Msaa::Off,
-        2 => Msaa::Sample2,
-        8 => Msaa::Sample8,
-        _ => Msaa::Sample4,
     }
 }

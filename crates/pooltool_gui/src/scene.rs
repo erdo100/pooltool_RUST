@@ -21,7 +21,7 @@ use bevy::window::{ExitCondition, WindowResolution};
 use bevy::winit::WinitPlugin;
 
 use crate::assets::asset_dir;
-use crate::camera::{CameraState, spawn_rig};
+use crate::camera::{SpikeRigState as CameraState, spawn_rig};
 use crate::constants::{SHADOW_LAYERS, SHADOW_SCALE_START, SHADOW_SCALE_STOP};
 use crate::environment::{Environment, LightSet, TableDims};
 use crate::gltf_scene::{GltfScenePlugin, ModelSpec, spawn_model};
