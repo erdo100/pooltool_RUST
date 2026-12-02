@@ -10,6 +10,7 @@ pub mod copy;
 pub mod entry;
 pub mod frame_style;
 pub mod item;
+pub mod mouse;
 pub mod option_menu;
 pub mod scroll;
 pub mod widget;

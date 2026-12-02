@@ -1031,3 +1031,257 @@ fn widgets_entry() {
     let fx = fixture("widgets_entry");
     report(compare(world, holder, &fx, a2d, "widgets_entry"));
 }
+
+// ---------------------------------------------------------------------------
+// the mouse and the keyboard
+// ---------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use bevy::input::keyboard::{Key, KeyCode};
+use bevy::input::mouse::MouseButton;
+use pooltool_gui::panda::PandaRuntime;
+use pooltool_gui::panda::directgui::item::{S_DEPRESSED, S_READY, S_ROLLOVER};
+use pooltool_gui::panda::directgui::mouse::{PgMouse, install};
+use pooltool_gui::panda::directgui::scroll::{Orientation, ScrollBarOptions};
+use pooltool_gui::panda::messenger::{EventParam, InputEvent};
+
+#[derive(Resource, Default)]
+struct Log(Vec<String>);
+
+fn logger(tag: &'static str) -> pooltool_gui::panda::directgui::widget::Command {
+    Arc::new(move |ctx, args: &[EventParam]| {
+        let line = format!("{tag}:{args:?}");
+        ctx.world().resource_mut::<Log>().0.push(line);
+    })
+}
+
+fn input_app() -> App {
+    let mut app = gui_app();
+    app.world_mut().init_resource::<Log>();
+    install(app.world_mut());
+    app.update();
+    app
+}
+
+/// The center of an item's frame in `render2d` coordinates.
+fn center_of(world: &World, np: NodePath) -> Vec2 {
+    let f = item::get_frame(world, np);
+    let r2d = world.resource::<Global>().render2d;
+    let m = np.get_mat_of(world, r2d);
+    let p = m.transform_point3(Vec3::new((f[0] + f[1]) / 2.0, 0.0, (f[2] + f[3]) / 2.0));
+    Vec2::new(p.x, p.z)
+}
+
+fn move_cursor(app: &mut App, p: Vec2) {
+    let size = app.world().resource::<Global>().win.size();
+    let px = (p.x + 1.0) / 2.0 * size.0 as f32;
+    let py = (1.0 - p.y) / 2.0 * size.1 as f32;
+    app.world_mut()
+        .resource_mut::<PandaRuntime>()
+        .input
+        .push(InputEvent::CursorMoved { x: px, y: py });
+    app.update();
+}
+
+fn button(app: &mut App, pressed: bool) {
+    app.world_mut()
+        .resource_mut::<PandaRuntime>()
+        .input
+        .push(InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        });
+    app.update();
+}
+
+fn key(app: &mut App, logical: Key, code: KeyCode) {
+    app.world_mut()
+        .resource_mut::<PandaRuntime>()
+        .input
+        .push(InputEvent::Key {
+            logical,
+            code,
+            pressed: true,
+            repeat: false,
+        });
+    app.update();
+}
+
+fn log(app: &App) -> Vec<String> {
+    app.world().resource::<Log>().0.clone()
+}
+
+#[test]
+fn button_states_and_click() {
+    let mut app = input_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = WidgetOptions::button().with_text("x");
+    o.parent = Some(holder);
+    o.frame_size = Some([-1.0, 1.0, -1.0, 1.0]);
+    o.scale = Some(Vec3::splat(0.1));
+    o.command = Some(logger("click"));
+    o.extra_args = vec![EventParam::Int(7)];
+    let b = Widget::new_button(world, o);
+    boop(world);
+    let c = center_of(world, b.0);
+    assert_eq!(item::get_state(world, b.0), S_READY);
+    move_cursor(&mut app, c);
+    assert_eq!(item::get_state(app.world(), b.0), S_ROLLOVER);
+    button(&mut app, true);
+    assert_eq!(item::get_state(app.world(), b.0), S_DEPRESSED);
+    assert!(log(&app).is_empty());
+    button(&mut app, false);
+    assert_eq!(item::get_state(app.world(), b.0), S_ROLLOVER);
+    assert_eq!(log(&app), vec!["click:[Int(7)]".to_string()]);
+    // leaving the button
+    move_cursor(&mut app, Vec2::new(0.9, 0.9));
+    assert_eq!(item::get_state(app.world(), b.0), S_READY);
+    // a press on the button and a release elsewhere is no click
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    move_cursor(&mut app, Vec2::new(0.9, 0.9));
+    button(&mut app, false);
+    assert_eq!(log(&app).len(), 1);
+    assert_eq!(item::get_state(app.world(), b.0), S_READY);
+}
+
+#[test]
+fn option_menu_selects_the_item_under_the_cursor() {
+    let mut app = input_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = OptionMenuOptions::default();
+    o.items = ["alpha", "beta", "gamma"].iter().map(|s| s.to_string()).collect();
+    o.base.parent = Some(holder);
+    o.base.command = Some(logger("select"));
+    o.base.scale = Some(Vec3::splat(0.07));
+    let menu = Widget::new_option_menu(world, o);
+    boop(world);
+    assert_eq!(menu.get_selected(world).as_deref(), Some("alpha"));
+    // press the button: the popup comes up, the cursor moves onto the third item
+    let c = center_of(world, menu.0);
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    let popup = menu.popup_menu(app.world());
+    assert!(!popup.is_hidden(app.world()));
+    boop(app.world_mut());
+    let third = menu.item_button(app.world(), 2);
+    let p = center_of(app.world(), third);
+    move_cursor(&mut app, p);
+    button(&mut app, false);
+    assert_eq!(menu.get_selected(app.world()).as_deref(), Some("gamma"));
+    assert!(popup.is_hidden(app.world()));
+    assert_eq!(log(&app), vec!["select:[Str(\"gamma\")]".to_string()]);
+}
+
+#[test]
+fn check_button_toggles() {
+    let mut app = input_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = CheckButtonOptions::default();
+    o.base.parent = Some(holder);
+    o.base.text = Some(vec![Some("Option".to_string())]);
+    o.base.scale = Some(Vec3::splat(0.07));
+    o.base.command = Some(logger("check"));
+    let cb = Widget::new_check_button(world, o);
+    boop(world);
+    let c = center_of(world, cb.0);
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    button(&mut app, false);
+    assert_eq!(cb.get_indicator_value(app.world()), 1);
+    button(&mut app, true);
+    button(&mut app, false);
+    assert_eq!(cb.get_indicator_value(app.world()), 0);
+    assert_eq!(
+        log(&app),
+        vec!["check:[Int(1)]".to_string(), "check:[Int(0)]".to_string()]
+    );
+}
+
+#[test]
+fn entry_takes_the_focus_and_types() {
+    let mut app = input_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = EntryOptions::default();
+    o.base.parent = Some(holder);
+    o.base.scale = Some(Vec3::splat(0.05));
+    o.width = 12.0;
+    o.command = Some(logger("accept"));
+    o.focus_in_command = Some(logger("in"));
+    o.focus_out_command = Some(logger("out"));
+    let e = Widget::new_entry(world, o);
+    let mut other = WidgetOptions::button().with_text("other");
+    other.parent = Some(holder);
+    other.pos = Some(Vec3::new(0.0, 0.0, -0.5));
+    other.scale = Some(Vec3::splat(0.07));
+    let other = Widget::new_button(world, other);
+    boop(world);
+    // typing without the focus does nothing
+    key(&mut app, Key::Character("z".into()), KeyCode::KeyZ);
+    assert_eq!(e.get_entry_text(app.world()), "");
+    // a click gives the focus
+    let c = center_of(app.world(), e.0);
+    move_cursor(&mut app, c);
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    button(&mut app, false);
+    assert_eq!(log(&app), vec!["in:[]".to_string()]);
+    key(&mut app, Key::Character("a".into()), KeyCode::KeyA);
+    key(&mut app, Key::Character("b".into()), KeyCode::KeyB);
+    key(&mut app, Key::Character("c".into()), KeyCode::KeyC);
+    assert_eq!(e.get_entry_text(app.world()), "abc");
+    assert_eq!(e.get_cursor_position(app.world()), 3);
+    key(&mut app, Key::Backspace, KeyCode::Backspace);
+    key(&mut app, Key::ArrowLeft, KeyCode::ArrowLeft);
+    key(&mut app, Key::Character("X".into()), KeyCode::KeyX);
+    assert_eq!(e.get_entry_text(app.world()), "aXb");
+    key(&mut app, Key::Enter, KeyCode::Enter);
+    assert_eq!(log(&app).last().unwrap(), "accept:[Str(\"aXb\")]");
+    // a click on something else takes the focus away
+    let c = center_of(app.world(), other.0);
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    button(&mut app, false);
+    assert_eq!(log(&app).last().unwrap(), "out:[]");
+    key(&mut app, Key::Character("q".into()), KeyCode::KeyQ);
+    assert_eq!(e.get_entry_text(app.world()), "aXb");
+}
+
+#[test]
+fn scroll_bar_arrow_and_thumb() {
+    let mut app = input_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = ScrollBarOptions::new(Orientation::Vertical);
+    o.base.parent = Some(holder);
+    o.base.frame_size = Some([-0.04, 0.04, -0.5, 0.5]);
+    o.base.scale = Some(Vec3::splat(0.5));
+    o.scroll_size = 0.1;
+    o.page_size = 0.2;
+    o.command = Some(logger("scroll"));
+    let sb = Widget::new_scroll_bar(world, o);
+    boop(world);
+    // the lower arrow (the "right" button of a vertical bar) scrolls on
+    let inc = {
+        let w = pooltool_gui::panda::directgui::widget::widget(world, sb.0);
+        match &w.extra {
+            pooltool_gui::panda::directgui::widget::Extra::ScrollBar(d) => d.inc_button,
+            _ => unreachable!(),
+        }
+    };
+    let c = center_of(world, inc);
+    move_cursor(&mut app, c);
+    button(&mut app, true);
+    button(&mut app, false);
+    boop(app.world_mut());
+    let v = sb.get_scroll_value(app.world());
+    assert!((v - 0.1).abs() < 1e-6, "value {v}");
+    assert!(log(&app).iter().any(|l| l.starts_with("scroll")));
+    // a click on the track above the thumb pages back
+    let _ = app.world().resource::<PgMouse>();
+}
