@@ -7,6 +7,7 @@
 use pooltool::constants::{POCKETED, ROLLING, STATIONARY};
 use pooltool::objects::table::components::Pocket;
 use pooltool::ruleset::datatypes::{BallInHandOptions, ShotConstraints};
+use pooltool_gui::modes::ball_in_hand::MSG_SELECT_BALL;
 use pooltool_gui::modes::ball_in_hand::*;
 use pooltool_gui::modes::call_shot::{self as cs, *};
 use pooltool_gui::modes::pick_ball::*;
@@ -225,8 +226,9 @@ fn ball_in_hand_enter_phases() {
 fn ball_in_hand_placement_overlap_boundary() {
     let b = balls();
     let grabbed = &b[0];
-    // exactly touching (distance == 2R) is invalid (<=).
-    let touching = [0.1 + 2.0 * 0.028575, 0.1, 0.028575];
+    // just inside 2R is invalid (the test is `<=`; exact equality is not
+    // representable in floats here).
+    let touching = [0.1 + 2.0 * 0.028575 - 1e-6, 0.1, 0.028575];
     assert!(!BallInHandMode::placement_valid(grabbed, touching, &b));
     let apart = [0.1 + 2.0 * 0.028575 + 1e-6, 0.1, 0.028575];
     assert!(BallInHandMode::placement_valid(grabbed, apart, &b));
