@@ -9,19 +9,10 @@ use std::path::PathBuf;
 
 /// The folder Bevy's asset server reads from.
 ///
-/// In order: `POOLTOOL_ASSETS`, an `assets` folder next to the executable, and
-/// (for `cargo run` from a checkout) the repository's `assets/` folder.
+/// The asset root of the core crate (`pooltool::assets::root`): `POOLTOOL_RUST_ASSETS`,
+/// an `assets` folder next to the executable, or the repository's `assets/` folder.
 pub fn asset_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("POOLTOOL_ASSETS") {
-        return PathBuf::from(dir);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent().map(|p| p.join("assets"))
-        && dir.is_dir()
-    {
-        return dir;
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    pooltool::assets::root()
 }
 
 /// `pooltool.ani.constants.model_dir`, as an asset path.

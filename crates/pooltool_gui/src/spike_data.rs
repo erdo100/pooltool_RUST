@@ -98,6 +98,13 @@ pub const CAMERA_STATES: &[SpikeCameraState] = &[
         fixation_pos: [0.4953, 0.9906, 0.028575],
     },
     SpikeCameraState {
+        name: "overhead_zoom",
+        cam_hpr: [90.0, 0.0, 0.0],
+        cam_pos: [2.440384, 0.0, 0.0],
+        fixation_hpr: [360.08722, 0.0, -90.0],
+        fixation_pos: [0.49711534, 0.9921055, 0.028575],
+    },
+    SpikeCameraState {
         name: "rack",
         cam_hpr: [90.0, 0.0, 0.0],
         cam_pos: [0.6356099, 0.0, 0.0],

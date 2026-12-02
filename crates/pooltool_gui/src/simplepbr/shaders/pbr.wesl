@@ -23,6 +23,7 @@ const F0: vec3<f32> = vec3<f32>(0.04);
 
 // Flag bits of `SimplePbrMaterial::flags`.
 const FLAG_ALPHA_MASK: u32 = 1u;
+const FLAG_SHADER_OFF: u32 = 2u;
 
 struct Light {
     // xyz: position (point and spot lights) or direction towards the light
@@ -110,8 +111,25 @@ fn diffuse_function() -> f32 {
     return 1.0 / PI;
 }
 
+// `render.set_shader_off()` (`graphics.shader = false`): Panda3D's own default
+// shader of the core profile draws every object with its base color texture
+// (sRGB decoded by the hardware) times the vertex color (white: the models have
+// none) times the color scale. There is no lighting and the glTF material
+// factors are not used. The tonemap pass still follows.
+fn fragment_shader_off(in: VertexOutput) -> vec4<f32> {
+    let color = material.color_scale
+        * textureSample(base_color_texture, base_color_sampler, in.uv);
+    if (material.flags & FLAG_ALPHA_MASK) != 0u && color.a < material.params.z {
+        discard;
+    }
+    return color;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (material.flags & FLAG_SHADER_OFF) != 0u {
+        return fragment_shader_off(in);
+    }
     let metal_rough = textureSample(metal_roughness_texture, metal_roughness_sampler, in.uv);
     let metallic = clamp(material.params.y * metal_rough.b, 0.0, 1.0);
     let perceptual_roughness = clamp(material.params.x * metal_rough.g, 0.0, 1.0);

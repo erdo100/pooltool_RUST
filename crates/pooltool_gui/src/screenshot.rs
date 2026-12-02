@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 
-use crate::gltf_scene::{ModelLoading, PandaModel};
+use crate::panda::loader::PandaModel;
 
 /// Frames to wait after the last model is ready, so that textures are uploaded
 /// and the pipelines are compiled.
@@ -83,7 +83,6 @@ fn request_screenshot(
     mut commands: Commands,
     mut job: ResMut<ScreenshotJob>,
     models: Query<(), With<PandaModel>>,
-    loading: Query<(), With<ModelLoading>>,
     time: Res<Time<Real>>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -93,7 +92,7 @@ fn request_screenshot(
         exit.write(AppExit::error());
         return;
     }
-    if job.requested || models.is_empty() || !loading.is_empty() {
+    if job.requested || models.is_empty() {
         return;
     }
     job.settled += 1;
