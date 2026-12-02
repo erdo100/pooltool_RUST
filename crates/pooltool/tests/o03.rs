@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use pooltool::testkit::fixtures::{load_json, Value};
+use pooltool::testkit::fixtures::{Value, load_json};
 
 const SUB: &str = "gui/traces";
 
@@ -40,7 +40,11 @@ impl<'a> Replay<'a> {
     /// Apply the next frame; returns it.
     fn advance(&mut self) -> Option<&'a Value> {
         let fr = self.frames.get(self.next)?;
-        assert_eq!(fr["f"].as_u64(), Some(self.next as u64), "frame numbers run 0, 1, 2, ...");
+        assert_eq!(
+            fr["f"].as_u64(),
+            Some(self.next as u64),
+            "frame numbers run 0, 1, 2, ..."
+        );
         if let Some(set) = fr.get("set") {
             for (k, v) in set.as_object().expect("set is an object") {
                 self.state.insert(k.clone(), v.clone());
@@ -97,10 +101,17 @@ fn index_lists_every_trace_with_its_frames() {
         let t = trace(name);
         assert_eq!(t["meta"]["name"], sc["name"]);
         let frames = t["frames"].as_array().unwrap();
-        assert_eq!(frames.len() as u64, sc["frames_run"].as_u64().unwrap(), "{name}");
+        assert_eq!(
+            frames.len() as u64,
+            sc["frames_run"].as_u64().unwrap(),
+            "{name}"
+        );
         assert!(!frames.is_empty(), "{name}");
         let ended = sc["ended_by"].as_str().unwrap();
-        assert!(["frames", "exit", "exception", "stop"].contains(&ended), "{name}: {ended}");
+        assert!(
+            ["frames", "exit", "exception", "stop"].contains(&ended),
+            "{name}: {ended}"
+        );
     }
 }
 
@@ -116,7 +127,12 @@ fn every_trace_replays_with_consistent_frames() {
             n += 1;
             // the group paths every frame must have after the first one
             assert!(r.state.contains_key("mode"), "{name} frame {n}: no mode");
-            assert!(r.state.contains_key("keymap") || r.state.keys().any(|k| k.starts_with("keymap.")) || r.str("mode") == Some("none"), "{name}");
+            assert!(
+                r.state.contains_key("keymap")
+                    || r.state.keys().any(|k| k.starts_with("keymap."))
+                    || r.str("mode") == Some("none"),
+                "{name}"
+            );
         }
         assert_eq!(n, t["frames"].as_array().unwrap().len());
         // inputs point at real frames
@@ -188,7 +204,10 @@ fn q_gu12_game_over_is_entered_inside_the_change_to_aim() {
         }
     }
     assert!(seen_over_in_aim, "the overlay is shown over the aim mode");
-    assert!(seen_over_in_menu, "and never hidden: it is still there in the main menu");
+    assert!(
+        seen_over_in_menu,
+        "and never hidden: it is still there in the main menu"
+    );
 }
 
 /// Q-GU15: the key `n` thrown while an entry has focus starts the game.
@@ -206,7 +225,12 @@ fn pick_ball_mode_raises_on_its_first_task_run() {
         let t = trace(name);
         assert_eq!(t["meta"]["ended_by"], "exception", "{name}");
         let last = t["frames"].as_array().unwrap().last().unwrap();
-        assert!(last["exception"].as_str().unwrap().starts_with("NotImplementedError"));
+        assert!(
+            last["exception"]
+                .as_str()
+                .unwrap()
+                .starts_with("NotImplementedError")
+        );
         assert_eq!(modes(&t).last().unwrap(), "pick_ball");
     }
 }
@@ -217,10 +241,20 @@ fn pick_ball_mode_raises_on_its_first_task_run() {
 fn escape_in_call_shot_and_ball_in_hand_raises() {
     let t = trace("call_shot_escape");
     assert_eq!(t["meta"]["ended_by"], "exception");
-    assert!(t["frames"].as_array().unwrap().last().unwrap()["exception"].as_str().unwrap().starts_with("AttributeError"));
+    assert!(
+        t["frames"].as_array().unwrap().last().unwrap()["exception"]
+            .as_str()
+            .unwrap()
+            .starts_with("AttributeError")
+    );
     let t = trace("ball_in_hand_nine");
     assert_eq!(t["meta"]["ended_by"], "exception");
-    assert!(t["frames"].as_array().unwrap().last().unwrap()["exception"].as_str().unwrap().starts_with("KeyError"));
+    assert!(
+        t["frames"].as_array().unwrap().last().unwrap()["exception"]
+            .as_str()
+            .unwrap()
+            .starts_with("KeyError")
+    );
 }
 
 /// The camera slot modes add no `shared_task` (the one of the mode they came from is still
@@ -282,7 +316,11 @@ fn window_events_end_in_purgatory_and_the_click_resumes() {
     let mut resized = false;
     while let Some(fr) = r.advance() {
         if let Some(reqs) = fr.get("window_requests") {
-            resized |= reqs.as_array().unwrap().iter().any(|q| q.get("size").is_some());
+            resized |= reqs
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q.get("size").is_some());
         }
     }
     assert!(resized, "window_task asked for a corrected size");

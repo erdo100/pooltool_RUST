@@ -1409,7 +1409,7 @@ def _scenarios() -> list[Scenario]:
     out.append(Scenario(
         "cam_slots", "game",
         "Camera slots: 1 saves and 2 loads with the pointer over a slot button when the key is "
-        "released; cam_load rewrites aim to view; empty slot; escape inside both modes.",
+        "released; cam_load rewrites aim to view; empty slot; escape inside cam_save does nothing.",
         s, None))
 
     s = _begin(Script()).wait(3)
