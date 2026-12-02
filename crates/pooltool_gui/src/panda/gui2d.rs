@@ -424,15 +424,24 @@ pub fn update_draw_set(world: &mut World, owner: NodePath, batches: Vec<DrawBatc
                 Some(LineColor(*color)),
             ),
         };
-        let draw = Draw2d {
+        let mut draw = Draw2d {
             alpha: batch.alpha,
             texture: batch.texture.clone(),
             bin: batch.bin.clone(),
             vertex_colors: batch.vertex_colors,
             lines,
-            applied: Applied::default(),
+            // A new draw entity is spawned visible; `sync_gui2d` hides it again if no
+            // path leads from `render2d` to it.
+            applied: Applied {
+                reachable: true,
+                ..Applied::default()
+            },
         };
         if let Some(&entity) = set.get(i) {
+            // Reuse: the visibility the entity has stays what `sync_gui2d` made of it.
+            if let Some(old) = world.get::<Draw2d>(entity) {
+                draw.applied.reachable = old.applied.reachable;
+            }
             // Reuse: replace the mesh in place.
             let mesh_handle = world.get::<Mesh3d>(entity).map(|m| m.0.clone());
             if let Some(h) = mesh_handle {

@@ -733,3 +733,218 @@ fn wrap_and_shadow_labtsecw() {
 fn wrap_and_shadow_default_font() {
     wrap_shadow_cases_for("default_font");
 }
+
+// ---------------------------------------------------------------------------
+// the 2D layer: bins, cards, lines, images, draw order, colors
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::gui2d::{
+    BINS, CardMaker, ImageSource, LineSegs, OnscreenImage, OnscreenImageOptions, bin_sort, get_tight_bounds, load_texture,
+    sync_gui2d,
+};
+use pooltool_gui::panda::nodepath::Transparency;
+
+fn bounds(world: &World, np: NodePath) -> ([f32; 3], [f32; 3]) {
+    let (min, max) = get_tight_bounds(world, np).expect("a node with geometry");
+    (min.to_array(), max.to_array())
+}
+
+/// The depth bias `sync_gui2d` gave the draw entities of a node (their drawing rank).
+fn ranks(world: &World, np: NodePath) -> Vec<f32> {
+    let set = world.get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap()).expect("a draw set");
+    set.entities
+        .iter()
+        .map(|e| {
+            let handle = world.get::<MeshMaterial3d<StandardMaterial>>(*e).expect("a material");
+            world.resource::<Assets<StandardMaterial>>().get(&handle.0).unwrap().depth_bias
+        })
+        .collect()
+}
+
+fn base_color(world: &World, np: NodePath) -> [f32; 4] {
+    let set = world.get::<pooltool_gui::panda::gui2d::DrawSet>(np.entity().unwrap()).expect("a draw set");
+    let handle = world.get::<MeshMaterial3d<StandardMaterial>>(set.entities[0]).expect("a material");
+    let c = world.resource::<Assets<StandardMaterial>>().get(&handle.0).unwrap().base_color.to_srgba();
+    [c.red, c.green, c.blue, c.alpha]
+}
+
+#[test]
+fn the_bins_sort_as_panda_sorts_them() {
+    assert_eq!(
+        BINS,
+        [("background", 10), ("opaque", 20), ("transparent", 30), ("fixed", 40), ("unsorted", 50), ("gui-popup", 60)]
+    );
+    assert_eq!(bin_sort("fixed"), 40);
+    assert_eq!(bin_sort("gui-popup"), 60);
+    assert_eq!(bin_sort("no such bin"), 50, "an unknown bin sorts as unsorted");
+}
+
+#[test]
+fn a_card_has_panda_frame_and_uv_order() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let mut cm = CardMaker::new("card");
+    assert_eq!(cm.get_frame(), [-1.0, 1.0, -1.0, 1.0]);
+    cm.set_frame(-0.5, 1.5, 0.25, 0.75);
+    cm.set_uv_range(0.25, 0.75, 0.1, 0.9);
+    let batch = cm.batch();
+    let DrawGeometry::Triangles { vertices, indices } = &batch.geometry else { panic!("a card is triangles") };
+    // left top, left bottom, right top, right bottom (the order of Panda's triangle strip)
+    let want = [(-0.5, 0.75, 0.25, 0.9), (-0.5, 0.25, 0.25, 0.1), (1.5, 0.75, 0.75, 0.9), (1.5, 0.25, 0.75, 0.1)];
+    for (v, (x, z, u, w)) in vertices.iter().zip(want) {
+        assert_eq!(v.pos, [x, 0.0, z]);
+        assert_eq!(v.uv, [u, w]);
+    }
+    assert_eq!(indices, &vec![0, 1, 2, 2, 1, 3]);
+    assert!(!batch.alpha, "a card without a color does not blend");
+    let np = cm.generate(world);
+    assert_eq!(bounds(world, np), ([-0.5, 0.0, 0.25], [1.5, 0.0, 0.75]));
+    cm.set_frame_fullscreen_quad();
+    assert_eq!(cm.get_frame(), [0.0, 1.0, 0.0, 1.0]);
+    cm.set_color([0.1, 0.2, 0.3, 0.5]);
+    let batch = cm.batch();
+    assert!(batch.alpha && batch.vertex_colors);
+    cm.set_has_uvs(false);
+    let DrawGeometry::Triangles { vertices, .. } = &cm.batch().geometry else { panic!() };
+    assert!(vertices.iter().all(|v| v.uv == [0.0, 0.0]));
+}
+
+#[test]
+fn line_segs_make_poly_lines_with_their_points_as_bounds() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let mut ls = LineSegs::new("lines");
+    assert!(ls.is_empty());
+    ls.set_color([1.0, 0.0, 0.0, 1.0]);
+    ls.set_thickness(3.0);
+    ls.move_to(-0.5, 0.0, -0.25);
+    ls.draw_to(0.5, 0.0, -0.25);
+    ls.draw_to(0.5, 0.0, 0.75);
+    ls.set_color([0.0, 1.0, 0.0, 1.0]);
+    ls.move_to(0.0, 0.0, 0.0);
+    ls.draw_to(0.25, 0.0, 0.0);
+    assert!(!ls.is_empty());
+    let batches = ls.batches();
+    assert_eq!(batches.len(), 2, "one batch per strip");
+    for (b, (n, color)) in batches.iter().zip([(3, [1.0, 0.0, 0.0, 1.0]), (2, [0.0, 1.0, 0.0, 1.0])]) {
+        let DrawGeometry::Lines { strips, color: c, thickness } = &b.geometry else { panic!("lines") };
+        assert_eq!((strips[0].len(), *c, *thickness), (n, color, 3.0));
+    }
+    let np = ls.create(world);
+    assert_eq!(bounds(world, np), ([-0.5, 0.0, -0.25], [0.5, 0.0, 0.75]));
+    // a single point draws nothing
+    let mut dot = LineSegs::new("dot");
+    dot.move_to(0.0, 0.0, 0.0);
+    assert!(dot.is_empty() && dot.batches().is_empty());
+}
+
+fn logo_path() -> std::path::PathBuf {
+    pooltool::assets::logo_dir().join("logo.png")
+}
+
+#[test]
+fn an_onscreen_image_is_a_two_by_two_card_with_its_texture() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let a2d = world.resource::<Global>().aspect2d;
+    let (w, h) = image::image_dimensions(logo_path()).unwrap();
+    let texture = load_texture(world, &logo_path()).unwrap();
+    assert_eq!((texture.get_orig_file_x_size(), texture.get_orig_file_y_size()), (w, h));
+    assert_eq!(load_texture(world, &logo_path()).unwrap().handle, texture.handle, "a texture is loaded once");
+    assert!(load_texture(world, std::path::Path::new("no/such/file.png")).is_err());
+
+    let mut img = OnscreenImage::new(
+        world,
+        ImageSource::File(logo_path()),
+        OnscreenImageOptions {
+            pos: Some(Vec3::new(0.5, 0.0, -0.25)),
+            scale: Some(Vec3::new(0.2, 1.0, 0.1)),
+            hpr: Some(Vec3::new(0.0, 0.0, 30.0)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(img.np.get_parent(world), a2d);
+    assert_eq!(img.np.get_pos(world), Vec3::new(0.5, 0.0, -0.25));
+    assert_eq!(img.np.get_scale(world), Vec3::new(0.2, 1.0, 0.1));
+    let ([x0, _, z0], [x1, _, z1]) = bounds(world, img.np);
+    for (got, want) in [(x0, -1.0), (x1, 1.0), (z0, -1.0), (z1, 1.0)] {
+        assert!((got - want).abs() < 1e-5, "the card itself spans -1 to 1: {got}");
+    }
+    // set_image keeps the parent and the transform
+    let mat = img.np.get_mat(world);
+    img.set_image(world, ImageSource::File(logo_path())).unwrap();
+    assert_eq!(img.np.get_parent(world), a2d);
+    assert!(img.np.get_mat(world).abs_diff_eq(mat, 1e-6));
+    img.destroy(world);
+    assert!(OnscreenImage::new(world, ImageSource::File("missing.png".into()), Default::default()).is_err());
+}
+
+#[test]
+fn the_draw_order_follows_the_bins_then_the_scene_graph() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let r2d = world.resource::<Global>().render2d;
+    let card = |world: &mut World, name: &str| {
+        let np = CardMaker::new(name).generate(world);
+        np.reparent_to(world, r2d);
+        np
+    };
+    // attached first to last; the expected drawing order is listed below
+    let transparent_a = card(world, "transparent_a");
+    transparent_a.set_transparency(world, Transparency::Alpha);
+    let opaque_a = card(world, "opaque_a");
+    let fixed_2 = card(world, "fixed_2");
+    fixed_2.set_bin(world, "fixed", 2);
+    let fixed_1 = card(world, "fixed_1");
+    fixed_1.set_bin(world, "fixed", 1);
+    let unsorted = card(world, "unsorted");
+    unsorted.set_bin(world, "unsorted", 0);
+    let popup = card(world, "popup");
+    popup.set_bin(world, "gui-popup", 0);
+    let background = card(world, "background");
+    background.set_bin(world, "background", 0);
+    let opaque_b = card(world, "opaque_b");
+    let transparent_b = card(world, "transparent_b");
+    transparent_b.set_transparency(world, Transparency::Alpha);
+    sync_gui2d(world);
+    let order = [background, opaque_a, opaque_b, transparent_a, transparent_b, fixed_1, fixed_2, unsorted, popup];
+    let r: Vec<f32> = order.iter().map(|n| ranks(world, *n)[0]).collect();
+    assert!(r.windows(2).all(|w| w[0] < w[1]), "drawing ranks {r:?} follow bin, then draw order, then the graph");
+    // a node's own sort among its siblings: later siblings draw later, ChildSort reorders
+    let late = card(world, "late");
+    let early = card(world, "early");
+    world.entity_mut(early.entity().unwrap()).insert(pooltool_gui::panda::gui2d::ChildSort(-1));
+    sync_gui2d(world);
+    assert!(ranks(world, early)[0] < ranks(world, opaque_a)[0], "a negative sort draws before its siblings");
+    assert!(ranks(world, late)[0] > ranks(world, opaque_b)[0]);
+}
+
+#[test]
+fn colors_follow_the_node_and_transparency() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let r2d = world.resource::<Global>().render2d;
+    let card = CardMaker::new("card").generate(world);
+    card.reparent_to(world, r2d);
+    card.set_color(world, Vec4::new(0.2, 0.4, 0.6, 0.5));
+    sync_gui2d(world);
+    // without TransparencyAttrib the alpha of a color is ignored
+    assert_eq!(base_color(world, card), [0.2, 0.4, 0.6, 1.0]);
+    card.set_transparency(world, Transparency::Alpha);
+    sync_gui2d(world);
+    assert_eq!(base_color(world, card), [0.2, 0.4, 0.6, 0.5]);
+    // the color scale multiplies, on this node and on the ones above
+    r2d.set_color_scale(world, Vec4::new(0.5, 1.0, 1.0, 0.5));
+    sync_gui2d(world);
+    let c = base_color(world, card);
+    assert!((c[0] - 0.1).abs() < 1e-6 && (c[3] - 0.25).abs() < 1e-6, "{c:?}");
+    r2d.set_color_scale(world, Vec4::ONE);
+    // a hidden node is not visited, a detached one is not drawn
+    card.hide(world);
+    sync_gui2d(world);
+    let stray = CardMaker::new("stray").generate(world);
+    sync_gui2d(world);
+    let e = world.get::<pooltool_gui::panda::gui2d::DrawSet>(stray.entity().unwrap()).unwrap().entities[0];
+    assert_eq!(world.get::<Visibility>(e), Some(&Visibility::Hidden));
+}
