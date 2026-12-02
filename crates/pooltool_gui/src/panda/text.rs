@@ -803,6 +803,7 @@ fn build_batches(data: &TextNodeData, pages: &[Handle<Image>]) -> Vec<DrawBatch>
         .assembly
         .placed
         .iter()
+        .filter(|g| !g.glyph.invalid)
         .filter_map(|g| g.glyph.quad.map(|q| q.page))
         .collect();
     pages_used.sort_unstable();
@@ -812,7 +813,7 @@ fn build_batches(data: &TextNodeData, pages: &[Handle<Image>]) -> Vec<DrawBatch>
         let mut indices: Vec<u32> = Vec::new();
         let mut push_quad = |placed: &assembler::PlacedGlyph, offset: [f32; 2], color: [f32; 4]| {
             let Some(q) = placed.glyph.quad else { return };
-            if q.page != page {
+            if placed.glyph.invalid || q.page != page {
                 return;
             }
             let mut dims = [
@@ -864,6 +865,48 @@ fn build_batches(data: &TextNodeData, pages: &[Handle<Image>]) -> Vec<DrawBatch>
             vertex_colors: true,
         });
     }
+    // Invalid glyphs: a box outline each, in the text color (the shadow's first).
+    let mut boxes = |offset: [f32; 2], color: [f32; 4]| {
+        let strips: Vec<Vec<[f32; 3]>> = data
+            .assembly
+            .placed
+            .iter()
+            .filter(|g| g.glyph.invalid)
+            .filter_map(|g| g.glyph.quad.map(|q| (g, q)))
+            .map(|(placed, q)| {
+                let d = q.dimensions.map(|v| v * placed.scale);
+                let (slantl, slanth) = (d[1] * placed.slant, d[3] * placed.slant);
+                let x = |v: f32| v + placed.xpos + offset[0];
+                let z = |v: f32| v + placed.ypos - offset[1];
+                // `make_invalid_glyph`: (0.2, 0.1) (0.5, 0.1) (0.5, 0.7) (0.2, 0.7) (0.2, 0.1)
+                vec![
+                    at(x(d[0] + slantl), z(d[1])),
+                    at(x(d[2] + slantl), z(d[1])),
+                    at(x(d[2] + slanth), z(d[3])),
+                    at(x(d[0] + slanth), z(d[3])),
+                    at(x(d[0] + slantl), z(d[1])),
+                ]
+            })
+            .collect();
+        if !strips.is_empty() {
+            batches.push(DrawBatch {
+                name: "invalid_glyphs".to_string(),
+                geometry: DrawGeometry::Lines {
+                    strips,
+                    color,
+                    thickness: 1.0,
+                },
+                texture: None,
+                alpha: color[3] != 1.0,
+                bin: bin_at(2),
+                vertex_colors: false,
+            });
+        }
+    };
+    if let Some(offset) = data.shadow {
+        boxes(offset, data.shadow_color);
+    }
+    boxes([0.0, 0.0], data.text_color);
     batches
 }
 

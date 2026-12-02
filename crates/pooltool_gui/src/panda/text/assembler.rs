@@ -123,8 +123,44 @@ pub fn calc_width(font: &mut DynamicTextFont, props: &TextProps, c: char) -> f32
     if c == ' ' {
         return font.get_space_advance() * props.glyph_scale * props.text_scale;
     }
-    let advance = font.get_glyph(c).advance;
-    advance * 1.0 * glyph_scale
+    let mut glyph = font.get_glyph(c);
+    if glyph.invalid
+        && let Some(base) = latin_ascii_equivalent(c)
+    {
+        // `get_character_glyphs`: a character the font lacks is drawn as its unaccented
+        // ASCII equivalent (plus a cheesy accent); the width is the base letter's.
+        let equivalent = font.get_glyph(base);
+        if !equivalent.invalid {
+            glyph = equivalent;
+        }
+    }
+    glyph.advance * 1.0 * glyph_scale
+}
+
+/// The `_ascii_equiv` of the accented letters of the Latin-1 supplement in Panda's
+/// `UnicodeLatinMap` (Panda tries the dotless `i` first; the plain letter is used
+/// here). Ligatures, `ß` and the letters with another base (`Ð`, `Þ`, `ð`, `þ`) are
+/// not part of this table.
+fn latin_ascii_equivalent(c: char) -> Option<char> {
+    Some(match c {
+        '\u{c0}'..='\u{c5}' => 'A',
+        '\u{c7}' => 'C',
+        '\u{c8}'..='\u{cb}' => 'E',
+        '\u{cc}'..='\u{cf}' => 'I',
+        '\u{d1}' => 'N',
+        '\u{d2}'..='\u{d6}' | '\u{d8}' => 'O',
+        '\u{d9}'..='\u{dc}' => 'U',
+        '\u{dd}' => 'Y',
+        '\u{e0}'..='\u{e5}' => 'a',
+        '\u{e7}' => 'c',
+        '\u{e8}'..='\u{eb}' => 'e',
+        '\u{ec}'..='\u{ef}' => 'i',
+        '\u{f1}' => 'n',
+        '\u{f2}'..='\u{f6}' | '\u{f8}' => 'o',
+        '\u{f9}'..='\u{fc}' => 'u',
+        '\u{fd}' | '\u{ff}' => 'y',
+        _ => return None,
+    })
 }
 
 /// `TextAssembler::set_wtext` + `assemble_text` without the geometry.

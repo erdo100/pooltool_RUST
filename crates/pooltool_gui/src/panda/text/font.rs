@@ -141,8 +141,13 @@ pub struct TextGlyph {
     pub glyph_index: u16,
     /// The hinted advance in text units (`slot->advance.x / 64 / pixels per unit`).
     pub advance: f32,
-    /// The quad, or `None` for a glyph without a bitmap (a space).
+    /// The quad, or `None` for a glyph without a bitmap (a space). For the invalid
+    /// glyph ([`TextGlyph::invalid`]) only `dimensions` is meaningful: the corners of
+    /// the box outline.
     pub quad: Option<GlyphQuad>,
+    /// Panda's invalid glyph (`TextFont::get_invalid_glyph`): the outline of a box,
+    /// drawn for a character the font does not have.
+    pub invalid: bool,
 }
 
 impl TextGlyph {
@@ -622,12 +627,33 @@ impl DynamicTextFont {
 
     /// `DynamicTextFont::get_glyph_by_index`.
     pub fn get_glyph_by_index(&mut self, glyph_index: u16) -> TextGlyph {
+        if glyph_index == 0 {
+            // `make_glyph` loads the glyph without rendering it, so the bitmap of glyph 0
+            // is always empty and the glyph is replaced by Panda's invalid glyph.
+            return self.invalid_glyph();
+        }
         if let Some(g) = self.cache.get(&glyph_index) {
             return *g;
         }
         let glyph = self.make_glyph(glyph_index);
         self.cache.insert(glyph_index, glyph);
         glyph
+    }
+
+    /// `TextFont::make_invalid_glyph`: a box outline of `0.5 x 0.6` line heights that
+    /// advances `0.7` line heights.
+    pub fn invalid_glyph(&self) -> TextGlyph {
+        let lh = self.line_height;
+        TextGlyph {
+            glyph_index: 0,
+            advance: lh * 0.7_f32,
+            quad: Some(GlyphQuad {
+                dimensions: [(f64::from(lh) * 0.2) as f32, lh * 0.1_f32, lh * 0.5_f32, lh * 0.7_f32],
+                uvs: [0.0; 4],
+                page: usize::MAX,
+            }),
+            invalid: true,
+        }
     }
 
     /// `calc_width` of one character, without kerning: the hinted advance (the
@@ -669,6 +695,7 @@ impl DynamicTextFont {
             glyph_index,
             advance,
             quad: None,
+            invalid: false,
         };
         let Some(outline) = self.scaled_outline(glyph_index) else {
             return empty;
@@ -752,6 +779,7 @@ impl DynamicTextFont {
                 uvs,
                 page: page_index,
             }),
+            invalid: false,
         }
     }
 

@@ -74,7 +74,7 @@ fn glyph_advances_match_panda() {
             if units != g["units"].as_i64().unwrap() {
                 bad.push(format!("{code}: hb {units} != {}", g["units"]));
             }
-            let calc = f64::from(font.char_advance(c));
+            let calc = f64::from(assembler::calc_width(&mut font, &TextProps::default(), c));
             if !Tol::GuiF32.accepts(calc, f(&g["calc_width"])) {
                 bad.push(format!("{code}: calc_width {calc} != {}", g["calc_width"]));
             }
