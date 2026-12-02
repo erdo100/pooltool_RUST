@@ -9,3 +9,8 @@ authors.workspace = true
 
 [dependencies]
 pooltool.workspace = true
+bevy.workspace = true
+
+[[example]]
+name = "scene_spike"
+path = "examples/scene_spike.rs"

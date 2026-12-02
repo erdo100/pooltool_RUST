@@ -1,0 +1,147 @@
+//! The material of everything pooltool draws: the WGSL port of simplepbr's
+//! `simplepbr.frag` (see `shaders/pbr.wesl`) and the data it reads.
+
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+};
+use bevy::shader::ShaderRef;
+
+use super::lights::{GpuLight, LightRig, MAX_LIGHTS};
+
+/// `embedded://` path of `shaders/pbr.wesl`, registered by [`super::SimplePbrPlugin`].
+pub const PBR_SHADER: &str = "embedded://pooltool_gui/simplepbr/shaders/pbr.wesl";
+
+const FLAG_ALPHA_MASK: u32 = 1;
+
+/// What panda3d-gltf puts into Panda3D's `Material`, `TextureAttrib` and
+/// `ColorScaleAttrib` for one glTF material, plus the lights of the node it
+/// hangs under.
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[uniform(0, SimplePbrUniform)]
+#[bind_group_data(SimplePbrKey)]
+pub struct SimplePbrMaterial {
+    /// `p3d_Material.baseColor` (glTF `baseColorFactor`), linear.
+    pub base_color: LinearRgba,
+    /// `p3d_Material.emission` (glTF `emissiveFactor`), linear.
+    pub emission: LinearRgba,
+    /// `p3d_Material.roughness` (glTF `roughnessFactor`).
+    pub roughness: f32,
+    /// `p3d_Material.metallic` (glTF `metallicFactor`).
+    pub metallic: f32,
+    /// `p3d_ColorScale`: `setColorScale` / `setAlphaScale` of the node.
+    pub color_scale: LinearRgba,
+    /// OPAQUE, MASK or BLEND of the glTF material.
+    pub alpha_mode: AlphaMode,
+    /// glTF `doubleSided`: culling is off.
+    pub double_sided: bool,
+    /// The lights `setLight` switched on for the node, and the ambient term.
+    pub rig: LightRig,
+    #[texture(1)]
+    #[sampler(2)]
+    pub base_color_texture: Option<Handle<Image>>,
+    #[texture(3)]
+    #[sampler(4)]
+    pub metal_roughness_texture: Option<Handle<Image>>,
+    #[texture(5)]
+    #[sampler(6)]
+    pub emission_texture: Option<Handle<Image>>,
+}
+
+impl Default for SimplePbrMaterial {
+    fn default() -> Self {
+        Self {
+            base_color: LinearRgba::WHITE,
+            emission: LinearRgba::BLACK,
+            roughness: 1.0,
+            metallic: 1.0,
+            color_scale: LinearRgba::WHITE,
+            alpha_mode: AlphaMode::Opaque,
+            double_sided: false,
+            rig: LightRig::default(),
+            base_color_texture: None,
+            metal_roughness_texture: None,
+            emission_texture: None,
+        }
+    }
+}
+
+/// The uniform block of `pbr.wesl`.
+#[derive(Clone, Copy, ShaderType)]
+pub struct SimplePbrUniform {
+    base_color: Vec4,
+    emission: Vec4,
+    ambient: Vec4,
+    color_scale: Vec4,
+    params: Vec4,
+    flags: u32,
+    num_lights: u32,
+    lights: [GpuLight; MAX_LIGHTS],
+}
+
+impl From<&SimplePbrMaterial> for SimplePbrUniform {
+    fn from(m: &SimplePbrMaterial) -> Self {
+        let (flags, cutoff) = match m.alpha_mode {
+            AlphaMode::Mask(cutoff) => (FLAG_ALPHA_MASK, cutoff),
+            _ => (0, 0.0),
+        };
+        Self {
+            base_color: m.base_color.to_vec4(),
+            emission: m.emission.to_vec4(),
+            ambient: m.rig.ambient.extend(1.0),
+            color_scale: m.color_scale.to_vec4(),
+            params: Vec4::new(m.roughness, m.metallic, cutoff, 0.0),
+            flags,
+            num_lights: m.rig.len() as u32,
+            lights: m.rig.gpu_array(),
+        }
+    }
+}
+
+/// What changes the pipeline (not just the data) of a [`SimplePbrMaterial`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SimplePbrKey {
+    double_sided: bool,
+}
+
+impl From<&SimplePbrMaterial> for SimplePbrKey {
+    fn from(m: &SimplePbrMaterial) -> Self {
+        Self {
+            double_sided: m.double_sided,
+        }
+    }
+}
+
+impl Material for SimplePbrMaterial {
+    fn fragment_shader() -> ShaderRef {
+        PBR_SHADER.into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = if key.bind_group_data.double_sided {
+            None
+        } else {
+            Some(Face::Back)
+        };
+        Ok(())
+    }
+}

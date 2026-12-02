@@ -1,0 +1,101 @@
+//! Port of `pooltool/ani/image/` for the look-parity tests: render the scene
+//! once at a given size, write a PNG, exit.
+//!
+//! The camera renders into an [`Image`] instead of a window, so no window (and
+//! no display) is needed and the size is exact. The image is an
+//! `Rgba8Unorm` texture with an `Rgba8UnormSrgb` view, which is what a window
+//! surface looks like to the renderer, so the saved bytes are what the window
+//! would show.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use bevy::app::{AppExit, ScheduleRunnerPlugin};
+use bevy::camera::RenderTarget;
+use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
+
+use crate::gltf_scene::{ModelLoading, PandaModel};
+
+/// Frames to wait after the last model is ready, so that textures are uploaded
+/// and the pipelines are compiled.
+const SETTLE_FRAMES: u32 = 60;
+
+/// Gives up after this many frames (about a minute at the headless frame rate).
+const GIVE_UP_FRAMES: u32 = 20_000;
+
+/// The render target for a screenshot of `width` x `height` pixels.
+pub fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
+    images.add(Image::new_target_texture(
+        width,
+        height,
+        TextureFormat::Rgba8Unorm,
+        Some(TextureFormat::Rgba8UnormSrgb),
+    ))
+}
+
+/// `RenderTarget` for a camera that renders into `image`.
+pub fn render_target(image: &Handle<Image>) -> RenderTarget {
+    RenderTarget::Image(image.clone().into())
+}
+
+/// Screenshot mode: wait for the scene, save `target` to `path`, exit.
+pub struct ScreenshotPlugin {
+    pub path: PathBuf,
+    pub target: Handle<Image>,
+}
+
+#[derive(Resource)]
+struct ScreenshotJob {
+    path: PathBuf,
+    target: Handle<Image>,
+    settled: u32,
+    elapsed: u32,
+    requested: bool,
+}
+
+impl Plugin for ScreenshotPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+            .insert_resource(ScreenshotJob {
+                path: self.path.clone(),
+                target: self.target.clone(),
+                settled: 0,
+                elapsed: 0,
+                requested: false,
+            })
+            .add_systems(Update, request_screenshot);
+    }
+}
+
+fn request_screenshot(
+    mut commands: Commands,
+    mut job: ResMut<ScreenshotJob>,
+    models: Query<(), With<PandaModel>>,
+    loading: Query<(), With<ModelLoading>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    job.elapsed += 1;
+    if job.elapsed > GIVE_UP_FRAMES {
+        error!("the scene did not become ready; no screenshot written");
+        exit.write(AppExit::error());
+        return;
+    }
+    if job.requested || models.is_empty() || !loading.is_empty() {
+        return;
+    }
+    job.settled += 1;
+    if job.settled < SETTLE_FRAMES {
+        return;
+    }
+    job.requested = true;
+    commands
+        .spawn(Screenshot::image(job.target.clone()))
+        .observe(save_to_disk(job.path.clone()))
+        .observe(exit_when_saved);
+}
+
+fn exit_when_saved(_captured: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>) {
+    exit.write(AppExit::Success);
+}
