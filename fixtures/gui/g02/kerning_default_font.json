@@ -1,0 +1,3 @@
+{"meta": {"font": "default_font", "pixels_per_unit": 40.0, "scale_factor": 2.0, "units_per_text_unit": 5120.0, "note": "[first, second, delta] in 26.6 units of the scaled grid for every ordered pair of the characters of glyphs_<font>.json whose two-character width differs from the sum of the single widths; all other pairs have delta 0. Pairs whose second character is a space are not listed: a trailing space is dropped from the row (TextProperties preserve_trailing_whitespace is off), so they cannot be measured this way"}, "pairs": [
+
+]}

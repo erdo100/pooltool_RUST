@@ -13,6 +13,8 @@ authors.workspace = true
 bevy.workspace = true
 # The core crate: settings, systems, rulesets and the asset locator.
 pooltool.workspace = true
+# The carom table models: cloth colors and the model layout (package G18).
+carom_tables = { path = "../carom_tables" }
 # Panda3D's `TextNode`/`DynamicTextFont` (G02): glyph metrics and kerning from
 # the TTF, glyph rasterization into a texture page.
 ttf-parser = "0.25"
