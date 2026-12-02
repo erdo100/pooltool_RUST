@@ -762,7 +762,11 @@ impl BallGroup {
         let out_of_play = get_out_of_play_ball_ids(shot);
         if group == BallGroup::STRIPES {
             let stripes_done = count_out_of_play(&out_of_play, BallGroup::STRIPES) == 7;
-            group = if stripes_done { BallGroup::EIGHT } else { group };
+            group = if stripes_done {
+                BallGroup::EIGHT
+            } else {
+                group
+            };
         } else if group == BallGroup::SOLIDS {
             let solids_done = count_out_of_play(&out_of_play, BallGroup::SOLIDS) == 7;
             group = if solids_done { BallGroup::EIGHT } else { group };
