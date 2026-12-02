@@ -1,0 +1,6 @@
+{"meta":{"function":"random.Random.randrange / getrandbits / choice errors","n_cases":4,"n_errors":4,"note":"one failing draw per case"},"cases":[
+{"in":{"seed":1,"ops":[["randrange",0,1]]},"error":"ValueError"},
+{"in":{"seed":1,"ops":[["randrange",-3,1]]},"error":"ValueError"},
+{"in":{"seed":1,"ops":[["getrandbits",-1,1]]},"error":"ValueError"},
+{"in":{"seed":1,"ops":[["choice",[],1]]},"error":"IndexError"}
+]}
