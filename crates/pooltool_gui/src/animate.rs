@@ -88,7 +88,9 @@ pub struct ShowBaseConfig {
 }
 
 impl ShowBaseConfig {
-    /// `ShowBaseConfig()`: every field unset.
+    /// `ShowBaseConfig()`: every field unset. (There is no `Default` impl on purpose:
+    /// Python's `default()` is the onscreen configuration, see [`ShowBaseConfig::default`].)
+    #[allow(clippy::new_without_default)]
     pub const fn new() -> ShowBaseConfig {
         ShowBaseConfig {
             window_type: None,
@@ -400,6 +402,16 @@ impl Interface {
         let render = ctx.global().render;
         let scene_node = render.find(ctx.world(), "scene");
         if !scene_node.is_empty() {
+            // Python's `removeNode` detaches the subtree and the camera node (a
+            // child of the fixation, which is below the scene) lives on in the
+            // `Camera` object, to be reparented by the next `fixate`. Removing a
+            // node here despawns its descendants, so the camera node is taken out
+            // first: below `render`, with its local transform, as `init` made it.
+            ctx.slot_scope::<Camera, _>(|ctx, cam| {
+                if !cam.node.is_empty() {
+                    cam.node.reparent_to(ctx.world(), render);
+                }
+            });
             scene_node.remove_node(ctx.world());
         }
 
@@ -721,6 +733,7 @@ impl FrameStepper {
 
 /// What `ShotViewer.show` accepts: `System | MultiSystem`.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum Shots {
     One(System),
     Many(MultiSystem),

@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use pooltool::error::{Error, Result};
 
 pub use crate::animate::Game;
-use crate::animate::{DEFAULT_TITLE, ShotViewer, ShowBaseConfig, Shots, build_app, fatal};
+use crate::animate::{DEFAULT_TITLE, ShotViewer, Shots, ShowBaseConfig, build_app, fatal};
 use crate::camera::CameraState;
 use crate::panda::Ctx;
 

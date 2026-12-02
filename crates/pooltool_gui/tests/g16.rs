@@ -68,7 +68,12 @@ fn interface_sets_up_like_python() {
         assert_eq!(clock.frame_rate(), 45.0);
     }
     // `mouse.init()` (a graphics window), `cam.init()`.
-    assert!(app.world().resource::<pooltool_gui::globals::Global>().mouse.initialized);
+    assert!(
+        app.world()
+            .resource::<pooltool_gui::globals::Global>()
+            .mouse
+            .initialized
+    );
     assert!(
         app.world()
             .resource::<pooltool_gui::globals::Global>()
@@ -88,8 +93,8 @@ fn interface_sets_up_like_python() {
 #[test]
 fn interface_counts_frames() {
     let mut app = headless_app();
-    let interface = Interface::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default())
-        .unwrap();
+    let interface =
+        Interface::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
     for _ in 0..5 {
         app.update();
     }
@@ -111,7 +116,12 @@ fn monitor_task_only_when_asked() {
 fn offscreen_interface_does_not_initialize_the_mouse() {
     let mut app = headless_app();
     Interface::new(&mut Ctx::new(app.world_mut()), DEFAULT_FBF_CONFIG).unwrap();
-    assert!(!app.world().resource::<pooltool_gui::globals::Global>().mouse.initialized);
+    assert!(
+        !app.world()
+            .resource::<pooltool_gui::globals::Global>()
+            .mouse
+            .initialized
+    );
 }
 
 #[test]
@@ -176,7 +186,12 @@ fn create_system_for_every_game_type() {
             let config = gameplay(game_type, table_name, enforce_rules);
             let (game, shot) = create_system_from(&config)
                 .unwrap_or_else(|e| panic!("{game_type:?} {enforce_rules}: {e}"));
-            let names: Vec<&str> = game.base().players.iter().map(|p| p.name.as_str()).collect();
+            let names: Vec<&str> = game
+                .base()
+                .players
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect();
             assert_eq!(names, ["Player 1", "Player 2"]);
             assert!(!shot.balls.is_empty());
             // The cue ball is one the first shot allows.
@@ -286,6 +301,10 @@ fn close_scene_tears_down_in_python_order() {
     assert!(!cam.fixated);
     assert!(cam.fixation.is_empty());
     assert!(cam.fixation_object.is_empty());
+    // Python's `removeNode` leaves the camera node alive (a child of the removed
+    // fixation); here it is parked below `render` with its local transform.
+    assert_eq!(cam.node.get_parent(app.world()), global.render);
+    assert_eq!(cam.node.get_pos(app.world()), Vec3::new(2.0, 0.0, 0.0));
     detach_ruleset();
 }
 
