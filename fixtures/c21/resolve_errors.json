@@ -1,0 +1,20 @@
+{"meta":{"function":"default_resolver().resolve(System.example(), event)","note":"out = which agents have initial/final set after the call; the example system's ball ids are in `system`","system":{"balls":["cue","1"],"cue_ball":"cue","linear":["3","6","15","12","18","9","5","4","13","14","1","2","8","7","11","10","16","17"]},"n_cases":18,"n_errors":15},"cases":[
+{"name":"none_event_with_ball","in":{"event_type":"none","time":0.0,"agents":[{"id":"cue","agent_type":"ball"}]},"out":{"initial_set":[true],"final_set":[false]}},
+{"name":"none_event_dummy","in":{"event_type":"none","time":0.0,"agents":[{"id":"dummy","agent_type":"null"}]},"out":{"initial_set":[false],"final_set":[false]}},
+{"name":"ball_ball_unknown_second","in":{"event_type":"ball_ball","time":0.1,"agents":[{"id":"cue","agent_type":"ball"},{"id":"zzz","agent_type":"ball"}]},"error":"KeyError"},
+{"name":"ball_ball_one_agent","in":{"event_type":"ball_ball","time":0.1,"agents":[{"id":"cue","agent_type":"ball"}]},"error":"IndexError"},
+{"name":"ball_ball_no_agents","in":{"event_type":"ball_ball","time":0.1,"agents":[]},"error":"IndexError"},
+{"name":"linear_cushion_unknown_cushion","in":{"event_type":"ball_linear_cushion","time":0.1,"agents":[{"id":"cue","agent_type":"ball"},{"id":"zzz","agent_type":"linear_cushion_segment"}]},"error":"KeyError"},
+{"name":"circular_cushion_unknown_cushion","in":{"event_type":"ball_circular_cushion","time":0.1,"agents":[{"id":"cue","agent_type":"ball"},{"id":"zzz","agent_type":"circular_cushion_segment"}]},"error":"KeyError"},
+{"name":"linear_cushion_one_agent","in":{"event_type":"ball_linear_cushion","time":0.1,"agents":[{"id":"cue","agent_type":"ball"}]},"error":"IndexError"},
+{"name":"ball_pocket_resolves_and_snapshots_the_pocket","in":{"event_type":"ball_pocket","time":0.1,"agents":[{"id":"cue","agent_type":"ball"},{"id":"lb","agent_type":"pocket"}]},"out":{"initial_set":[true,true],"final_set":[true,true]}},
+{"name":"stick_ball_one_agent","in":{"event_type":"stick_ball","time":0.0,"agents":[{"id":"cue_stick","agent_type":"cue"}]},"error":"IndexError"},
+{"name":"stick_ball_unknown_ball","in":{"event_type":"stick_ball","time":0.0,"agents":[{"id":"cue_stick","agent_type":"cue"},{"id":"zzz","agent_type":"ball"}]},"error":"KeyError"},
+{"name":"transition_no_agents","in":{"event_type":"sliding_rolling","time":0.1,"agents":[]},"error":"IndexError"},
+{"name":"transition_unknown_ball","in":{"event_type":"sliding_rolling","time":0.1,"agents":[{"id":"zzz","agent_type":"ball"}]},"error":"KeyError"},
+{"name":"transition_from_the_wrong_state","in":{"event_type":"sliding_rolling","time":0.1,"agents":[{"id":"cue","agent_type":"ball"}]},"error":"AssertionError"},
+{"name":"transition_rolling_stationary_wrong_state","in":{"event_type":"rolling_stationary","time":0.1,"agents":[{"id":"1","agent_type":"ball"}]},"error":"AssertionError"},
+{"name":"ball_table_unknown_ball","in":{"event_type":"ball_table","time":0.1,"agents":[{"id":"zzz","agent_type":"ball"}]},"error":"KeyError"},
+{"name":"ball_off_table_no_agents","in":{"event_type":"ball_off_table","time":0.1,"agents":[]},"error":"IndexError"},
+{"name":"linear_cushion_agent_of_a_ball_id_that_is_a_cushion","in":{"event_type":"ball_linear_cushion","time":0.1,"agents":[{"id":"3","agent_type":"ball"},{"id":"3","agent_type":"linear_cushion_segment"}]},"error":"KeyError"}
+]}

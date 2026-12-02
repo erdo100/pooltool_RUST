@@ -1,14 +1,17 @@
 //! Port of the scene setup of `pooltool/ani/scene.py` and the `render.py`
 //! modules of the table, balls and cue, for the rendering spike: the default
 //! game view with a nine-ball rack, hardcoded from a Python `System`
-//! (see [`crate::spike_data`]).
+//! (see [`crate::spike_data`]). G11 replaces it.
 //!
-//! Scene graph, as in Python (`render/scene/...`):
+//! The scene is built on the Panda runtime ([`crate::panda`]): models come from
+//! `loader.loadModel` ([`crate::panda::loader::load_model`]), the room, the floor
+//! and the lights from [`Environment`], and every node attribute the original
+//! sets (`setTransparency`, `setDepthWrite`, `setAlphaScale`) is set the same way.
 //!
 //! ```text
 //! render
 //! `- scene
-//!    |- room, floor            (offset by the table, lit by the room rig)
+//!    |- room, floor            (offset by the table, lit by the six spotlights)
 //!    `- table                  (the table model; balls, shadows, cue and the
 //!                               camera rig hang under it)
 //! ```
@@ -21,33 +24,33 @@ use bevy::window::{ExitCondition, WindowResolution};
 use bevy::winit::WinitPlugin;
 
 use crate::assets::asset_dir;
-use crate::camera::{CameraState, spawn_rig};
-use crate::constants::{SHADOW_LAYERS, SHADOW_SCALE_START, SHADOW_SCALE_STOP};
-use crate::environment::{Environment, LightSet, TableDims};
-use crate::gltf_scene::{GltfScenePlugin, ModelSpec, spawn_model};
-use crate::panda::spawn_root;
+use crate::camera::{SpikeRigState as CameraState, spawn_rig};
+use crate::constants::{SHADOW_LAYERS, SHADOW_SCALE_START, SHADOW_SCALE_STOP, model_dir};
+use crate::environment::{Environment, TableDims};
+use crate::globals::Global;
+use crate::panda::loader::{load_model, set_min_filter_linear};
+use crate::panda::nodepath::Transparency;
+use crate::panda::{NodePath, PandaRuntimePlugin};
 use crate::screenshot::{ScreenshotPlugin, render_target, target_image};
 use crate::settings::Settings;
-use crate::simplepbr::SimplePbrPlugin;
+use crate::simplepbr::{SimplePbrPlugin, SimplePbrSettings};
 use crate::spike_data::{
     BALLS, CAMERA_STATES, CUE_POS, CUE_QUAT, SpikeCameraState, TABLE_HEIGHT, TABLE_L, TABLE_W,
 };
 
 const BALL_SET: &str = "pooltool_pocket";
 const TABLE_MODEL: &str = "table/seven_foot_showood/seven_foot_showood";
-const ROOM_MODEL: &str = "room/room";
-const FLOOR_MODEL: &str = "room/floor";
+const CUE_MODEL: &str = "cue/cue/cue.glb";
 
-/// `Environment.init` and `TableModelDescr.get_path`: the `_pbr` variant when
+/// `TableModelDescr.get_path`: the `_pbr` variant when
 /// `physical_based_rendering` is on.
-fn model_file(stem: &str, pbr: bool) -> String {
-    if pbr {
+fn model_file(stem: &str, pbr: bool) -> PathBuf {
+    model_dir().join(if pbr {
         format!("{stem}_pbr.glb")
     } else {
         format!("{stem}.glb")
-    }
+    })
 }
-const CUE_MODEL: &str = "cue/cue/cue.glb";
 
 /// What the spike should do.
 #[derive(Debug, Clone)]
@@ -60,6 +63,10 @@ pub struct SpikeArgs {
     /// `--pbr`: `settings.graphics.physical_based_rendering`, which selects the
     /// `*_pbr.glb` models of the table, room and floor.
     pub pbr: bool,
+    /// `--no-shader`: `settings.graphics.shader = false`, `render.set_shader_off()`.
+    pub no_shader: bool,
+    /// `--cue`: show the cue stick (the look-parity screens have it hidden).
+    pub cue: bool,
     /// Name of one of [`CAMERA_STATES`].
     pub camera: String,
     pub size: (u32, u32),
@@ -72,6 +79,8 @@ impl Default for SpikeArgs {
             screenshot: None,
             window_screenshot: None,
             pbr: false,
+            no_shader: false,
+            cue: false,
             camera: "offcenter".into(),
             size: (system.window_width, system.window_height()),
         }
@@ -91,6 +100,8 @@ impl SpikeArgs {
                     out.window_screenshot = Some(PathBuf::from(value("a path")?))
                 }
                 "--pbr" => out.pbr = true,
+                "--no-shader" => out.no_shader = true,
+                "--cue" => out.cue = true,
                 "--camera" => out.camera = value("a camera state name")?,
                 "--size" => {
                     let text = value("WIDTHxHEIGHT")?;
@@ -131,6 +142,7 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
     })?;
     let mut settings = Settings::default();
     settings.graphics.physical_based_rendering = args.pbr;
+    settings.graphics.shader = !args.no_shader;
 
     let mut app = App::new();
     let plugins = DefaultPlugins
@@ -162,20 +174,13 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
             ..default()
         }));
     }
-    app.add_plugins((SimplePbrPlugin, GltfScenePlugin))
+    app.add_plugins((PandaRuntimePlugin, SimplePbrPlugin))
+        .insert_resource(SimplePbrSettings {
+            // `if not settings.graphics.shader: render.set_shader_off()`
+            shader_off: !settings.graphics.shader,
+            max_lights: settings.graphics.max_lights as usize,
+        })
         .insert_resource(settings.clone());
-
-    let environment = Environment::new(
-        TableDims {
-            w: TABLE_W,
-            l: TABLE_L,
-            height: TABLE_HEIGHT,
-        },
-        settings.graphics.lights,
-        settings.graphics.shader,
-    );
-    app.insert_resource(environment.rigs(settings.graphics.max_lights))
-        .insert_resource(environment);
 
     let target = args.screenshot.as_ref().map(|path| {
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
@@ -198,169 +203,109 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
     app.insert_resource(SpikeSetup {
         state,
         target: render_target,
+        cue: args.cue,
     })
     .add_systems(Startup, setup_spike);
     app.run();
     Ok(())
 }
 
-fn model<'a>(
-    name: &'a str,
-    path: &'a str,
-    transform: Transform,
-    light_set: LightSet,
-    color_scale: LinearRgba,
-    linear_min_filter: bool,
-) -> ModelSpec<'a> {
-    ModelSpec {
-        name,
-        path,
-        transform,
-        light_set,
-        color_scale,
-        linear_min_filter,
-    }
-}
-
 #[derive(Resource)]
 struct SpikeSetup {
     state: CameraState,
     target: Option<bevy::camera::RenderTarget>,
+    cue: bool,
+}
+
+/// `BallRender.get_scale_factor`: the factor that gives the model the ball's
+/// radius (`m, M = node.getTightBounds(); model_R = (M - m)[0] / 2`).
+fn get_scale_factor(world: &World, node: NodePath, radius: f32) -> f32 {
+    let (min, max) = node
+        .get_tight_bounds(world)
+        .expect("a ball model has geometry");
+    let model_r = (max - min).x / 2.0;
+    radius / model_r
 }
 
 /// `SceneController.buildup` + `Environment.init` for the spike scene.
-fn setup_spike(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    environment: Res<Environment>,
-    settings: Res<Settings>,
-    setup: Res<SpikeSetup>,
-) {
-    let assets = &*assets;
-    let environment = &*environment;
-    let state = &setup.state;
-    let target = setup.target.clone();
+fn setup_spike(world: &mut World) {
+    let (state, target, cue) = {
+        let setup = world.resource::<SpikeSetup>();
+        (setup.state, setup.target.clone(), setup.cue)
+    };
+    let settings = world.resource::<Settings>().clone();
     let pbr = settings.graphics.physical_based_rendering;
-    let render = spawn_root(&mut commands);
-    let scene = commands
-        .spawn((
-            Name::new("scene"),
-            Transform::default(),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(render).add_child(scene);
+    let render = world.resource::<Global>().render;
+    let scene = render.attach_new_node(world, "scene");
 
-    // Balls, shadows, the cue and the camera rig are parented to the table node
-    // in Python. The table model is a leaf here, so they hang under a plain
-    // frame entity beside it.
-    let table_frame = commands
-        .spawn((
-            Name::new("table_frame"),
-            Transform::default(),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(scene).add_child(table_frame);
+    // The table model is the `table` node; balls, shadows, the cue and the camera
+    // rig are parented to it.
+    let table = load_model(world, &model_file(TABLE_MODEL, pbr)).expect("table model");
+    table.reparent_to(world, scene);
+    table.set_name(world, "table");
 
-    spawn_model(
-        &mut commands,
-        assets,
-        scene,
-        model(
-            "table",
-            &model_file(TABLE_MODEL, pbr),
-            Transform::default(),
-            LightSet::Table,
-            LinearRgba::WHITE,
-            false,
-        ),
-    );
-
-    // Room and floor.
-    let offset = Transform::from_translation(environment.offset);
-    for (name, path) in [("room", ROOM_MODEL), ("floor", FLOOR_MODEL)] {
-        spawn_model(
-            &mut commands,
-            assets,
-            scene,
-            model(
-                name,
-                &model_file(path, pbr),
-                offset,
-                LightSet::Room,
-                LinearRgba::WHITE,
-                false,
-            ),
-        );
-    }
+    // Room, floor and lights.
+    let mut environment = Environment::new(&settings.graphics);
+    environment
+        .init(
+            world,
+            TableDims {
+                w: f64::from(TABLE_W),
+                l: f64::from(TABLE_L),
+                height: f64::from(TABLE_HEIGHT),
+                lights_height: 0.0,
+            },
+            &settings.graphics,
+        )
+        .expect("room and floor");
+    world.insert_resource(environment);
 
     // Balls and their shadows (`BallRender.init_sphere`, `init_shadow`).
-    let shadow_path = format!("balls/{BALL_SET}/shadow.glb");
+    let radius = 0.028575;
+    let shadow_path = model_dir().join(format!("balls/{BALL_SET}/shadow.glb"));
     for ball in BALLS {
-        let ball_path = format!("balls/{BALL_SET}/{}.glb", ball.id);
-        let ball_tf = Transform {
-            translation: Vec3::from(ball.pos),
-            rotation: Quat::from_array(ball.quat),
-            scale: Vec3::ONE,
-        };
-        spawn_model(
-            &mut commands,
-            assets,
-            table_frame,
-            model(
-                &format!("ball_{}", ball.id),
-                &ball_path,
-                ball_tf,
-                LightSet::Table,
-                LinearRgba::WHITE,
-                true,
-            ),
-        );
+        let position = table.attach_new_node(world, &format!("ball_{}_position", ball.id));
+        let sphere = load_model(
+            world,
+            &model_dir().join(format!("balls/{BALL_SET}/{}.glb", ball.id)),
+        )
+        .expect("ball model");
+        sphere.reparent_to(world, position);
+        // https://discourse.panda3d.org/t/visual-artifact-at-poles-of-uv-sphere-gltf-format/27975/8
+        set_min_filter_linear(world, sphere);
+        let scale = get_scale_factor(world, sphere, radius);
+        sphere.set_scale_all(world, scale);
+        sphere.set_quat(world, Quat::from_array(ball.quat));
+        position.set_pos(world, Vec3::from(ball.pos));
+
+        let shadow = table.attach_new_node(world, &format!("shadow_{}", ball.id));
+        shadow.set_pos(world, Vec3::new(ball.pos[0], ball.pos[1], 0.0));
+        // allow transparency of shadow to change
+        shadow.set_transparency(world, Transparency::Alpha);
+        // Shadows of different balls are coplanar on the table: no depth writes.
+        shadow.set_depth_write(world, false);
         let n = SHADOW_LAYERS as f32;
         for i in 0..SHADOW_LAYERS {
-            let scale = SHADOW_SCALE_START
+            let layer_scale = SHADOW_SCALE_START
                 + (SHADOW_SCALE_STOP - SHADOW_SCALE_START) * i as f32 / (n - 1.0);
-            let layer_tf = Transform {
-                translation: Vec3::new(ball.pos[0], ball.pos[1], 0.0005 * (1.0 - i as f32 / n)),
-                rotation: Quat::IDENTITY,
-                scale: Vec3::splat(scale),
-            };
-            spawn_model(
-                &mut commands,
-                assets,
-                table_frame,
-                model(
-                    &format!("shadow_{}_{i}", ball.id),
-                    &shadow_path,
-                    layer_tf,
-                    LightSet::Table,
-                    LinearRgba::new(1.0, 1.0, 1.0, (-(i as f32) / n).exp()),
-                    false,
-                ),
-            );
+            let layer = load_model(world, &shadow_path).expect("shadow model");
+            layer.reparent_to(world, shadow);
+            let factor = get_scale_factor(world, layer, radius);
+            layer.set_scale_all(world, factor * layer_scale);
+            layer.set_z(world, 0.0005 * (1.0 - i as f32 / n));
+            layer.set_alpha_scale(world, (-(i as f32) / n).exp());
         }
     }
 
     // The cue (`CueRender.init_model`), posed by `pose_cue`.
-    let cue_tf = Transform {
-        translation: Vec3::from(CUE_POS),
-        rotation: Quat::from_array(CUE_QUAT),
-        scale: Vec3::ONE,
-    };
-    spawn_model(
-        &mut commands,
-        assets,
-        table_frame,
-        model(
-            "cue_stick_model",
-            CUE_MODEL,
-            cue_tf,
-            LightSet::Table,
-            LinearRgba::WHITE,
-            false,
-        ),
-    );
+    if cue {
+        let stick = load_model(world, &model_dir().join(CUE_MODEL)).expect("cue model");
+        stick.reparent_to(world, table);
+        stick.set_pos(world, Vec3::from(CUE_POS));
+        stick.set_quat(world, Quat::from_array(CUE_QUAT));
+    }
 
-    spawn_rig(&mut commands, table_frame, state, target);
+    let parent = table.entity().expect("table node");
+    spawn_rig(&mut world.commands(), parent, &state, target);
+    world.flush();
 }
