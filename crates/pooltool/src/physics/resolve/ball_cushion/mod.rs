@@ -1,6 +1,6 @@
 //! Port of pooltool/physics/resolve/ball_cushion/__init__.py
 //!
-//! Work package C15 (see `port/packages.md`).
+//! Work package C21 (see `port/packages.md`).
 
 pub mod core;
 pub mod han_2005;

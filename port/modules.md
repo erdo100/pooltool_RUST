@@ -27,7 +27,7 @@ means the contract branch wrote it and nobody changes it without a contract chan
 | `pooltool/ani/globals.py` | 93 | `crates/pooltool_gui/src/globals.rs` | G01 | Bevy resources instead of ShowBase globals |
 | `pooltool/ani/hud.py` | 734 | `crates/pooltool_gui/src/hud.rs` | G08 |  |
 | `pooltool/ani/image/__init__.py` | 29 | `crates/pooltool_gui/src/image/mod.rs` | G17 |  |
-| `pooltool/ani/image/interface.py` | 113 | `crates/pooltool_gui/src/image/interface.rs` | G17 | offscreen rendering |
+| `pooltool/ani/image/interface.py` | 113 | `crates/pooltool_gui/src/image/interface.rs` | G20 | offscreen rendering |
 | `pooltool/ani/image/io.py` | 166 | `crates/pooltool_gui/src/image/io.rs` | G17 |  |
 | `pooltool/ani/image/utils.py` | 51 | `crates/pooltool_gui/src/image/utils.rs` | G17 |  |
 | `pooltool/ani/menu/__init__.py` | 13 | `crates/pooltool_gui/src/menu/mod.rs` | G07 |  |
@@ -121,7 +121,7 @@ means the contract branch wrote it and nobody changes it without a contract chan
 | `pooltool/physics/resolve/ball_ball/frictional_inelastic/__init__.py` | 156 | `crates/pooltool/src/physics/resolve/ball_ball/frictional_inelastic/mod.rs` | C14 |  |
 | `pooltool/physics/resolve/ball_ball/frictional_mathavan/__init__.py` | 280 | `crates/pooltool/src/physics/resolve/ball_ball/frictional_mathavan/mod.rs` | C14 |  |
 | `pooltool/physics/resolve/ball_ball/frictionless_elastic/__init__.py` | 57 | `crates/pooltool/src/physics/resolve/ball_ball/frictionless_elastic/mod.rs` | C14 |  |
-| `pooltool/physics/resolve/ball_cushion/__init__.py` | 65 | `crates/pooltool/src/physics/resolve/ball_cushion/mod.rs` | C15 | registries + slot enums |
+| `pooltool/physics/resolve/ball_cushion/__init__.py` | 65 | `crates/pooltool/src/physics/resolve/ball_cushion/mod.rs` | C21 | registries + slot enums (needs C15 and C16) |
 | `pooltool/physics/resolve/ball_cushion/core.py` | 327 | `crates/pooltool/src/physics/resolve/ball_cushion/core.rs` | C15 |  |
 | `pooltool/physics/resolve/ball_cushion/han_2005/__init__.py` | 11 | `crates/pooltool/src/physics/resolve/ball_cushion/han_2005/mod.rs` | C15 |  |
 | `pooltool/physics/resolve/ball_cushion/han_2005/model.py` | 132 | `crates/pooltool/src/physics/resolve/ball_cushion/han_2005/model.rs` | C15 |  |
