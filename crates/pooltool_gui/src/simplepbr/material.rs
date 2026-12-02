@@ -35,8 +35,11 @@ pub struct SimplePbrMaterial {
     pub color_scale: LinearRgba,
     /// OPAQUE, MASK or BLEND of the glTF material.
     pub alpha_mode: AlphaMode,
-    /// glTF `doubleSided`: culling is off.
-    pub double_sided: bool,
+    /// Which faces are culled: `Some(Face::Back)` normally, `None` for glTF
+    /// `doubleSided` materials, and `Some(Face::Front)` for meshes below a node with
+    /// a negative scale (Bevy's glTF loader sets this, as Panda3D's culling does
+    /// for mirrored geometry).
+    pub cull_mode: Option<Face>,
     /// The lights `setLight` switched on for the node, and the ambient term.
     pub rig: LightRig,
     #[texture(1)]
@@ -59,7 +62,7 @@ impl Default for SimplePbrMaterial {
             metallic: 1.0,
             color_scale: LinearRgba::WHITE,
             alpha_mode: AlphaMode::Opaque,
-            double_sided: false,
+            cull_mode: Some(Face::Back),
             rig: LightRig::default(),
             base_color_texture: None,
             metal_roughness_texture: None,
@@ -103,13 +106,13 @@ impl From<&SimplePbrMaterial> for SimplePbrUniform {
 /// What changes the pipeline (not just the data) of a [`SimplePbrMaterial`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SimplePbrKey {
-    double_sided: bool,
+    cull_mode: Option<Face>,
 }
 
 impl From<&SimplePbrMaterial> for SimplePbrKey {
     fn from(m: &SimplePbrMaterial) -> Self {
         Self {
-            double_sided: m.double_sided,
+            cull_mode: m.cull_mode,
         }
     }
 }
@@ -137,11 +140,7 @@ impl Material for SimplePbrMaterial {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = if key.bind_group_data.double_sided {
-            None
-        } else {
-            Some(Face::Back)
-        };
+        descriptor.primitive.cull_mode = key.bind_group_data.cull_mode;
         Ok(())
     }
 }

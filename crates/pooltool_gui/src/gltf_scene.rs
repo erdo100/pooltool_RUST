@@ -154,7 +154,7 @@ fn replace_materials(
                     metallic: source.metallic,
                     color_scale: model.color_scale,
                     alpha_mode: source.alpha_mode,
-                    double_sided: source.double_sided,
+                    cull_mode: source.cull_mode,
                     rig: rig.clone(),
                     base_color_texture: source.base_color_texture.clone(),
                     metal_roughness_texture: source.metallic_roughness_texture.clone(),
