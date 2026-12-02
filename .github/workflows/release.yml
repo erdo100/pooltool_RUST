@@ -1,0 +1,88 @@
+name: Release
+
+# On a tag v*: build run-pooltool in release mode on Windows, Linux and macOS
+# (Apple Silicon), pack it with assets/ and attach the archives to the GitHub
+# release. A manual run (workflow_dispatch) does the same without publishing:
+# the archives stay as workflow artifacts.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label for the archive names (dry run only)'
+        required: false
+        default: 'dryrun'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.os_name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os_name: windows, runner: windows-latest }
+          - { os_name: linux, runner: ubuntu-latest }
+          # macos-latest is Apple Silicon (arm64); Intel is not built (CONTRACT.md 13 Q4).
+          - { os_name: macos, runner: macos-latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages for Bevy
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - name: Version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          cargo_version="$(bash packaging/workspace_version.sh)"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [ "$version" != "$cargo_version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $cargo_version"
+              exit 1
+            fi
+          else
+            version="${INPUT_VERSION:-dryrun}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build release program
+        run: cargo build --release --locked --bin run-pooltool
+      - name: Pack (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/package.ps1 -Version '${{ steps.version.outputs.version }}' -Binary target/release/run-pooltool.exe -OutDir dist
+      - name: Pack (Linux, macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./packaging/package.sh ${{ matrix.os_name }} '${{ steps.version.outputs.version }}' target/release/run-pooltool dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pooltool_RUST-${{ steps.version.outputs.version }}-${{ matrix.os_name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Attach to release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
