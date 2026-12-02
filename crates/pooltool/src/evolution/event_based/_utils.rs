@@ -19,11 +19,6 @@ pub fn _system_has_energy(system: &System) -> bool {
         .values()
         .filter(|ball| !constants::is_out_of_play(ball.state.s))
         .any(|ball| {
-            get_ball_energy(
-                &ball.state.rvw,
-                ball.params.R,
-                ball.params.m,
-                ball.params.g,
-            ) > 0.0
+            get_ball_energy(&ball.state.rvw, ball.params.R, ball.params.m, ball.params.g) > 0.0
         })
 }

@@ -21,6 +21,8 @@
 //!   in the constructor ([`System::new`], [`System::with_fields`]); assigning
 //!   `cue.cue_ball_id` afterwards is unchecked, as upstream
 //!   (`tests/system/test_datatypes.py::test_cue_ball_id_mismatch`).
+//! * Quirk Q-E1 (an event time can be the Python `int` `0`) reaches the file
+//!   of the system: see [`System`]'s [`Structure`] implementation.
 //! * `System.copy()` builds a new `System`, which validates again, so it can
 //!   raise for a system whose public fields were changed into an invalid
 //!   state; [`System::copy`] returns a `Result`.
@@ -540,12 +542,26 @@ impl System {
 
 /// The layout of `System.save`: `cue, table, balls, t, events`.
 impl Structure for System {
+    /// Quirk Q-E1 reaches `t`: `_update_history` sets `t = event.time`, and
+    /// when the last event's time is the Python `int` `0` (a simulation that
+    /// ends at once: nothing moves, both `none` events are at `0`), `t` is the
+    /// int `0` too and the file says `"t": 0`. The port writes the int
+    /// exactly when the last event carries [`Event::time_is_int`] and `t`
+    /// still is that time.
     fn unstructure(&self, fmt: SerializeFormat) -> Value {
+        let t_is_int = self.events.last().is_some_and(|event| {
+            event.time_is_int && event.time == self.t && self.t.is_finite() && self.t.fract() == 0.0
+        });
+        let t = if t_is_int {
+            Value::Int(self.t as i64)
+        } else {
+            Value::Float(self.t)
+        };
         MapBuilder::new(fmt)
             .field("cue", &self.cue)
             .field("table", &self.table)
             .field("balls", &self.balls)
-            .field("t", &self.t)
+            .raw("t", t)
             .field("events", &self.events)
             .build()
     }
