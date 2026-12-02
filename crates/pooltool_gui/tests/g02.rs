@@ -306,3 +306,194 @@ fn text_layout_default_font() {
 
 #[allow(dead_code)]
 fn unused(_: NodePath) {}
+
+// ---------------------------------------------------------------------------
+// the geometry of OnscreenText cases (fixtures/gui/g02/geoms.json)
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::gui2d::{DrawBatch, DrawGeometry, TextStyle};
+
+fn array4(v: &Value) -> [f32; 4] {
+    let a = v.as_array().expect("four numbers");
+    [f(&a[0]) as f32, f(&a[1]) as f32, f(&a[2]) as f32, f(&a[3]) as f32]
+}
+
+/// `OnscreenText(**kw)` of one case of `geoms.json`.
+fn options_of(world: &mut World, case: &Value, root: NodePath) -> OnscreenTextOptions {
+    let input = &case["in"];
+    let font_name = case["font"].as_str().unwrap();
+    // a font of its own per case: the fixture's glyphs are slotted in first-use order
+    let font = world.resource_mut::<FontPool>().add_font(load_font(font_name));
+    let mut o = OnscreenTextOptions {
+        text: input["text"].as_str().unwrap().to_string(),
+        font: Some(font),
+        parent: Some(root),
+        ..Default::default()
+    };
+    if let Some(s) = input.get("scale") {
+        o.scale = Some(match s {
+            Value::Array(a) => (f(&a[0]) as f32, f(&a[1]) as f32),
+            n => (f(n) as f32, f(n) as f32),
+        });
+    }
+    if input.get("style").is_some() {
+        o.style = TextStyle::Plain;
+    }
+    for (key, slot) in [("fg", &mut o.fg), ("bg", &mut o.bg), ("shadow", &mut o.shadow), ("frame", &mut o.frame)] {
+        if let Some(c) = input.get(key) {
+            *slot = Some(array4(c));
+        }
+    }
+    if let Some(p) = input.get("pos") {
+        o.pos = (f(&p[0]) as f32, f(&p[1]) as f32);
+    }
+    if let Some(p) = input.get("shadowOffset") {
+        o.shadow_offset = (f(&p[0]) as f32, f(&p[1]) as f32);
+    }
+    if let Some(r) = input.get("roll") {
+        o.roll = f(r) as f32;
+    }
+    if let Some(a) = input.get("align") {
+        o.align = Some(match a.as_u64().unwrap() {
+            0 => Alignment::Left,
+            1 => Alignment::Right,
+            _ => Alignment::Center,
+        });
+    }
+    if let Some(w) = input.get("wordwrap") {
+        o.wordwrap = Some(f(w) as f32);
+    }
+    o
+}
+
+/// The vertex positions of a batch (x scaled by the root's 0.625) and colors.
+fn batch_vertices(b: &DrawBatch) -> Vec<([f32; 3], [f32; 4])> {
+    match &b.geometry {
+        DrawGeometry::Triangles { vertices, .. } => vertices.iter().map(|v| (v.pos, v.color)).collect(),
+        DrawGeometry::Lines { strips, color, .. } => strips
+            .iter()
+            .flat_map(|s| {
+                // a closed strip repeats its first point
+                let n = if s.len() > 1 && s.first() == s.last() { s.len() - 1 } else { s.len() };
+                s[..n].iter().map(|p| (*p, *color))
+            })
+            .collect(),
+    }
+}
+
+fn color_close(got: [f32; 4], want: [f32; 4]) -> bool {
+    got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 1.0 / 255.0 + 1e-6)
+}
+
+#[test]
+fn onscreen_text_geometry_matches_panda() {
+    let fx = load_json("gui/g02/geoms.json");
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let a2d = world.resource::<Global>().aspect2d;
+    let root = a2d.attach_new_node(world, "root");
+    root.set_scale(world, Vec3::new(0.625, 1.0, 1.0));
+    let mut bad: Vec<String> = Vec::new();
+    for case in fx["cases"].as_array().unwrap() {
+        let label = case["label"].as_str().unwrap().to_string();
+        let opts = options_of(world, case, root);
+        let t = OnscreenText::new(world, opts);
+        let ex = &case["extents"];
+        let (l, r, b, tp, rows) =
+            t.text_node.read(world, |d| (d.get_left(), d.get_right(), d.get_bottom(), d.get_top(), d.get_num_rows()));
+        for (name, got, want) in [("left", l, &ex["left"]), ("right", r, &ex["right"]), ("bottom", b, &ex["bottom"]), ("top", tp, &ex["top"])] {
+            if !close(got, want) {
+                bad.push(format!("{label}: {name} {got} != {want}"));
+            }
+        }
+        if rows as u64 != ex["rows"].as_u64().unwrap() {
+            bad.push(format!("{label}: rows {rows} != {}", ex["rows"]));
+        }
+        if let Some(c) = case.get("card_actual") {
+            let got = t.text_node.read(world, |d| d.get_card_actual());
+            if !got.iter().zip(c.as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+                bad.push(format!("{label}: card_actual {got:?} != {c}"));
+            }
+        }
+        if let Some(c) = case.get("frame_actual") {
+            let got = t.text_node.read(world, |d| d.get_frame_actual());
+            if !got.iter().zip(c.as_array().unwrap()).all(|(g, w)| close(*g, w)) {
+                bad.push(format!("{label}: frame_actual {got:?} != {c}"));
+            }
+        }
+        match (&case["bounds"], pooltool_gui::panda::gui2d::get_tight_bounds(world, t.np)) {
+            (Value::Null, None) => {}
+            (Value::Array(want), Some((min, max))) => {
+                let flat: Vec<f32> = min.to_array().into_iter().chain(max.to_array()).collect();
+                let want_flat: Vec<&Value> = want.iter().flat_map(|v| v.as_array().unwrap().iter()).collect();
+                if !flat.iter().zip(want_flat).all(|(g, w)| close(*g, w)) {
+                    bad.push(format!("{label}: bounds {min:?} {max:?} != {want:?}"));
+                }
+            }
+            (want, got) => bad.push(format!("{label}: bounds {got:?} != {want}")),
+        }
+
+        // geometry, geom by geom (Panda draws the opaque ones first: frame after text in the
+        // fixture, before it in the batches, so geoms are matched by kind)
+        let batches = t.text_node.read(world, |d| d.batches());
+        let geoms = case["geoms"].as_array().unwrap();
+        if batches.len() != geoms.len() {
+            bad.push(format!("{label}: {} batches != {} geoms", batches.len(), geoms.len()));
+            t.destroy(world);
+            continue;
+        }
+        for geom in geoms {
+            let is_lines = geom["primitives"][0]["type"] == "GeomLinestrips";
+            let has_texture = geom["has_texture"].as_bool().unwrap();
+            let batch = batches
+                .iter()
+                .find(|b| match &b.geometry {
+                    DrawGeometry::Lines { .. } => is_lines,
+                    DrawGeometry::Triangles { .. } => !is_lines && (b.name == "text") == has_texture,
+                })
+                .unwrap_or_else(|| panic!("{label}: no batch for {geom}"));
+            let verts = batch_vertices(batch);
+            let want = geom["vertices"].as_array().unwrap();
+            if verts.len() != want.len() {
+                bad.push(format!("{label}/{}: {} vertices != {}", batch.name, verts.len(), want.len()));
+                continue;
+            }
+            let flat = geom["flat_color"].as_array().map(|_| array4(&geom["flat_color"]));
+            for (i, ((p, c), w)) in verts.iter().zip(want).enumerate() {
+                let wp = w["p"].as_array().unwrap();
+                                let got = *p;
+                if !(0..3).all(|k| close(got[k], &wp[k])) {
+                    bad.push(format!("{label}/{} vertex {i}: {got:?} != {wp:?}", batch.name));
+                    break;
+                }
+                let want_color = match (&w.get("color"), flat) {
+                    (Some(c), _) => Some(array4(c)),
+                    (None, Some(f)) => Some(f),
+                    _ => None,
+                };
+                if let (Some(wc), true) = (want_color, batch.vertex_colors || matches!(batch.geometry, DrawGeometry::Lines { .. })) {
+                    if !color_close(*c, wc) {
+                        bad.push(format!("{label}/{} vertex {i}: color {c:?} != {wc:?}", batch.name));
+                        break;
+                    }
+                }
+            }
+            if let DrawGeometry::Triangles { vertices, .. } = &batch.geometry {
+                for (i, (v, w)) in vertices.iter().zip(want).enumerate() {
+                    if let Some(uv) = w.get("uv")
+                        && !(0..2).all(|k| close(v.uv[k], &uv[k]))
+                    {
+                        bad.push(format!("{label}/{} vertex {i}: uv {:?} != {uv}", batch.name, v.uv));
+                        break;
+                    }
+                }
+            }
+            let alpha = geom["transparency"].as_u64().unwrap() == 1;
+            if batch.alpha != alpha {
+                bad.push(format!("{label}/{}: alpha {} != {alpha}", batch.name, batch.alpha));
+            }
+        }
+        t.destroy(world);
+    }
+    assert!(bad.is_empty(), "{} mismatches, first: {:#?}", bad.len(), &bad[..bad.len().min(15)]);
+}

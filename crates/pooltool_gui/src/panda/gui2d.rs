@@ -883,6 +883,48 @@ pub fn detached_node(world: &mut World, name: &str) -> NodePath {
     NodePath::from_entity(e)
 }
 
+/// `NodePath.get_tight_bounds()` for the 2D layer: the box around every vertex of
+/// the subtree in the node's own frame, poly-lines (a text frame, `LineSegs`)
+/// included by their points. [`NodePath::get_tight_bounds`] looks at meshes only
+/// and so misses the lines, which are drawn as screen-space ribbons.
+pub fn get_tight_bounds(world: &World, np: NodePath) -> Option<(Vec3, Vec3)> {
+    let meshes = world.get_resource::<Assets<Mesh>>()?;
+    let inverse = np.net_mat(world).inverse();
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut stack = vec![np.entity()?];
+    while let Some(e) = stack.pop() {
+        let m = inverse * NodePath::from_entity(e).net_mat(world);
+        let mut add = |p: Vec3| {
+            let q = m.transform_point3(p);
+            min = min.min(q);
+            max = max.max(q);
+        };
+        match world.get::<Draw2d>(e).and_then(|d| d.lines.as_ref()) {
+            Some(lines) => {
+                for p in lines.strips.iter().flatten() {
+                    add(Vec3::from(*p));
+                }
+            }
+            None => {
+                if let Some(handle) = world.get::<Mesh3d>(e)
+                    && let Some(mesh) = meshes.get(&handle.0)
+                    && let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+                        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                {
+                    for p in positions {
+                        add(Vec3::from(*p));
+                    }
+                }
+            }
+        }
+        if let Some(children) = world.get::<Children>(e) {
+            stack.extend(children.iter());
+        }
+    }
+    (min.x <= max.x).then_some((min, max))
+}
+
 // ---------------------------------------------------------------------------
 // LineSegs
 // ---------------------------------------------------------------------------

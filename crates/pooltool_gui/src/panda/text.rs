@@ -512,6 +512,13 @@ impl TextNodeData {
         &self.assembly
     }
 
+    /// The draw batches the node's geometry is made of (card, frame, glyph quads of
+    /// every texture page, invalid glyph outlines), without a texture bound: the
+    /// geometry `TextNode.generate()` returns.
+    pub fn batches(&self) -> Vec<DrawBatch> {
+        build_batches(self, &[])
+    }
+
     fn deco_actual(&self, deco: &Option<Decoration>) -> [f32; 4] {
         // The dimensions of a card or frame: as set for an actual one, the text
         // block grown by the margins for a margin one, the text block itself without one.
