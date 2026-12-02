@@ -1,0 +1,15 @@
+{"meta":{"function":"conversion[JSON].structure(.., BallParams)","note":"defaults for missing keys, ints become floats, validators run (ClassValidationError)","n_cases":13,"n_errors":5},"cases":[
+{"in":{"value":{}},"out":{"m":0.170097,"R":0.028575,"u_s":0.2,"u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.0127}},
+{"in":{"value":{"m":1}},"out":{"m":1.0,"R":0.028575,"u_s":0.2,"u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.0127}},
+{"in":{"value":{"m":1,"R":2,"u_s":3,"u_r":4,"u_sp_proportionality":5,"u_b":6,"e_b":7,"e_t":8,"e_c":9,"f_c":10,"g":11}},"out":{"m":1.0,"R":2.0,"u_s":3.0,"u_r":4.0,"u_sp_proportionality":5.0,"u_b":6.0,"e_b":7.0,"e_t":8.0,"e_c":9.0,"f_c":10.0,"g":11.0,"u_sp":10.0}},
+{"in":{"value":{"u_s":-1.0}},"error":"ClassValidationError","message":"While structuring BallParams (1 sub-exception)"},
+{"in":{"value":{"u_s":0}},"error":"ClassValidationError","message":"While structuring BallParams (1 sub-exception)"},
+{"in":{"value":{"u_r":0.0,"f_c":-3}},"error":"ClassValidationError","message":"While structuring BallParams (1 sub-exception)"},
+{"in":{"value":{"g":0.0,"m":-2.0}},"out":{"m":-2.0,"R":0.028575,"u_s":0.2,"u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":0.0,"u_sp":0.0127}},
+{"in":{"value":{"unknown":3.0}},"out":{"m":0.170097,"R":0.028575,"u_s":0.2,"u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.0127}},
+{"in":{"value":{"u_s":"NaN"}},"out":{"m":0.170097,"R":0.028575,"u_s":"NaN","u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.0127}},
+{"in":{"value":{"u_s":"Infinity","e_b":"-Infinity"}},"out":{"m":0.170097,"R":0.028575,"u_s":"Infinity","u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":"-Infinity","e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.0127}},
+{"in":{"value":{"m":null}},"error":"ClassValidationError","message":"While structuring BallParams (1 sub-exception)"},
+{"in":{"value":{"m":[1.0]}},"error":"ClassValidationError","message":"While structuring BallParams (1 sub-exception)"},
+{"in":{"value":{"R":true}},"out":{"m":0.170097,"R":1.0,"u_s":0.2,"u_r":0.01,"u_sp_proportionality":0.4444444444444444,"u_b":0.05,"e_b":0.95,"e_t":0.5,"e_c":0.85,"f_c":0.2,"g":9.81,"u_sp":0.4444444444444444}}
+]}

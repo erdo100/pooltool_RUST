@@ -1,0 +1,6 @@
+{"meta":{"function":"NullObject","note":"NullObject() has id 'dummy'; its files; structuring {} gives the default","n_cases":4,"n_errors":0},"cases":[
+{"in":{"id":null},"out":{"id":"dummy","copy_id":"dummy","json":"{\n  \"id\": \"dummy\"\n}","msgpack":"81a26964a564756d6d79","yaml":"id: dummy\n","structured_empty":"dummy"}},
+{"in":{"id":"dummy"},"out":{"id":"dummy","copy_id":"dummy","json":"{\n  \"id\": \"dummy\"\n}","msgpack":"81a26964a564756d6d79","yaml":"id: dummy\n","structured_empty":"dummy"}},
+{"in":{"id":"x"},"out":{"id":"x","copy_id":"x","json":"{\n  \"id\": \"x\"\n}","msgpack":"81a26964a178","yaml":"id: x\n","structured_empty":"dummy"}},
+{"in":{"id":""},"out":{"id":"","copy_id":"","json":"{\n  \"id\": \"\"\n}","msgpack":"81a26964a0","yaml":"id: ''\n","structured_empty":"dummy"}}
+]}
