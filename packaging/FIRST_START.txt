@@ -1,0 +1,29 @@
+pooltool_RUST - first start
+===========================
+
+These binaries are not code-signed (decision Q5 of CONTRACT.md), so your
+operating system warns on the first start. Nothing is wrong with the file;
+check that you downloaded it from the project's GitHub release page.
+
+Keep the "assets" folder next to the program (on macOS it is inside the app,
+at pooltool_RUST.app/Contents/Resources/assets). The program finds it by
+itself; to use another location set the environment variable
+POOLTOOL_RUST_ASSETS to the folder.
+
+Windows
+  Run run-pooltool.exe. If SmartScreen shows "Windows protected your PC",
+  click "More info", then "Run anyway". If you downloaded the zip in a
+  browser, you can instead right-click the zip, choose Properties and tick
+  "Unblock" before extracting.
+
+macOS (Apple Silicon only; Intel Macs build from source)
+  Open pooltool_RUST.app. Gatekeeper refuses it on the first try. Either
+  right-click the app and choose Open, then confirm, or open System Settings,
+  Privacy & Security, and click "Open Anyway". From a terminal:
+      xattr -dr com.apple.quarantine pooltool_RUST.app
+
+Linux (x86_64)
+  tar xzf pooltool_RUST-<version>-linux.tar.gz
+  ./pooltool_RUST-<version>-linux/run-pooltool
+  Needs a graphics driver with Vulkan (or OpenGL) and X11 or Wayland.
+  If the file lost its execute bit: chmod +x run-pooltool
