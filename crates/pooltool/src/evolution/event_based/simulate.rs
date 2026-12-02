@@ -100,7 +100,8 @@ impl<'a> _SimulationState<'a> {
     /// Quirk Q-E1: the time is the Python `int` `0`.
     pub fn init(&mut self) -> Result<()> {
         self.shot.reset_history();
-        self.shot._update_history(null_event(0.0, false).with_int_time())
+        self.shot
+            ._update_history(null_event(0.0, false).with_int_time())
     }
 
     /// Detect, evolve and resolve one event, and record it.
@@ -141,19 +142,6 @@ impl<'a> _SimulationState<'a> {
 
         if self.include.contains(&event.event_type) {
             self.engine.resolver.resolve(self.shot, &mut event)?;
-
-            // Python's transition cache hands out its own event object, which
-            // `resolve` then fills in: the cache entry shows the resolved agents
-            // until `update_caches` replaces it. Introspection snapshots copy
-            // the cache in between.
-            if event.event_type.is_transition()
-                && let Some(id) = event.agents.first().map(|a| a.id.clone())
-                && let Some(cached) = self.transition_cache.transitions.get_mut(&id)
-                && cached.event_type == event.event_type
-                && cached.time == event.time
-            {
-                *cached = event.clone();
-            }
         }
 
         self.shot._update_history(event.clone())?;

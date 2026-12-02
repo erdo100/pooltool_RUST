@@ -210,16 +210,9 @@ impl EventDetector {
             collision_cache,
             self.is_3d,
         )?);
-        candidates.push(get_next_ball_circular_cushion_event(
-            shot,
-            collision_cache,
-        )?);
+        candidates.push(get_next_ball_circular_cushion_event(shot, collision_cache)?);
         candidates.push(get_next_ball_pocket_event(shot, collision_cache)?);
-        candidates.push(get_next_ball_ball_event(
-            shot,
-            collision_cache,
-            self.is_3d,
-        )?);
+        candidates.push(get_next_ball_ball_event(shot, collision_cache, self.is_3d)?);
         if self.is_3d {
             candidates.push(get_next_ball_table_event(shot, collision_cache)?);
             candidates.push(get_next_ball_off_table_event(shot, collision_cache)?);

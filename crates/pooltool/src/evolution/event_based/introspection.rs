@@ -22,9 +22,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::compat::IndexSet;
+use crate::compat::{IndexMap, IndexSet};
 use crate::error::{Error, Result};
-use crate::events::datatypes::{Event, EventType};
+use crate::events::datatypes::{AgentType, Event, EventType};
 use crate::events::factory::{
     ball_ball_collision, ball_circular_cushion_collision, ball_linear_cushion_collision,
     ball_off_table_collision, ball_pocket_collision, ball_table_collision, stick_ball_collision,
@@ -124,12 +124,7 @@ pub fn _get_collision_events_from_cache(
                 .pockets
                 .get(pocket_id.as_str())
                 .ok_or_else(|| key_error(pocket_id))?;
-            events.push(ball_pocket_collision(
-                ball(ball_id)?,
-                pocket,
-                *time,
-                false,
-            ));
+            events.push(ball_pocket_collision(ball(ball_id)?, pocket, *time, false));
         }
     }
 
@@ -168,6 +163,8 @@ fn sort_by_time(events: Vec<Event>) -> Vec<Event> {
     let mut sorted: Vec<Event> = Vec::with_capacity(events.len());
     for event in events {
         // insert after the last element that is not greater than `event`
+        // `not (event.time < e.time)`: NaN must not compare as `>=`
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         let pos = sorted.partition_point(|e| !(event.time < e.time));
         sorted.insert(pos, event);
     }
@@ -394,6 +391,15 @@ impl Default for SimulateWithSnapshotsOptions<'_> {
 /// the system as it was before the step, the event the step selected (resolved),
 /// the caches as they were when the event was detected and the engine.
 ///
+/// Quirk (aliasing): Python's `TransitionCache.copy()` copies its events with
+/// `Event.copy()`, which is `attrs.evolve`: the copy shares the agents of the
+/// original, and `resolve` fills agents in place. A transition that is cached
+/// at step `n` and resolved at step `m >= n` therefore shows its `initial` and
+/// `final` states in the snapshots of every step in between (the oracle's
+/// `snapshot_sequence_example.json` has them). The port keeps track of which
+/// cached event is which and fills the agents into the earlier snapshots when
+/// the event is resolved.
+///
 /// Errors: those of `simulate` and of the snapshot file.
 pub fn simulate_with_snapshots(
     shot: &System,
@@ -418,6 +424,16 @@ pub fn simulate_with_snapshots(
 
         snapshot_sequence = SimulationSnapshotSequence::new(Some(engine.clone()))?;
 
+        // identity of the cached transition events (see the aliasing quirk above)
+        let mut next_serial: u64 = 0;
+        let mut serials: IndexMap<String, u64> = IndexMap::new();
+        for key in sim.transition_cache.transitions.keys() {
+            serials.insert(key.clone(), next_serial);
+            next_serial += 1;
+        }
+        // per snapshot: the serial of each entry of its transition cache
+        let mut snapshot_serials: Vec<Vec<(String, u64)>> = Vec::new();
+
         let mut step = 0;
         while !sim.done {
             let system_pre_evolve = sim.shot.copy()?;
@@ -429,21 +445,62 @@ pub fn simulate_with_snapshots(
             let collision_cache_snapshot = sim.collision_cache.copy();
             let transition_cache_snapshot = sim.transition_cache.copy();
 
+            let entries: Vec<(String, u64)> = transition_cache_snapshot
+                .transitions
+                .keys()
+                .filter_map(|key| serials.get(key).map(|serial| (key.clone(), *serial)))
+                .collect();
+
+            // `resolve` filled in the agents of the cached event that was selected
+            let resolved_serial =
+                if event.event_type.is_transition() && sim.include.contains(&event.event_type) {
+                    event
+                        .agents
+                        .first()
+                        .and_then(|a| serials.get(&a.id))
+                        .copied()
+                } else {
+                    None
+                };
+
             if !sim.done {
                 // Update the caches to be accurate for the next iteration.
                 sim.update_caches(&event)?;
+                if sim.include.contains(&event.event_type) {
+                    for agent in &event.agents {
+                        if agent.agent_type == AgentType::BALL {
+                            serials.insert(agent.id.clone(), next_serial);
+                            next_serial += 1;
+                        }
+                    }
+                }
             }
 
             let snapshot = SimulationSnapshot {
                 step_number: step,
                 system: system_pre_evolve,
-                next_event: event,
+                next_event: event.clone(),
                 collision_cache: collision_cache_snapshot,
                 transition_cache: transition_cache_snapshot,
                 engine: engine.clone(),
             };
 
             snapshot_sequence.add(snapshot);
+            snapshot_serials.push(entries);
+
+            if let Some(serial) = resolved_serial {
+                for (earlier, entries) in snapshot_sequence.steps.iter_mut().zip(&snapshot_serials)
+                {
+                    for (key, entry_serial) in entries {
+                        if *entry_serial == serial
+                            && let Some(cached) = earlier.transition_cache.transitions.get_mut(key)
+                        {
+                            cached.agents = event.agents.clone();
+                        }
+                    }
+                }
+            }
+
             if let Some(output_path) = &options.output_path {
                 snapshot_sequence.save(output_path)?;
             }
