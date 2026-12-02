@@ -45,6 +45,7 @@ GENERATORS = {
     "c15": "gen_c15",
     "c16": "gen_c16",
     "c21": "gen_c21",
+    "c26": "gen_c26",
     "o03": "gen_mode_traces",
     "inventory": "gen_inventory",
 }
