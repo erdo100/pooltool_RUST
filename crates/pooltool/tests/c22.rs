@@ -52,7 +52,7 @@ use pooltool::objects::table::datatypes::{Table, TableType};
 use pooltool::physics::dimensionality::Dim;
 use pooltool::physics::resolve::ball_ball::BallBallStrategy;
 use pooltool::physics::resolve::models::{BallBallModel, StickBallModel};
-use pooltool::physics::resolve::resolver::{default_resolver, default_resolver_3d};
+use pooltool::physics::resolve::resolver::{Resolver, default_resolver, default_resolver_3d};
 use pooltool::physics::resolve::stick_ball::StickBallStrategy;
 use pooltool::serialize::{SerializeFormat, Structure, Value as SValue, from_msgpack};
 use pooltool::system::datatypes::System;
@@ -1382,4 +1382,365 @@ fn step_rejects_an_event_in_the_past() {
     .unwrap();
     let err = sim.step().unwrap_err();
     assert_eq!(err.python_name(), "SimulateError", "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// Tests of other upstream files that run `simulate` (the packages that own the detectors and
+// the resolver left them to this one): `test_ball_pocket.py`, `test_ball_off_table.py`,
+// `test_ball_table.py` and `test_resolver.py`
+// ---------------------------------------------------------------------------
+
+/// pytest's `approx` (relative 1e-6, absolute 1e-12).
+fn approx(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    (a - b).abs() <= f64::max(1e-6 * b.abs(), 1e-12)
+}
+
+#[track_caller]
+fn assert_approx(a: f64, b: f64) {
+    assert!(approx(a, b), "{a} != approx({b})");
+}
+
+fn launch(ball: &mut Ball, xy: (f64, f64), height: f64, v: [f64; 3]) {
+    ball.state.rvw[0] = [xy.0, xy.1, ball.params.R + height];
+    ball.state.rvw[1] = v;
+    ball.state.s = constants::AIRBORNE;
+}
+
+fn pocket_table() -> Table {
+    Table::default(TableType::POCKET).unwrap()
+}
+
+/// `SimulationEngine(is_3d=True, resolver=Resolver.default(is_3d=True))`.
+fn engine_3d_from_yaml() -> SimulationEngine {
+    isolate();
+    SimulationEngine::new(true, Some(Resolver::default(true).unwrap())).unwrap()
+}
+
+fn one_ball_shot(table: Table, ball: Ball) -> System {
+    System::from_ball_list(Cue::default(), table, vec![ball]).unwrap()
+}
+
+fn simulate_in_place_with(shot: &mut System, engine: &SimulationEngine) {
+    let options = SimulateOptions {
+        engine: Some(engine),
+        inplace: true,
+        ..SimulateOptions::default()
+    };
+    simulate(shot, &options).unwrap();
+}
+
+fn count(shot: &System, event_type: EventType) -> usize {
+    shot.events
+        .iter()
+        .filter(|e| e.event_type == event_type)
+        .count()
+}
+
+// `build_3d_engine()` of the upstream helpers patches the `dim` of the 2D default strategies to
+// `Dim.THREE`; the tests below run on the real 3D resolver (a `dim` is not patchable)
+
+#[test]
+fn test_airborne_ball_above_pocket_is_pocketed() {
+    // End-to-end: an airborne ball dropping into a pocket produces a BALL_POCKET event.
+    let engine = engine_3d();
+    let table = pocket_table();
+    let pocket = table.pockets.values().next().unwrap();
+
+    let mut ball = Ball::create("cue", None, None, BallParams::default());
+    ball.state.rvw[0] = [pocket.a(), pocket.b(), ball.params.R + 0.1];
+    ball.state.s = constants::AIRBORNE;
+
+    let mut shot = one_ball_shot(table.clone(), ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(count(&shot, EventType::BALL_POCKET), 1);
+    assert_eq!(shot.balls["cue"].state.s, constants::POCKETED);
+}
+
+#[test]
+fn test_ball_landing_in_pocket_immediately_is_pocketed() {
+    // End-to-end: the pocket event outranks the simultaneous table collision.
+    let engine = engine_3d();
+    let table = pocket_table();
+    let pocket = table.pockets.values().next().unwrap();
+
+    let mut ball = Ball::create("cue", None, None, BallParams::default());
+    ball.state.rvw[0] = [pocket.a() + 0.3 * pocket.radius, pocket.b(), ball.params.R];
+    ball.state.rvw[1] = [0.2, 0.0, -1e-3];
+    ball.state.s = constants::AIRBORNE;
+
+    let mut shot = one_ball_shot(table.clone(), ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(shot.events[1].event_type, EventType::BALL_POCKET);
+    assert_eq!(shot.balls["cue"].state.s, constants::POCKETED);
+}
+
+#[test]
+fn test_landing_on_a_ball_resolves_both_events() {
+    // A ball touching down exactly as it touches another ball is handled either way. Both
+    // events are due at once and share a priority tier. Whichever resolves first invalidates
+    // the other, which is recomputed from the new state and resolved when it is next due,
+    // which may be a hair later than the original instant.
+    let engine = engine_3d();
+    let table = pocket_table();
+    let (w, l) = (table.w().unwrap(), table.l().unwrap());
+    let resting = Ball::create(
+        "resting",
+        Some([w / 2.0, l / 4.0]),
+        None,
+        BallParams::default(),
+    );
+
+    let mut landing = Ball::create("landing", None, None, BallParams::default());
+    let R = landing.params.R;
+    landing.state.rvw[0] = [w / 2.0 - 2.0 * R + 1e-9, l / 4.0, R];
+    landing.state.rvw[1] = [1.0, 0.0, -0.5];
+    landing.state.s = constants::AIRBORNE;
+
+    let cue = Cue {
+        cue_ball_id: "landing".to_string(),
+        ..Cue::default()
+    };
+    let mut shot = System::from_ball_list(cue, table.clone(), vec![resting, landing]).unwrap();
+    simulate_in_place_with(&mut shot, &engine);
+
+    let first_two: Vec<EventType> = shot.events[1..3].iter().map(|e| e.event_type).collect();
+    assert!(
+        first_two.contains(&EventType::BALL_TABLE) && first_two.contains(&EventType::BALL_BALL)
+    );
+    assert_eq!(shot.events[1].time, 0.0);
+    assert!(shot.events[2].time < 1e-3);
+    assert!(constants::is_on_table(shot.balls["landing"].state.s));
+    assert!(constants::is_on_table(shot.balls["resting"].state.s));
+}
+
+fn side_pocket_flight(table: &Table, v: [f64; 3]) -> Ball {
+    // An airborne ball heading straight for the left side pocket's mouth.
+    let mut ball = Ball::create("cue", None, None, BallParams::default());
+    launch(&mut ball, (0.2, table.l().unwrap() / 2.0), 0.05, v);
+    ball
+}
+
+fn disk_exit_time(ball: &Ball, a: f64, b: f64, r: f64) -> f64 {
+    let [x, y, _] = ball.state.rvw[0];
+    let [vx, vy, _] = ball.state.rvw[1];
+    let (px, py) = (x - a, y - b);
+    let A = vx * vx + vy * vy;
+    let B = 2.0 * (px * vx + py * vy);
+    let C = px * px + py * py - r * r;
+    (-B + (B * B - 4.0 * A * C).sqrt()) / (2.0 * A)
+}
+
+#[test]
+fn test_flight_into_side_pocket_is_pocketed() {
+    // Regression: the ball used to freeze at the edge before it could be pocketed.
+    let engine = engine_3d_from_yaml();
+    let table = pocket_table();
+    let ball = side_pocket_flight(&table, [-2.0, 0.0, 0.3]);
+
+    let mut shot = one_ball_shot(table, ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(count(&shot, EventType::BALL_POCKET), 1);
+    assert_eq!(count(&shot, EventType::BALL_OFF_TABLE), 0);
+    assert_eq!(shot.balls["cue"].state.s, constants::POCKETED);
+}
+
+#[test]
+fn test_flight_over_side_pocket_leaves_at_its_far_side() {
+    // A ball clearing the pocket leaves the table where it exits the pocket circle.
+    let engine = engine_3d_from_yaml();
+    let table = pocket_table();
+    let ball = side_pocket_flight(&table, [-3.0, 0.0, 1.5]);
+    let pocket = table.pockets["lc"].clone();
+    let t_exit = disk_exit_time(&ball, pocket.a(), pocket.b(), pocket.radius);
+
+    let mut shot = one_ball_shot(table, ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    let off: Vec<&Event> = shot
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::BALL_OFF_TABLE)
+        .collect();
+    assert_eq!(off.len(), 1);
+    assert_approx(off[0].time, t_exit);
+    assert_eq!(count(&shot, EventType::BALL_POCKET), 0);
+    assert_eq!(shot.balls["cue"].state.s, constants::OFF_TABLE);
+    assert_approx(
+        shot.balls["cue"].state.rvw[0][0],
+        pocket.a() - pocket.radius,
+    );
+}
+
+#[test]
+fn test_ball_flying_over_cushion_goes_off_table() {
+    // A ball clearing the cushion crosses the boundary, freezes there, and the shot ends.
+    let engine = engine_3d_from_yaml();
+    let table = pocket_table();
+    let mut ball = Ball::create("cue", None, None, BallParams::default());
+    launch(
+        &mut ball,
+        (0.1, table.l().unwrap() / 4.0),
+        0.2,
+        [-2.0, 0.0, 1.0],
+    );
+
+    let mut shot = one_ball_shot(table.clone(), ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(count(&shot, EventType::BALL_OFF_TABLE), 1);
+    assert_eq!(count(&shot, EventType::BALL_LINEAR_CUSHION), 0);
+
+    let state = &shot.balls["cue"].state;
+    let (x_min, _, _, _) =
+        pooltool::evolution::event_based::detect::ball_off_table::off_table_bounds(&table).unwrap();
+    assert_eq!(state.s, constants::OFF_TABLE);
+    assert!(state.rvw.iter().flatten().all(|x| x.is_finite()));
+    assert_approx(state.rvw[0][0], x_min);
+    for k in 0..3 {
+        assert_approx(state.rvw[1][k], 0.0);
+        assert_approx(state.rvw[2][k], 0.0);
+    }
+    assert!(shot.events.last().unwrap().time < 1.0);
+}
+
+#[test]
+fn test_low_hop_hits_cushion_instead() {
+    // A ball too low to clear the cushion collides with it and stays on the table.
+    let engine = engine_3d_from_yaml();
+    let table = pocket_table();
+    let mut ball = Ball::create("cue", None, None, BallParams::default());
+    launch(
+        &mut ball,
+        (0.1, table.l().unwrap() / 4.0),
+        0.002,
+        [-2.0, 0.0, 0.0],
+    );
+
+    let mut shot = one_ball_shot(table, ball);
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert!(count(&shot, EventType::BALL_LINEAR_CUSHION) >= 1);
+    assert_eq!(count(&shot, EventType::BALL_OFF_TABLE), 0);
+    assert!(constants::is_on_table(shot.balls["cue"].state.s));
+}
+
+fn rack_with_ball_off_table() -> System {
+    // A nine-ball rack whose 3 ball sits frozen off the table at rail height.
+    let table = pocket_table();
+    let balls = pooltool::layouts::get_rack(
+        pooltool::game::datatypes::GameType::NINEBALL,
+        &table,
+        None,
+        None,
+        1e-3,
+    )
+    .unwrap();
+    let l = table.l().unwrap();
+    let mut shot = System::new(Cue::default(), table, balls).unwrap();
+    let gone = shot.balls.get_mut("3").unwrap();
+    gone.state.rvw[0] = [-0.03, l / 4.0, gone.params.R + 0.1];
+    gone.state.s = constants::OFF_TABLE;
+    shot
+}
+
+#[test]
+fn test_shot_proceeds_with_a_ball_off_table() {
+    // Regression: the phantom energy suppressed the cue strike, so no shot happened.
+    isolate();
+    let engine = engine_3d_from_yaml();
+    let mut shot = rack_with_ball_off_table();
+    shot.strike(pooltool::objects::cue::datatypes::CueState {
+        V0: Some(2.0),
+        phi: Some(90.0),
+        ..Default::default()
+    })
+    .unwrap();
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(count(&shot, EventType::STICK_BALL), 1);
+    assert_eq!(shot.balls["3"].state.s, constants::OFF_TABLE);
+}
+
+#[test]
+fn test_off_table_ball_takes_part_in_no_collisions() {
+    // A ball flying through a frozen off-table ball is not deflected by it.
+    //
+    // Balls leaving along the same trajectory pile up at the same boundary point, so the
+    // later ball's path runs straight through the earlier one. Out-of-play balls take
+    // part in no physics, so no collision may be detected and the frozen ball must stay
+    // exactly as it was.
+    let engine = engine_3d_from_yaml();
+    let table = pocket_table();
+    let mut frozen = Ball::create("frozen", None, None, BallParams::default());
+    let (x_min, _, _, _) =
+        pooltool::evolution::event_based::detect::ball_off_table::off_table_bounds(&table).unwrap();
+    frozen.state.rvw[0] = [x_min, table.l().unwrap() / 4.0, frozen.params.R + 0.1];
+    frozen.state.s = constants::OFF_TABLE;
+    let frozen_rvw = frozen.state.rvw;
+
+    let mut flying = Ball::create("flying", None, None, BallParams::default());
+    launch(
+        &mut flying,
+        (0.3, table.l().unwrap() / 4.0),
+        0.1,
+        [-2.0, 0.0, 0.8],
+    );
+    let flying_R = flying.params.R;
+    let frozen_R = frozen.params.R;
+
+    let cue = Cue {
+        cue_ball_id: "flying".to_string(),
+        ..Cue::default()
+    };
+    let mut shot = System::from_ball_list(cue, table, vec![frozen, flying]).unwrap();
+    simulate_in_place_with(&mut shot, &engine);
+
+    assert_eq!(count(&shot, EventType::BALL_BALL), 0);
+    assert_eq!(count(&shot, EventType::BALL_OFF_TABLE), 1);
+    assert_eq!(shot.balls["frozen"].state.s, constants::OFF_TABLE);
+    for (row, expected) in shot.balls["frozen"].state.rvw.iter().zip(&frozen_rvw) {
+        for (x, e) in row.iter().zip(expected) {
+            assert_approx(*x, *e);
+        }
+    }
+    assert_eq!(shot.balls["flying"].state.s, constants::OFF_TABLE);
+
+    assert!(pooltool::ptmath::is_overlapping(
+        &shot.balls["flying"].state.rvw,
+        &shot.balls["frozen"].state.rvw,
+        flying_R,
+        frozen_R,
+        0.0,
+    ));
+}
+
+#[test]
+fn test_default_resolvers_match_their_engine_dimensionality() {
+    isolate();
+    SimulationEngine::new(false, Some(default_resolver())).unwrap();
+    SimulationEngine::new(true, Some(default_resolver_3d())).unwrap();
+}
+
+#[test]
+fn test_histories_survive_a_save_and_load_round_trip() {
+    // tests/system/test_datatypes.py (needs `simulate` and `continuize`)
+    for ext in ["json", "msgpack"] {
+        let mut system = simulated_example();
+        continuize(&mut system, 0.01, true).unwrap();
+
+        let path = fresh_dir("histories").join(format!("shot.{ext}"));
+        system.save(&path, false).unwrap();
+        let loaded = System::load(&path).unwrap();
+
+        for (ball_id, ball) in &system.balls {
+            assert_eq!(loaded.balls[ball_id].history, ball.history, "{ext}");
+            assert_eq!(loaded.balls[ball_id].history_cts, ball.history_cts, "{ext}");
+        }
+    }
 }
