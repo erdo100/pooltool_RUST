@@ -1,0 +1,1 @@
+{"load_msgpack_error":{"2d":"StructureHandlerNotFoundError","2d_bases":["StructureHandlerNotFoundError","CattrsError","Exception","BaseException","object"],"3d":"StructureHandlerNotFoundError","3d_bases":["StructureHandlerNotFoundError","CattrsError","Exception","BaseException","object"]}}

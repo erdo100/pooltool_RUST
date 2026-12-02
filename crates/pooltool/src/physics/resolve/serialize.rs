@@ -298,15 +298,9 @@ macro_rules! cushion_slot_structure {
                     Ok($Model::IMPULSE_FRICTIONAL_INELASTIC_3D) => {
                         Ok($Strategy::$Imp3($Imp3::structure(v, fmt)?))
                     }
-                    Ok($Model::STRONGE_COMPLIANT_2D) => {
-                        Ok($Strategy::$S2($S2::structure(v, fmt)?))
-                    }
-                    Ok($Model::STRONGE_COMPLIANT_3D) => {
-                        Ok($Strategy::$S3($S3::structure(v, fmt)?))
-                    }
-                    Ok($Model::UNREALISTIC) => {
-                        Ok($Strategy::$Unreal($Unreal::structure(v, fmt)?))
-                    }
+                    Ok($Model::STRONGE_COMPLIANT_2D) => Ok($Strategy::$S2($S2::structure(v, fmt)?)),
+                    Ok($Model::STRONGE_COMPLIANT_3D) => Ok($Strategy::$S3($S3::structure(v, fmt)?)),
+                    Ok($Model::UNREALISTIC) => Ok($Strategy::$Unreal($Unreal::structure(v, fmt)?)),
                     Err(_) => Err(_unknown_model(model)),
                 }
             }

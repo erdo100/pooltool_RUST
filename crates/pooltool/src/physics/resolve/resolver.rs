@@ -237,10 +237,7 @@ impl Resolver {
                 )));
             }
             let [ball1, ball2] = shot.balls.get_disjoint_mut([id1, id2]);
-            let (ball1, ball2) = (
-                ball1.expect("checked above"),
-                ball2.expect("checked above"),
-            );
+            let (ball1, ball2) = (ball1.expect("checked above"), ball2.expect("checked above"));
             BallBallCollisionStrategy::resolve(&self.ball_ball, ball1, ball2)?;
             ball1.state.t = event.time;
             ball2.state.t = event.time;
@@ -292,7 +289,10 @@ impl Resolver {
             // `ids[0]` is the cue; the ball is `ids[1]`
             let _ = nth_id(&ids, 0)?;
             let id_ball = nth_id(&ids, 1)?;
-            let ball = shot.balls.get_mut(id_ball).ok_or_else(|| key_error(id_ball))?;
+            let ball = shot
+                .balls
+                .get_mut(id_ball)
+                .ok_or_else(|| key_error(id_ball))?;
             self.stick_ball.resolve(&shot.cue, ball)?;
             ball.state.t = event.time;
         } else if event.event_type == EventType::BALL_TABLE {
@@ -576,7 +576,8 @@ fn strip_init_false(slot: &mut Value) {
 ///   reading dispatches each slot on `model`.
 /// * msgpack: the hooks are not registered for it, so cattrs writes the same
 ///   keys without the `init=False` fields `model` and `dim`, and cannot read
-///   the file back: `StructureHandlerNotFoundError` (a `ValueError`).
+///   the file back: `StructureHandlerNotFoundError`, a cattrs error that is
+///   kept as [`Error::Structure`] like the other structuring errors.
 impl Structure for Resolver {
     fn unstructure(&self, fmt: SerializeFormat) -> Value {
         register_serialize_hooks();
@@ -605,7 +606,7 @@ impl Structure for Resolver {
 
     fn structure(v: &Value, fmt: SerializeFormat) -> Result<Self> {
         if fmt == SerializeFormat::MSGPACK {
-            return Err(Error::Value(
+            return Err(Error::Structure(
                 "Unsupported type: <class 'pooltool.physics.resolve.ball_ball.core.\
                  BallBallCollisionStrategy'>. Register a structure hook for it."
                     .into(),
