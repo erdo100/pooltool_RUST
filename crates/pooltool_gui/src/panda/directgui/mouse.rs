@@ -1,6 +1,6 @@
 //! No Python original (Panda3D `PGTop`, `MouseWatcher` regions, `PGItem` callbacks)
 //!
-//! What makes the widgets react: every active [`PgItem`] with a frame is a *region*
+//! What makes the widgets react: every active [`PgItem`](super::item::PgItem) with a frame is a *region*
 //! of the mouse watcher. Each frame the regions under the cursor are sorted the
 //! way Panda sorts them (cull bin first, then the draw order or the order of the
 //! scene graph walk), the highest one is the *preferred* region and the cursor

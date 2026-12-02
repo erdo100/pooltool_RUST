@@ -1483,3 +1483,75 @@ fn align_to_matches_python() {
         &bad[..bad.len().min(10)]
     );
 }
+
+// ---------------------------------------------------------------------------
+// quirks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn set_frame_with_the_same_frame_keeps_the_frame_geometry() {
+    // PGItem::set_frame returns early when the frame is unchanged (Panda 1.11): the
+    // frame nodes stay, DirectGui's `setFrameSize` relies on it.
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = WidgetOptions::frame();
+    o.parent = Some(holder);
+    o.frame_size = Some([-1.0, 1.0, -1.0, 1.0]);
+    let w = Widget::new_frame(world, o);
+    let before = item::item(world, w.0).states[0].frame_node;
+    assert!(!before.is_empty());
+    item::set_frame(world, w.0, [-1.0, 1.0, -1.0, 1.0]);
+    assert_eq!(item::item(world, w.0).states[0].frame_node, before);
+    item::set_frame(world, w.0, [-2.0, 1.0, -1.0, 1.0]);
+    assert!(item::item(world, w.0).states[0].frame_node.is_empty());
+}
+
+#[test]
+fn align_to_with_the_origin_and_a_pgitem_is_a_type_error() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (_, holder) = a2d_holder(world);
+    let mut o = WidgetOptions::frame();
+    o.parent = Some(holder);
+    o.frame_size = Some([-1.0, 1.0, -1.0, 1.0]);
+    let w = Widget::new_frame(world, o);
+    let plain = holder.attach_new_node(world, "plain");
+    assert!(align_to(world, w.0, plain, ugui::OO, None, (0.0, 0.0)).is_err());
+    assert!(align_to(world, plain, w.0, ugui::LL, Some(ugui::OO), (0.0, 0.0)).is_err());
+    assert!(align_to(world, plain, w.0, ugui::OO, Some(ugui::LL), (0.0, 0.0)).is_ok());
+}
+
+#[test]
+#[should_panic(expected = "Cannot modify 'font'")]
+fn custom_onscreen_text_refuses_a_font() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let f = font(world, "LABTSECS");
+    ugui::custom_onscreen_text(
+        world,
+        None,
+        pooltool_gui::panda::gui2d::OnscreenTextOptions {
+            text: "x".into(),
+            font: Some(f),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn custom_onscreen_text_uses_the_named_font() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let t = ugui::custom_onscreen_text(
+        world,
+        Some("LABTSECS"),
+        pooltool_gui::panda::gui2d::OnscreenTextOptions {
+            text: "Hello".into(),
+            ..Default::default()
+        },
+    );
+    let want = font(world, "LABTSECS");
+    let got = t.text_node.read(world, |d| d.get_font());
+    assert_eq!(got, Some(want));
+}
