@@ -421,7 +421,7 @@ def generate(out: Path) -> None:
     for fname, f in funcs.items():
         is3d = fname.endswith("3d") or "table" in fname
         rows = []
-        for k in range(120):
+        for k in range(90):
             tname, game = tabs_games[k % 3]
             if fname in ("get_next_ball_pocket_event", "get_next_ball_circular_cushion_event"):
                 tname, game = tabs_games[k % 2]

@@ -280,6 +280,22 @@ def case_table(
     return rows
 
 
+def normalize_newlines(path: Path) -> None:
+    """pooltool writes json/yaml in text mode, which gives CRLF on Windows; store LF everywhere."""
+    if path.suffix in (".json", ".yaml", ".yml"):
+        data = path.read_bytes()
+        crlf = bytes([13, 10])
+        if crlf in data:
+            path.write_bytes(data.replace(crlf, bytes([10])))
+
+
+def pt_save(path: Path, saver: Any) -> None:
+    """Run a pooltool save function (``saver(path)``) and normalize line endings."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    saver(path)
+    normalize_newlines(path)
+
+
 def write_msgpack(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(msgpack.packb(data, use_bin_type=True))

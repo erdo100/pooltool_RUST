@@ -150,7 +150,7 @@ def run_scenario(
         "final_t": float(shot.t),
     }
     meta.update(extra_meta or {})
-    return {"meta": meta, "input": inp, "events": events, "states": states, "fresh_next": fresh}
+    return {"meta": meta, "input": inp, "events": events, "states": states, "fresh_next": fresh, "_shot": shot}
 
 
 def rack_system(game: GameType, seed: int) -> tuple[System, str]:
@@ -399,6 +399,13 @@ def generate(out: Path) -> None:
     for sid, build in all_scen:
         system, engine, tname, seed, desc = build()
         rec = run_scenario(sid, desc, system, engine, tname, seed)
+        shot = rec.pop("_shot")
+        # golden files in pooltool's own serialization: every input system, a subset of simulated systems
+        for ext in ("json", "msgpack"):
+            c.pt_save(out / "serialization/systems" / f"{sid}.input.{ext}", system.save)
+            if sid.endswith(("/default_01", "/3d_00", "/pot_00")):
+                c.pt_save(out / "serialization/systems" / f"{sid}.simulated.{ext}", shot.save)
+        assert System.load(out / "serialization/systems" / f"{sid}.input.msgpack") == system
         path = out / SUB / f"{sid}.msgpack"
         c.write_msgpack(path, rec)
         counts: dict[str, int] = {}
