@@ -76,7 +76,10 @@ fn sorted_children(world: &World, np: NodePath) -> Vec<NodePath> {
         .into_iter()
         .filter(|c| {
             c.entity()
-                .is_some_and(|e| world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none())
+                .is_some_and(|e| {
+                    world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none()
+                        && world.get::<item::PgInternal>(e).is_none()
+                })
         })
         .enumerate()
         .map(|(i, c)| {
@@ -364,7 +367,7 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
             if text != t["text"].as_str().unwrap() {
                 bad.push(format!("{at}: text {text:?} != {}", t["text"]));
             }
-            if let Some(wl) = t.get("left") {
+            if let Some(wl) = t.get("left").filter(|v| !v.is_null()) {
                 for (nm, g, w) in [("left", l, wl), ("right", r, &t["right"]), ("bottom", b, &t["bottom"]), ("top", tp, &t["top"])] {
                     if !close(g, w) {
                         bad.push(format!("{at}: text {nm} {g} != {w}"));
@@ -397,6 +400,26 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
             }
             if it.state as i64 != pg["getState"].as_i64().unwrap() {
                 bad.push(format!("{at}: state {}", it.state));
+            }
+            if let PgKind::Entry(e) = &it.kind {
+                let text: String = e.text.iter().collect();
+                if text != pg["getText"].as_str().unwrap() {
+                    bad.push(format!("{at}: entry text {text:?} != {}", pg["getText"]));
+                }
+                let checks = [
+                    ("getCursorPosition", e.cursor_position as f64),
+                    ("getMaxChars", e.max_chars as f64),
+                    ("getMaxWidth", f64::from(e.max_width)),
+                    ("getNumLines", e.num_lines as f64),
+                ];
+                for (k, got) in checks {
+                    if (got - f(&pg[k])).abs() > 1e-5 {
+                        bad.push(format!("{at}: {k} {got} != {}", pg[k]));
+                    }
+                }
+                if e.overflow_mode != pg["getOverflowMode"].as_bool().unwrap() {
+                    bad.push(format!("{at}: overflow mode {}", e.overflow_mode));
+                }
             }
             if let Some(m) = want.get("to_a2d") {
                 let mine = mat_rows(d.np.get_mat_of(world, a2d));
@@ -952,4 +975,59 @@ fn text_overlays() {
     ] {
         overlay_case(file);
     }
+}
+
+// ---------------------------------------------------------------------------
+// entries
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::directgui::entry::EntryOptions;
+
+/// `MenuInput.create(...)` without its message and info button (they are not
+/// part of the sampler).
+fn menu_input(world: &mut World, parent: NodePath, text: &str, z: f32) -> Widget {
+    menu_title(world, parent, "Frame Rate:", Vec3::new(-0.9, 0.0, z));
+    let labtsecw = font(world, "LABTSECW");
+    let mut o = EntryOptions::default();
+    o.base = {
+        let mut b = WidgetOptions::frame().with_text("");
+        b.state_normal = true;
+        b.num_states = 3;
+        b
+    };
+    o.base.parent = Some(parent);
+    o.base.scale = Some(Vec3::splat(0.07 * 0.6));
+    o.base.relief = Relief::Sunken;
+    o.base.frame_color = vec![[1.0, 1.0, 1.0, 0.7]];
+    o.base.text_options = TextOptions {
+        fg: Some([0.1, 0.1, 0.1, 1.0]),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    o.base.pos = Some(Vec3::new(-0.1, 0.0, z));
+    o.width = 10.0;
+    o.initial_text = text.to_string();
+    o.num_lines = 1;
+    o.overflow = true;
+    Widget::new_entry(world, o)
+}
+
+#[test]
+fn widgets_entry() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    for (i, text) in ["45", "", "123456789012345678901234567890", "45"].iter().enumerate() {
+        menu_input(world, holder, text, 0.7 - 0.3 * i as f32);
+    }
+    let mut o = EntryOptions::default();
+    o.base.parent = Some(holder);
+    o.initial_text = "hello".to_string();
+    o.width = 12.0;
+    o.base.pos = Some(Vec3::new(0.6, 0.0, 0.3));
+    o.base.scale = Some(Vec3::splat(0.05));
+    Widget::new_entry(world, o);
+    boop(world);
+    let fx = fixture("widgets_entry");
+    report(compare(world, holder, &fx, a2d, "widgets_entry"));
 }

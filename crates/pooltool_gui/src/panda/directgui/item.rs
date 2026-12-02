@@ -192,7 +192,46 @@ pub struct EntryData {
     pub cursor_scale: NodePath,
     pub cursor_def: NodePath,
     pub current_text: NodePath,
+    pub current_padding: f32,
+    pub cursor_stale: bool,
+    /// `_last_text_def`: the text def node the text was assembled for.
+    pub last_text_def: Option<crate::panda::text::TextNode>,
 }
+
+impl Default for EntryData {
+    fn default() -> Self {
+        Self {
+            text: Vec::new(),
+            cursor_position: 0,
+            max_chars: 0,
+            max_width: 10.0,
+            num_lines: 1,
+            accept_enabled: true,
+            cursor_keys_active: true,
+            obscure_mode: false,
+            overflow_mode: false,
+            blink_start: 0.0,
+            blink_rate: 1.0,
+            cursor_visible: true,
+            text_defs: vec![None; 3],
+            text_stale: true,
+            background_focus: false,
+            text_root: NodePath::empty(),
+            cursor_scale: NodePath::empty(),
+            cursor_def: NodePath::empty(),
+            current_text: NodePath::empty(),
+            current_padding: 0.0,
+            cursor_stale: true,
+            last_text_def: None,
+        }
+    }
+}
+
+/// Marks a node that Panda keeps outside the scene graph but that must be drawn
+/// with its item (the text and the cursor of a `PGEntry`): dumps and bounds of
+/// the graph skip it.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PgInternal;
 
 /// The variants of `PGItem`.
 #[derive(Debug, Clone)]
@@ -642,7 +681,9 @@ pub fn tight_bounds_rel(world: &World, np: NodePath, rel: NodePath) -> Option<(V
     let start = np.entity()?;
     let mut stack = vec![start];
     while let Some(e) = stack.pop() {
-        if e != start && world.get::<PgStateRoot>(e).is_some() {
+        if e != start
+            && (world.get::<PgStateRoot>(e).is_some() || world.get::<PgInternal>(e).is_some())
+        {
             continue;
         }
         let m = inverse * NodePath::from_entity(e).net_mat(world);

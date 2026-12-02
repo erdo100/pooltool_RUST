@@ -241,7 +241,7 @@ pub enum Extra {
     None,
     OptionMenu(Box<super::option_menu::OptionMenuData>),
     CheckButton(Box<super::check_button::CheckButtonData>),
-    Entry(Box<super::entry::EntryOptions>),
+    Entry(Box<super::entry::EntryCommands>),
     ScrolledFrame(Box<super::scroll::ScrolledFrameData>),
     ScrollBar(Box<super::scroll::ScrollBarData>),
 }
