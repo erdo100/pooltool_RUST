@@ -15,9 +15,8 @@ use super::_camera::CameraState;
 /// Reads every `*.json` of `dir` as a [`CameraState`], keyed by file stem.
 pub fn load_camera_states(dir: impl AsRef<Path>) -> Result<BTreeMap<String, CameraState>> {
     let mut states = BTreeMap::new();
-    let entries = std::fs::read_dir(dir.as_ref()).map_err(|e| {
-        pooltool::error::Error::Io(format!("{}: {e}", dir.as_ref().display()))
-    })?;
+    let entries = std::fs::read_dir(dir.as_ref())
+        .map_err(|e| pooltool::error::Error::Io(format!("{}: {e}", dir.as_ref().display())))?;
     for entry in entries {
         let path = entry
             .map_err(|e| pooltool::error::Error::Io(e.to_string()))?

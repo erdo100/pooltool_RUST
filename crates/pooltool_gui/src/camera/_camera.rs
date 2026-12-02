@@ -42,7 +42,8 @@ use crate::constants::{
     ROTATE_SENSITIVITY_Y, ZOOM_SENSITIVITY,
 };
 use crate::globals::require_showbase;
-use crate::panda::{Ctx, NodePath, Transparency, gltf_to_panda};
+use crate::panda::nodepath::Transparency;
+use crate::panda::{Ctx, NodePath, gltf_to_panda};
 use crate::simplepbr::SimplePbrTonemap;
 use crate::utils::multiply_cw;
 
@@ -496,7 +497,9 @@ impl Camera {
 
         if self.fixated {
             let none_error = || {
-                Error::Type("Arguments must match one of: setPos(const LVecBase3f &pos)".to_string())
+                Error::Type(
+                    "Arguments must match one of: setPos(const LVecBase3f &pos)".to_string(),
+                )
             };
             let pos = camera_state.fixation_pos.ok_or_else(none_error)?;
             self.fixation.set_pos(world, to_vec3(pos));

@@ -4,7 +4,7 @@
 //! [`Camera`] slot of `Global`. Below them the rig of the rendering spike
 //! ([`spawn_rig`]), which G11 retires.
 //!
-//! The spike rig: //! The Python camera is two nodes: a *fixation* node (the point the camera
+//! The spike rig: the Python camera is two nodes: a *fixation* node (the point the camera
 //! looks at and rotates about) and the *camera* node, a child of the fixation at
 //! `(distance, 0, 0)` with `lookAt` pointing back at it. A `CameraState` is the
 //! position and HPR of both. The same two entities exist here, in Panda3D's
