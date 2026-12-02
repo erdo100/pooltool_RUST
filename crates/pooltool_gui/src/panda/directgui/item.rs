@@ -221,6 +221,8 @@ pub struct PgItem {
     pub suppress_keys: bool,
     /// The item is part of a managed assembly that Panda hides (`set_overall_hidden`).
     pub overall_hidden: bool,
+    /// The slider bar or scroll frame that listens to this item (`PGItemNotify`).
+    pub notify: NodePath,
 }
 
 #[derive(Resource, Default)]
@@ -240,6 +242,7 @@ impl PgItem {
             suppress_mouse: false,
             suppress_keys: false,
             overall_hidden: false,
+            notify: NodePath::empty(),
         }
     }
 

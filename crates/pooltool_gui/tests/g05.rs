@@ -93,6 +93,18 @@ fn sorted_children(world: &World, np: NodePath) -> Vec<NodePath> {
     keyed.into_iter().map(|(_, _, c)| c).collect()
 }
 
+#[derive(Clone, Copy)]
+struct Opts {
+    max_depth: Option<usize>,
+    states: bool,
+}
+
+const FULL: Opts = Opts {
+    max_depth: None,
+    states: true,
+};
+
+#[allow(clippy::too_many_arguments)]
 fn walk(
     world: &World,
     np: NodePath,
@@ -101,6 +113,8 @@ fn walk(
     state: usize,
     item_np: Option<NodePath>,
     out: &mut Vec<Dumped>,
+    opts: Opts,
+    depth: usize,
 ) {
     let idx = out.len() as i64;
     out.push(Dumped {
@@ -110,6 +124,9 @@ fn walk(
         state,
         item: item_np,
     });
+    if opts.max_depth.is_some_and(|m| depth >= m) {
+        return;
+    }
     let is_item = kind == Kind::Node && item::try_item(world, np).is_some();
     let me_item = if is_item { Some(np) } else { item_np };
     let mut states: Vec<(usize, NodePath)> = Vec::new();
@@ -120,9 +137,12 @@ fn walk(
             continue;
         }
         let k = if kind == Kind::Node { Kind::Node } else { Kind::InState };
-        walk(world, c, idx, k, 0, me_item, out);
+        walk(world, c, idx, k, 0, me_item, out, opts, depth + 1);
     }
     states.sort_by_key(|s| s.0);
+    if !opts.states {
+        states.clear();
+    }
     for (s, root) in states {
         let sidx = out.len() as i64;
         out.push(Dumped {
@@ -200,9 +220,13 @@ fn vec3_of(v: &Value) -> [f32; 3] {
 
 /// Compares the live graph under `root` with the nodes of a fixture; returns the mismatches.
 fn compare(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str) -> Vec<String> {
+    compare_with(world, root, fx, a2d, label, FULL)
+}
+
+fn compare_with(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str, opts: Opts) -> Vec<String> {
     realize_states(world, root);
     let mut dumped = Vec::new();
-    walk(world, root, -1, Kind::Node, 0, None, &mut dumped);
+    walk(world, root, -1, Kind::Node, 0, None, &mut dumped, opts, 0);
     let nodes = fx["nodes"].as_array().unwrap();
     let mut bad = Vec::new();
     if dumped.len() != nodes.len() {
@@ -592,5 +616,88 @@ fn realize_states(world: &mut World, root: NodePath) {
             }
         }
         stack.extend(np.get_children(world));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// scrolled frames
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::directgui::scroll::{ScrolledFrameOptions};
+
+/// `mk_sf` of the generator: the scrolled frame as the menu builds it.
+fn make_scrolled_frame(world: &mut World, parent: NodePath, canvas: [f32; 4]) -> Widget {
+    let mut o = ScrolledFrameOptions::default();
+    o.base.parent = Some(parent);
+    o.base.frame_color = vec![[1.0, 1.0, 1.0, 0.2]];
+    o.canvas_size = canvas;
+    o.base.frame_size = Some([-1.0, 1.0, -0.9, 0.3]);
+    o.scroll_bar_width = 0.04;
+    o.horizontal_scroll_frame_size = Some([0.0, 0.0, 0.0, 0.0]);
+    let sf = Widget::new_scrolled_frame(world, o);
+    let vs = sf.vertical_scroll(world);
+    vs.set_page_size(world, 0.05);
+    let canvas_np = sf.get_canvas(world);
+    for (text, z) in [("top of canvas", 0.8_f32), ("bottom of canvas", -2.8)] {
+        let mut l = WidgetOptions::label().with_text(text);
+        l.parent = Some(canvas_np);
+        l.pos = Some(Vec3::new(-0.5, 0.0, z));
+        l.scale = Some(Vec3::splat(0.1));
+        Widget::new_label(world, l);
+    }
+    sf
+}
+
+#[test]
+fn widgets_scrolled_frame() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    make_scrolled_frame(world, holder, [-1.0, 1.0, -3.0, 1.0]);
+    let mut o = ScrolledFrameOptions::default();
+    o.base.parent = Some(holder);
+    o.canvas_size = [-2.0, 2.0, -2.0, 2.0];
+    o.base.frame_size = Some([-0.5, 0.5, -0.5, 0.5]);
+    o.base.pos = Some(Vec3::new(1.3, 0.0, 0.0));
+    Widget::new_scrolled_frame(world, o);
+    boop(world);
+    let fx = fixture("widgets_scrolled_frame");
+    report(compare(world, holder, &fx, a2d, "widgets_scrolled_frame"));
+}
+
+#[test]
+fn widgets_scrolled_frame_small_canvas() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    make_scrolled_frame(world, holder, [-1.0, 1.0, -0.5, 0.2]);
+    boop(world);
+    let fx = fixture("widgets_scrolled_frame_small_canvas");
+    report(compare(world, holder, &fx, a2d, "small_canvas"));
+}
+
+#[test]
+fn widgets_scrolled_frame_values() {
+    for (v, suffix) in [(0.25_f32, "0_25"), (0.5, "0_5"), (1.0, "1_0")] {
+        let mut app = gui_app();
+        let world = app.world_mut();
+        let (a2d, holder) = a2d_holder(world);
+        let sf = make_scrolled_frame(world, holder, [-1.0, 1.0, -3.0, 1.0]);
+        boop(world);
+        sf.vertical_scroll(world).set_scroll_value(world, v);
+        boop(world);
+        let name = format!("widgets_scrolled_frame_value_{suffix}");
+        let fx = fixture(&name);
+        report(compare_with(
+            world,
+            holder,
+            &fx,
+            a2d,
+            &name,
+            Opts {
+                max_depth: Some(3),
+                states: false,
+            },
+        ));
     }
 }
