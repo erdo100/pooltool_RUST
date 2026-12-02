@@ -5,7 +5,8 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Face, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, CompareFunction, Face, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
 
@@ -15,6 +16,7 @@ use super::lights::{GpuLight, LightRig, MAX_LIGHTS};
 pub const PBR_SHADER: &str = "embedded://pooltool_gui/simplepbr/shaders/pbr.wesl";
 
 const FLAG_ALPHA_MASK: u32 = 1;
+const FLAG_SHADER_OFF: u32 = 2;
 
 /// What panda3d-gltf puts into Panda3D's `Material`, `TextureAttrib` and
 /// `ColorScaleAttrib` for one glTF material, plus the lights of the node it
@@ -42,6 +44,14 @@ pub struct SimplePbrMaterial {
     pub cull_mode: Option<Face>,
     /// The lights `setLight` switched on for the node, and the ambient term.
     pub rig: LightRig,
+    /// `render.set_shader_off()` (`graphics.shader = false`): Panda draws with
+    /// its fixed-function replacement, which has no lighting and no material
+    /// factors. The color is the base color texture times the color scale.
+    pub shader_off: bool,
+    /// `setDepthWrite(False)` turns this off.
+    pub depth_write: bool,
+    /// `setDepthTest(False)` turns this off.
+    pub depth_test: bool,
     #[texture(1)]
     #[sampler(2)]
     pub base_color_texture: Option<Handle<Image>>,
@@ -64,6 +74,9 @@ impl Default for SimplePbrMaterial {
             alpha_mode: AlphaMode::Opaque,
             cull_mode: Some(Face::Back),
             rig: LightRig::default(),
+            shader_off: false,
+            depth_write: true,
+            depth_test: true,
             base_color_texture: None,
             metal_roughness_texture: None,
             emission_texture: None,
@@ -86,10 +99,13 @@ pub struct SimplePbrUniform {
 
 impl From<&SimplePbrMaterial> for SimplePbrUniform {
     fn from(m: &SimplePbrMaterial) -> Self {
-        let (flags, cutoff) = match m.alpha_mode {
+        let (mut flags, cutoff) = match m.alpha_mode {
             AlphaMode::Mask(cutoff) => (FLAG_ALPHA_MASK, cutoff),
             _ => (0, 0.0),
         };
+        if m.shader_off {
+            flags |= FLAG_SHADER_OFF;
+        }
         Self {
             base_color: m.base_color.to_vec4(),
             emission: m.emission.to_vec4(),
@@ -107,12 +123,16 @@ impl From<&SimplePbrMaterial> for SimplePbrUniform {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SimplePbrKey {
     cull_mode: Option<Face>,
+    depth_write: bool,
+    depth_test: bool,
 }
 
 impl From<&SimplePbrMaterial> for SimplePbrKey {
     fn from(m: &SimplePbrMaterial) -> Self {
         Self {
             cull_mode: m.cull_mode,
+            depth_write: m.depth_write,
+            depth_test: m.depth_test,
         }
     }
 }
@@ -141,6 +161,14 @@ impl Material for SimplePbrMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = key.bind_group_data.cull_mode;
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            // Panda3D writes depth for blended geometry too (the transparent
+            // bin only changes the draw order); Bevy would not.
+            depth.depth_write_enabled = Some(key.bind_group_data.depth_write);
+            if !key.bind_group_data.depth_test {
+                depth.depth_compare = Some(CompareFunction::Always);
+            }
+        }
         Ok(())
     }
 }
