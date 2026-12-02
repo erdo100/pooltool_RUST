@@ -396,11 +396,7 @@ impl CircularCushionSegment {
     /// equally near.
     pub fn get_normal_3d(&self, xyz: &[f64; 3]) -> [f64; 3] {
         if xyz[0] == self.center[0] && xyz[1] == self.center[1] {
-            return [
-                0.0,
-                0.0,
-                if xyz[2] >= self.center[2] { 1.0 } else { -1.0 },
-            ];
+            return [0.0, 0.0, if xyz[2] >= self.center[2] { 1.0 } else { -1.0 }];
         }
         let nose = self.nearest_nose_point(xyz);
         let v: [f64; 3] = std::array::from_fn(|i| xyz[i] - nose[i]);

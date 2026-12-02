@@ -11,8 +11,7 @@ use crate::compat::IndexMap;
 use crate::error::{Error, Result};
 use crate::game::datatypes::GameType;
 use crate::objects::table::specs::{
-    BilliardTableSpecs, PocketTableSpecs, SnookerTableSpecs, TableModelDescr, TableSpecs,
-    TableType,
+    BilliardTableSpecs, PocketTableSpecs, SnookerTableSpecs, TableModelDescr, TableSpecs, TableType,
 };
 
 crate::str_enum! {

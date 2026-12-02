@@ -19,8 +19,7 @@ use crate::objects::table::layout::{
     create_pocket_table_pockets,
 };
 pub use crate::objects::table::specs::{
-    BilliardTableSpecs, PocketTableSpecs, SnookerTableSpecs, TableModelDescr, TableSpecs,
-    TableType,
+    BilliardTableSpecs, PocketTableSpecs, SnookerTableSpecs, TableModelDescr, TableSpecs, TableType,
 };
 use crate::serialize::{Fields, MapBuilder, SerializeFormat, Structure, Value};
 
@@ -219,7 +218,9 @@ impl Table {
     /// radii do not meet the rails).
     pub fn from_table_specs(specs: &TableSpecs) -> Result<Table> {
         let (segments, pockets) = match specs {
-            TableSpecs::Billiard(s) => (create_billiard_table_cushion_segments(s)?, IndexMap::new()),
+            TableSpecs::Billiard(s) => {
+                (create_billiard_table_cushion_segments(s)?, IndexMap::new())
+            }
             TableSpecs::Pocket(s) => (
                 create_pocket_table_cushion_segments(s)?,
                 create_pocket_table_pockets(s),
