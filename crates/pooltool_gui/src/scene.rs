@@ -34,9 +34,19 @@ use crate::spike_data::{
 };
 
 const BALL_SET: &str = "pooltool_pocket";
-const TABLE_MODEL: &str = "table/seven_foot_showood/seven_foot_showood.glb";
-const ROOM_MODEL: &str = "room/room.glb";
-const FLOOR_MODEL: &str = "room/floor.glb";
+const TABLE_MODEL: &str = "table/seven_foot_showood/seven_foot_showood";
+const ROOM_MODEL: &str = "room/room";
+const FLOOR_MODEL: &str = "room/floor";
+
+/// `Environment.init` and `TableModelDescr.get_path`: the `_pbr` variant when
+/// `physical_based_rendering` is on.
+fn model_file(stem: &str, pbr: bool) -> String {
+    if pbr {
+        format!("{stem}_pbr.glb")
+    } else {
+        format!("{stem}.glb")
+    }
+}
 const CUE_MODEL: &str = "cue/cue/cue.glb";
 
 /// What the spike should do.
@@ -47,6 +57,9 @@ pub struct SpikeArgs {
     /// With `--window-screenshot <path>`: open a window, save what it shows, exit
     /// (checks that the window path stores the same bytes as the image path).
     pub window_screenshot: Option<PathBuf>,
+    /// `--pbr`: `settings.graphics.physical_based_rendering`, which selects the
+    /// `*_pbr.glb` models of the table, room and floor.
+    pub pbr: bool,
     /// Name of one of [`CAMERA_STATES`].
     pub camera: String,
     pub size: (u32, u32),
@@ -58,6 +71,7 @@ impl Default for SpikeArgs {
         Self {
             screenshot: None,
             window_screenshot: None,
+            pbr: false,
             camera: "offcenter".into(),
             size: (system.window_width, system.window_height()),
         }
@@ -76,6 +90,7 @@ impl SpikeArgs {
                 "--window-screenshot" => {
                     out.window_screenshot = Some(PathBuf::from(value("a path")?))
                 }
+                "--pbr" => out.pbr = true,
                 "--camera" => out.camera = value("a camera state name")?,
                 "--size" => {
                     let text = value("WIDTHxHEIGHT")?;
@@ -114,7 +129,8 @@ pub fn run_spike(args: SpikeArgs) -> Result<(), String> {
             names.join(", ")
         )
     })?;
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    settings.graphics.physical_based_rendering = args.pbr;
 
     let mut app = App::new();
     let plugins = DefaultPlugins
@@ -217,12 +233,14 @@ fn setup_spike(
     mut commands: Commands,
     assets: Res<AssetServer>,
     environment: Res<Environment>,
+    settings: Res<Settings>,
     setup: Res<SpikeSetup>,
 ) {
     let assets = &*assets;
     let environment = &*environment;
     let state = &setup.state;
     let target = setup.target.clone();
+    let pbr = settings.graphics.physical_based_rendering;
     let render = spawn_root(&mut commands);
     let scene = commands
         .spawn((
@@ -251,7 +269,7 @@ fn setup_spike(
         scene,
         model(
             "table",
-            TABLE_MODEL,
+            &model_file(TABLE_MODEL, pbr),
             Transform::default(),
             LightSet::Table,
             LinearRgba::WHITE,
@@ -266,7 +284,14 @@ fn setup_spike(
             &mut commands,
             assets,
             scene,
-            model(name, path, offset, LightSet::Room, LinearRgba::WHITE, false),
+            model(
+                name,
+                &model_file(path, pbr),
+                offset,
+                LightSet::Room,
+                LinearRgba::WHITE,
+                false,
+            ),
         );
     }
 
