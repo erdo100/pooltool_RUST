@@ -1,4 +1,1202 @@
 //! Port of pooltool/ani/animate.py
 //!
-//! Stub written by G01 so that the module tree exists; package G16 fills it in:
-//! `Interface`, `Game`, `FrameStepper`, `ShotViewer`, `window_task`.
+//! The game flow: [`Interface`] (what `ShowBase` plus pooltool's set-up is in
+//! Python), its three users [`Game`] (`run-pooltool`), [`ShotViewer`] (`pt.show`)
+//! and [`FrameStepper`] (offscreen frame by frame), the window task and the
+//! order of set-up and tear-down.
+//!
+//! # From Python to Rust
+//!
+//! | Python | Rust |
+//! |---|---|
+//! | `ShowBaseConfig`, `ShowBaseConfig.default()`, `DEFAULT_FBF_CONFIG` | [`ShowBaseConfig`], [`ShowBaseConfig::default`], [`DEFAULT_FBF_CONFIG`] |
+//! | `Interface(ShowBase)` | [`Interface`]: the Bevy `App` is the `ShowBase`; [`Interface::new`] does what `__init__` does after the window exists |
+//! | `Interface.close_scene`, `create_scene`, `monitor`, `increment_frame` | associated functions and tasks of the same names |
+//! | `window_task` | [`window_task`] (decisions in [`enters_purgatory`] and [`window_task_resize`]) |
+//! | `Game._create_system`, `_enter_game`, `attach_system`, `attach_ruleset` | [`create_system`], [`Game::enter_game`], [`attach_system`], [`attach_ruleset`] |
+//! | `Game.start` (`taskMgr.run()`) | the caller's `App::run()`; [`build_app`] makes the app |
+//! | `ShotViewer.show` | [`ShotViewer::show`] up to `taskMgr.run()`, which `interact::show` does |
+//! | `FrameStepper.iterator` | [`FrameStepper::iterator`] and [`FrameIterator`] |
+//! | `boop(frames)` | [`boop`] |
+//! | the module singletons `multisystem`, `cam` | slots of `Global`: the core's [`MultiSystem`] and [`Camera`] |
+//! | `Global.game` | [`attach_ruleset`], [`with_game`] (see there) |
+//!
+//! # What is still a placeholder
+//!
+//! Everything that needs the scene (`visual`, G11), the mode machine (G12 to
+//! G15), the HUD (G08), the menus (G07), the cue avoidance (G13) or the text
+//! overlay (G05) goes through one function of the private module `seams`, with a
+//! comment `PREWORK(G16): needs <ID>: <what>`. The seams do nothing today; the
+//! package G16 fills them in when its inputs are merged, and nothing else in
+//! this file has to change.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bevy::prelude::*;
+use pooltool::config::{GameplayConfig, GraphicsConfig, settings};
+use pooltool::error::{Error, Result};
+use pooltool::layouts::get_rack;
+use pooltool::objects::cue::datatypes::Cue;
+use pooltool::objects::table::collection::prebuilt_specs;
+use pooltool::objects::table::datatypes::Table;
+use pooltool::ruleset::{Player, Ruleset, get_ruleset};
+use pooltool::system::{MultiSystem, System};
+use pooltool::utils::{Run, TableValue, get_total_memory_usage, human_readable_file_size};
+
+use crate::camera::{Camera, CameraState};
+use crate::constants::MENU_TEXT_SCALE;
+use crate::globals::update_aspect2d;
+use crate::panda::clock::ClockMode;
+use crate::panda::task::{Task, TaskStatus};
+use crate::panda::window::WindowProperties;
+use crate::panda::{Ctx, NodePath};
+use crate::simplepbr::SimplePbrSettings;
+use crate::tasks;
+
+// ---------------------------------------------------------------------------
+// ShowBaseConfig
+// ---------------------------------------------------------------------------
+
+/// `window_type` of `ShowBase`: `"onscreen"` or `"offscreen"` (Python also
+/// allows `None`, which means the same as the default of ShowBase: onscreen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowType {
+    Onscreen,
+    Offscreen,
+}
+
+/// `FrameBufferProperties` as far as pooltool sets them: every field is
+/// "unset" until a setter is called, like Panda's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameBufferProperties {
+    /// `setRgbColor(True)`.
+    pub rgb_color: Option<bool>,
+    /// `setRgbaBits(r, g, b, a)`.
+    pub rgba_bits: Option<[u8; 4]>,
+    /// `setDepthBits(n)`.
+    pub depth_bits: Option<u8>,
+}
+
+/// `ShowBaseConfig` (an attrs class, all fields default to `None` / `False`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowBaseConfig {
+    pub window_type: Option<WindowType>,
+    pub window_size: Option<(u32, u32)>,
+    pub fb_prop: Option<FrameBufferProperties>,
+    pub monitor: bool,
+}
+
+impl ShowBaseConfig {
+    /// `ShowBaseConfig()`: every field unset.
+    pub const fn new() -> ShowBaseConfig {
+        ShowBaseConfig {
+            window_type: None,
+            window_size: None,
+            fb_prop: None,
+            monitor: false,
+        }
+    }
+
+    /// `ShowBaseConfig.default()`: an onscreen window of the default size.
+    #[allow(clippy::should_implement_trait)]
+    pub const fn default() -> ShowBaseConfig {
+        ShowBaseConfig {
+            window_type: Some(WindowType::Onscreen),
+            window_size: None,
+            fb_prop: None,
+            monitor: false,
+        }
+    }
+
+    /// `attrs.evolve(config, monitor=monitor)`.
+    pub const fn with_monitor(self, monitor: bool) -> ShowBaseConfig {
+        ShowBaseConfig { monitor, ..self }
+    }
+}
+
+/// `FBF_FBP`: RGB 8-8-8, no alpha, 24 bit depth.
+pub const FBF_FBP: FrameBufferProperties = FrameBufferProperties {
+    rgb_color: Some(true),
+    rgba_bits: Some([8, 8, 8, 0]),
+    depth_bits: Some(24),
+};
+
+/// `DEFAULT_FBF_CONFIG`: the offscreen configuration of `FrameStepper`.
+pub const DEFAULT_FBF_CONFIG: ShowBaseConfig = ShowBaseConfig {
+    window_type: Some(WindowType::Offscreen),
+    window_size: None,
+    fb_prop: Some(FBF_FBP),
+    monitor: false,
+};
+
+/// The title of `ShotViewer.show`.
+pub const DEFAULT_TITLE: &str = "Press <esc> to continue program execution";
+
+/// Position of the viewer's title (`pos=(-1.55, -0.93)`, in `aspect2d`).
+pub const TITLE_POS: (f32, f32) = (-1.55, -0.93);
+
+/// Scale of the viewer's title: `menu_text_scale * 0.7`.
+pub fn title_scale() -> f64 {
+    MENU_TEXT_SCALE * 0.7
+}
+
+/// The frame rate of an offscreen `FrameStepper` ("Aim to render 10000 FPS so
+/// the clock doesn't sleep between frames").
+pub const FRAME_STEPPER_CLOCK_FPS: f64 = 10000.0;
+
+/// The default size of `FrameStepper.iterator`: `(int(1.6 * 720), 720)`.
+pub const FRAME_STEPPER_SIZE: (u32, u32) = (1152, 720);
+
+/// The default `fps` of `FrameStepper.iterator`.
+pub const FRAME_STEPPER_FPS: f64 = 30.0;
+
+// ---------------------------------------------------------------------------
+// multisystem and Global.game
+// ---------------------------------------------------------------------------
+//
+// PREWORK(G16): needs G12/G11/G08: `Global.game` is the ruleset, a
+// `Box<dyn Ruleset>`. The trait has no `Send + Sync` supertrait, so the box cannot
+// sit in a `Global` slot (they require both). Until the core's `RulesetFactory`
+// returns `Box<dyn Ruleset + Send + Sync>` (open question for the coordinator, see
+// the handoff), the game lives in a thread-local owned by this module, and the
+// modes (G12 to G15) and the HUD (G08) reach it through [`with_game`]. All GUI
+// code runs on the main thread (one exclusive system), so a thread-local is the
+// same as a global there.
+
+thread_local! {
+    static GAME: std::cell::RefCell<Option<Box<dyn Ruleset>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `Game.attach_ruleset(ruleset)` / `Global.game = ruleset`.
+pub fn attach_ruleset(ruleset: Box<dyn Ruleset>) {
+    GAME.with(|g| *g.borrow_mut() = Some(ruleset));
+}
+
+/// `Global.game is not None`.
+pub fn has_game() -> bool {
+    GAME.with(|g| g.borrow().is_some())
+}
+
+/// `Global.game = None`; returns what was there.
+pub fn detach_ruleset() -> Option<Box<dyn Ruleset>> {
+    GAME.with(|g| g.borrow_mut().take())
+}
+
+/// Runs `f` with `Global.game` (`None` when no game is attached).
+pub fn with_game<R>(f: impl FnOnce(Option<&mut (dyn Ruleset + 'static)>) -> R) -> R {
+    GAME.with(|g| f(g.borrow_mut().as_deref_mut()))
+}
+
+/// `Game.attach_system(system)`: `multisystem.reset(); multisystem.append(system)`.
+pub fn attach_system(ctx: &mut Ctx, system: System) {
+    let mut global = ctx.global();
+    let multisystem = multisystem_slot(&mut global);
+    multisystem.reset();
+    multisystem.append(system);
+}
+
+/// The slot of `multisystem` (created empty on first use).
+pub fn multisystem_slot(global: &mut crate::globals::Global) -> &mut MultiSystem {
+    if global.get::<MultiSystem>().is_none() {
+        global.register(MultiSystem::new());
+    }
+    global.get_mut::<MultiSystem>().expect("just registered")
+}
+
+// ---------------------------------------------------------------------------
+// boop, window task
+// ---------------------------------------------------------------------------
+
+/// `boop(frames)`: render a number of frames without running the tasks.
+///
+/// PREWORK(G16): needs G11/G05: Bevy renders after the whole Panda frame, so a
+/// handler cannot render in the middle of itself. The only use is the "Compiling
+/// simulation code..." overlay of [`Game::enter_game`]; with decision D3 (no
+/// warm-up simulation) the overlay is shown and hidden in the same call, as in
+/// the O03 traces (which never see it). Whoever builds the overlay decides whether
+/// it should be visible for two real frames (a task that hides it after two
+/// frames) or not at all.
+pub fn boop(_ctx: &mut Ctx, _frames: u32) {}
+
+/// Whether the window task sends the game to purgatory: the window is not in the
+/// foreground and the mode is none of `{purgatory, menu}`.
+pub fn enters_purgatory(is_window_active: bool, mode_is_purgatory_or_menu: bool) -> bool {
+    !is_window_active && !mode_is_purgatory_or_menu
+}
+
+/// The resize of `window_task`: the window is held at `aspect_ratio`.
+///
+/// Within 5 % of the ratio nothing happens (`None`). Otherwise the window gets the
+/// size of the same area at exactly the ratio: `height = (area / ratio) ** (1 / 2)`,
+/// `width = height * ratio`, both truncated (`int(...)`). Same arithmetic as
+/// [`crate::panda::window::snap_to_aspect`], but in `f64` with the settings'
+/// `f64` ratio, as Python does.
+pub fn window_task_resize(
+    requested_width: u32,
+    requested_height: u32,
+    aspect_ratio: f64,
+) -> Option<(u32, u32)> {
+    let w = f64::from(requested_width);
+    let h = f64::from(requested_height);
+    let diff = (w / h - aspect_ratio).abs();
+    if diff / aspect_ratio < 0.05 {
+        // If they are within 5% of the intended ratio, just let them be.
+        return None;
+    }
+    let requested_area = w * h;
+    let height = (requested_area / aspect_ratio).powf(1.0 / 2.0);
+    let width = height * aspect_ratio;
+    Some((width as u32, height as u32))
+}
+
+/// `window_task(win=None)`: routine for managing window activity and resizing.
+///
+/// Determines whether the window is active. If not, purgatory mode is entered, a
+/// reduced FPS state. Then the window is held at the aspect ratio: for any size
+/// the user chooses, the window is resized to the one with the same area at the
+/// required ratio. Registered for the event `window-event`.
+pub fn window_task(ctx: &mut Ctx) -> Result<()> {
+    let is_window_active = ctx.global().win.foreground;
+    if enters_purgatory(is_window_active, seams::mode_is_purgatory_or_menu(ctx)) {
+        seams::change_mode_purgatory(ctx);
+    }
+
+    let (requested_width, requested_height) = {
+        let global = ctx.global();
+        (global.win.get_x_size(), global.win.get_y_size())
+    };
+    let aspect_ratio = settings().system()?.aspect_ratio;
+    if let Some(size) = window_task_resize(requested_width, requested_height, aspect_ratio) {
+        ctx.global().win.request_properties(WindowProperties {
+            size: Some(size),
+            ..WindowProperties::default()
+        });
+    }
+    Ok(())
+}
+
+/// `_resize_offscreen_window(size)`: `Global.base.win.setSize(...)`.
+///
+/// PREWORK(G16): needs G20: the offscreen render target (an `Image`) is resized by
+/// `image/interface.rs`; here the window state and the `aspect2d` scale follow.
+pub fn resize_offscreen_window(ctx: &mut Ctx, size: (u32, u32)) {
+    ctx.global().win.set_size_from_system(size.0, size.1);
+    update_aspect2d(ctx);
+}
+
+/// `_init_simplepbr()`: the settings of `simplepbr.init(enable_shadows=...,
+/// max_lights=...)`. The pipeline itself is the plugin
+/// [`crate::simplepbr::SimplePbrPlugin`]; this keeps its settings in step, and
+/// `if not settings.graphics.shader: render.set_shader_off()` with them.
+///
+/// Shadows are not part of [`SimplePbrSettings`] (G03 renders without them); the
+/// value is read for the day they are.
+pub fn init_simplepbr(ctx: &mut Ctx) -> Result<()> {
+    let graphics = settings().graphics()?;
+    if let Some(mut pbr) = ctx.world().get_resource_mut::<SimplePbrSettings>() {
+        pbr.max_lights = graphics.max_lights.max(0) as usize;
+        pbr.shader_off = !graphics.shader;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Interface
+// ---------------------------------------------------------------------------
+
+/// `Interface(ShowBase)`: the common part of [`Game`], [`ShotViewer`] and
+/// [`FrameStepper`].
+#[derive(Debug, Clone)]
+pub struct Interface {
+    pub showbase_config: ShowBaseConfig,
+    /// `self.frame`: shared with the `increment_frame` task.
+    frame: Arc<AtomicU64>,
+}
+
+impl Interface {
+    /// `Interface.__init__` after `ShowBase` has made the window (here: after the
+    /// `App` has made it). The order of Python is kept:
+    ///
+    /// 1. `setBackgroundColor(0.04, 0.04, 0.04)`: the lens of [`Camera::init`]
+    ///    carries it.
+    /// 2. `simplepbr.init` and `render.set_shader_off()` ([`init_simplepbr`]).
+    /// 3. `mouse.init()` if the window is a graphics window.
+    /// 4. `cam.init()`.
+    /// 5. The clock: `MLimited` at `settings.graphics.fps`.
+    /// 6. `Global.register_mode_mgr(ModeManager(all_modes, visual))` and
+    ///    `init_modes()` (G12).
+    /// 7. The task `increment_frame`, and `monitor` when asked.
+    /// 8. [`Interface::listen_constant_events`].
+    pub fn new(ctx: &mut Ctx, config: ShowBaseConfig) -> Result<Interface> {
+        let graphics = settings().graphics()?;
+        init_simplepbr(ctx)?;
+
+        if config.window_type != Some(WindowType::Offscreen) {
+            // `isinstance(self.win, GraphicsWindow)`
+            ctx.global().mouse.init();
+        }
+
+        let mut cam = Camera::new();
+        cam.init(ctx)?;
+        ctx.global().register(cam);
+
+        set_clock_limited(ctx, graphics.fps as f64);
+
+        seams::register_mode_mgr_and_init_modes(ctx);
+
+        let interface = Interface {
+            showbase_config: config,
+            frame: Arc::new(AtomicU64::new(0)),
+        };
+        let frame = Arc::clone(&interface.frame);
+        tasks::add(ctx, "increment_frame", move |_ctx, _task| {
+            frame.fetch_add(1, Ordering::Relaxed);
+            TaskStatus::Cont
+        });
+
+        if config.monitor {
+            let frame = Arc::clone(&interface.frame);
+            tasks::add(ctx, "monitor", move |ctx, task| monitor(ctx, task, &frame));
+        }
+
+        Interface::listen_constant_events(ctx);
+        Ok(interface)
+    }
+
+    /// `self.frame`: the number of frames since the interface was made.
+    pub fn frame(&self) -> u64 {
+        self.frame.load(Ordering::Relaxed)
+    }
+
+    /// `_listen_constant_events()`: events that are mode independent.
+    pub fn listen_constant_events(ctx: &mut Ctx) {
+        tasks::register_event(ctx, "window-event", |ctx, _params| {
+            if let Err(error) = window_task(ctx) {
+                fatal(ctx, &error);
+            }
+        });
+        tasks::register_event(ctx, "close-scene", |ctx, _params| {
+            Interface::close_scene(ctx);
+        });
+        tasks::register_event(ctx, "toggle-help", |ctx, _params| {
+            seams::hud_toggle_help(ctx);
+        });
+    }
+
+    /// `close_scene()`: tears the scene down. Order of Python:
+    ///
+    /// 1. leave parallel mode, `visual.teardown()`, `visual.strokes.clear()`;
+    /// 2. remove the node `scene` from `render`;
+    /// 3. `hud.destroy()`;
+    /// 4. `multisystem.reset()`;
+    /// 5. forget the camera's fixation (`fixation = None`, `fixation_object = None`,
+    ///    `fixated = False`);
+    /// 6. `gc.collect()` (nothing to do).
+    pub fn close_scene(ctx: &mut Ctx) {
+        // Ensure parallel mode is exited
+        seams::visual_exit_parallel_mode_and_teardown(ctx);
+
+        let render = ctx.global().render;
+        let scene_node = render.find(ctx.world(), "scene");
+        if !scene_node.is_empty() {
+            scene_node.remove_node(ctx.world());
+        }
+
+        seams::hud_destroy(ctx);
+
+        {
+            let mut global = ctx.global();
+            multisystem_slot(&mut global).reset();
+        }
+
+        ctx.slot_scope::<Camera, _>(|_ctx, cam| {
+            cam.fixation = NodePath::empty();
+            cam.fixation_object = NodePath::empty();
+            cam.fixated = false;
+        });
+    }
+
+    /// `create_scene()`: "Create a scene from multisystem".
+    ///
+    /// The node `scene` under `render`, the system attached to the scene
+    /// (`visual.attach_system`, `buildup`), and the camera fixated on the middle
+    /// of the table at the height of the largest ball radius.
+    pub fn create_scene(ctx: &mut Ctx) -> Result<()> {
+        let render = ctx.global().render;
+        let scene_node = render.attach_new_node(ctx.world(), "scene");
+
+        let active_index = {
+            let mut global = ctx.global();
+            multisystem_slot(&mut global).active_index
+        };
+        seams::visual_attach_system_and_buildup(ctx, active_index);
+
+        let (R, w, l) = {
+            let mut global = ctx.global();
+            let active = multisystem_slot(&mut global).active()?;
+            let mut R = f64::NEG_INFINITY;
+            for ball in active.balls.values() {
+                // Python's `max([...])`
+                if ball.params.R > R {
+                    R = ball.params.R;
+                }
+            }
+            (R, active.table.w()?, active.table.l()?)
+        };
+        let table_node = seams::visual_table_node(ctx, scene_node);
+        ctx.slot_scope::<Camera, _>(|ctx, cam| {
+            cam.fixate(ctx.world(), [w / 2.0, l / 2.0, R], table_node);
+        });
+        Ok(())
+    }
+
+    /// `stop()`: "Called when window exited" (`sys.exit()`): the application ends
+    /// with success.
+    pub fn stop(ctx: &mut Ctx) {
+        ctx.world().write_message(AppExit::Success);
+    }
+}
+
+/// `Global.clock.setMode(ClockObject.MLimited)` and `setFrameRate(fps)`.
+fn set_clock_limited(ctx: &mut Ctx, fps: f64) {
+    let mut clock = ctx.clock();
+    clock.set_mode(ClockMode::Limited);
+    clock.set_frame_rate(fps);
+}
+
+/// An exception that leaves a handler or a task ends Panda's `taskMgr.run()` and
+/// the program; here the error is printed and the application exits with an error.
+pub fn fatal(ctx: &mut Ctx, error: &Error) {
+    eprintln!("pooltool: {}: {error}", error.python_name());
+    ctx.world().write_message(AppExit::error());
+}
+
+/// The rows of the per-frame table of `Interface.monitor`:
+/// `Mode`, `Last`, `Tasks`, `Memory`, `Actions`.
+pub fn monitor_data(
+    mode: &str,
+    last_mode: &str,
+    tasks: &[String],
+    memory_bytes: u64,
+    actions: &[String],
+) -> Vec<(String, TableValue)> {
+    let list = |items: &[String]| {
+        let quoted: Vec<String> = items.iter().map(|s| format!("'{s}'")).collect();
+        TableValue::Str(format!("[{}]", quoted.join(", ")))
+    };
+    vec![
+        ("Mode".to_owned(), TableValue::Str(mode.to_owned())),
+        ("Last".to_owned(), TableValue::Str(last_mode.to_owned())),
+        ("Tasks".to_owned(), list(tasks)),
+        (
+            "Memory".to_owned(),
+            TableValue::Str(human_readable_file_size(memory_bytes as f64)),
+        ),
+        ("Actions".to_owned(), list(actions)),
+    ]
+}
+
+/// What `monitor` reads from the mode manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorModeInfo {
+    pub mode: String,
+    pub last_mode: String,
+    /// The actions of the keymap that are down.
+    pub actions: Vec<String>,
+}
+
+/// `Interface.monitor` (task `monitor`): one table per frame, except in purgatory
+/// or before a mode was entered.
+fn monitor(ctx: &mut Ctx, _task: &mut Task, frame: &AtomicU64) -> TaskStatus {
+    let Some(info) = seams::monitor_mode_info(ctx) else {
+        // `Global.mode_mgr.mode == Mode.purgatory or Global.mode_mgr.mode is None`
+        return TaskStatus::Cont;
+    };
+    let task_names = ctx.runtime().task_mgr.all_task_names();
+    let data = monitor_data(
+        &info.mode,
+        &info.last_mode,
+        &task_names,
+        get_total_memory_usage(),
+        &info.actions,
+    );
+    Run::new().table(
+        &data,
+        &format!("Frame {}", frame.load(Ordering::Relaxed)),
+        "cyan",
+    );
+    TaskStatus::Cont
+}
+
+// ---------------------------------------------------------------------------
+// The app
+// ---------------------------------------------------------------------------
+
+/// The configuration the startup system reads.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ConfigResource(pub ShowBaseConfig);
+
+/// The `App` of the program: the window of 1400x875, the Panda runtime and the
+/// pipeline of simplepbr. What `ShowBase.__init__` makes in Python. The caller
+/// adds a startup system that makes the [`Game`] or the [`ShotViewer`] and calls
+/// `run()`.
+///
+/// PREWORK(G16): needs G17/G20 for `WindowType::Offscreen`: the offscreen `App`
+/// (no window, the camera renders into an `Image` of the requested size) is made
+/// by `image/interface.rs`; the spike's `scene.rs` shows the plugin set.
+pub fn build_app(config: ShowBaseConfig) -> App {
+    use bevy::asset::AssetMetaCheck;
+    use bevy::window::WindowPlugin;
+
+    let mut app = App::new();
+    let plugins = DefaultPlugins
+        .set(AssetPlugin {
+            file_path: crate::assets::asset_dir().to_string_lossy().into_owned(),
+            meta_check: AssetMetaCheck::Never,
+            ..default()
+        })
+        .set(ImagePlugin::default());
+    app.add_plugins(plugins.set(WindowPlugin {
+        primary_window: Some(crate::panda::window::primary_window()),
+        ..default()
+    }));
+    app.add_plugins((crate::PooltoolGuiPlugin, crate::simplepbr::SimplePbrPlugin))
+        .insert_resource(SimplePbrSettings::default())
+        .insert_resource(ConfigResource(config));
+    app
+}
+
+/// The startup system of `run-pooltool`: `Game(config)`.
+pub fn start_game(world: &mut World) {
+    let config = world
+        .get_resource::<ConfigResource>()
+        .map_or(ShowBaseConfig::default(), |c| c.0);
+    let result = Game::new(&mut Ctx::new(world), config);
+    match result {
+        Ok(game) => {
+            world.insert_resource(game);
+        }
+        Err(error) => fatal(&mut Ctx::new(world), &error),
+    }
+}
+
+/// `run-pooltool`: `play = Game(config); play.start()`. Returns when the
+/// application exits.
+pub fn run_game(config: ShowBaseConfig) {
+    let mut app = build_app(config);
+    app.add_systems(Startup, start_game);
+    app.run();
+}
+
+// ---------------------------------------------------------------------------
+// FrameStepper
+// ---------------------------------------------------------------------------
+
+/// `FrameStepper`: step through a shot frame by frame.
+#[derive(Resource, Debug, Clone)]
+pub struct FrameStepper {
+    pub interface: Interface,
+}
+
+/// The number of frames of an animation of `duration` seconds sampled at `fps`:
+/// `int(playback.duration * fps) + 1`.
+pub fn frame_count(duration: f64, fps: f64) -> usize {
+    (duration * fps) as usize + 1
+}
+
+/// The playback time of frame `frame`: `frame / fps`.
+pub fn frame_time(frame: usize, fps: f64) -> f64 {
+    frame as f64 / fps
+}
+
+/// The generator `FrameStepper._iterator` after its first `yield frames`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameIterator {
+    frames: usize,
+    fps: f64,
+    next: usize,
+}
+
+impl FrameIterator {
+    /// `frames`: the length of the iterator.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// The frame `next_frame` will produce.
+    pub fn position(&self) -> usize {
+        self.next
+    }
+
+    /// `next(iterator)`: `playback.seek(frame / fps)`, then one step of the task
+    /// manager (`Global.task_mgr.step()`, here one `app.update()`, which also
+    /// renders), then the frame number. `None` when the iterator is exhausted.
+    pub fn next_frame(&mut self, app: &mut App) -> Option<usize> {
+        if self.next >= self.frames {
+            return None;
+        }
+        let frame = self.next;
+        seams::playback_seek(&mut Ctx::new(app.world_mut()), frame_time(frame, self.fps));
+        app.update();
+        self.next += 1;
+        Some(frame)
+    }
+}
+
+impl FrameStepper {
+    /// `FrameStepper(config=DEFAULT_FBF_CONFIG)`: an interface, with a clock that
+    /// aims at 10000 frames per second so that it does not sleep between frames.
+    pub fn new(ctx: &mut Ctx, config: ShowBaseConfig) -> Result<FrameStepper> {
+        let interface = Interface::new(ctx, config)?;
+        set_clock_limited(ctx, FRAME_STEPPER_CLOCK_FPS);
+        Ok(FrameStepper { interface })
+    }
+
+    /// `_iterator(system, size, fps)` up to the first `yield`: resets the
+    /// multisystem to this one system, resizes the window, creates the scene
+    /// without the camera's fixation object, builds the shot animation without the
+    /// cue's stroke ("so the playback starts at the strike") and counts the
+    /// frames.
+    ///
+    /// `size`: the number of pixels in x and y. If x:y != 1.6, the aspect ratio
+    /// will look distorted. `fps`: the rate at which the shot is iterated through.
+    /// The system is not modified (Python appends it itself and the scene reads
+    /// it; a copy keeps `system` untouched here).
+    pub fn setup_iteration(
+        &self,
+        ctx: &mut Ctx,
+        system: &System,
+        size: (u32, u32),
+        fps: f64,
+    ) -> Result<FrameIterator> {
+        {
+            let mut global = ctx.global();
+            let multisystem = multisystem_slot(&mut global);
+            multisystem.reset();
+            multisystem.append(system.clone());
+        }
+
+        resize_offscreen_window(ctx, size);
+
+        Interface::create_scene(ctx)?;
+
+        // We don't want the camera fixation point object in this
+        let fixation_object = ctx
+            .global()
+            .get::<Camera>()
+            .map(|cam| cam.fixation_object)
+            .unwrap_or_else(NodePath::empty);
+        if !fixation_object.is_empty() {
+            fixation_object.remove_node(ctx.world());
+        }
+
+        // Nor the cue, so the playback starts at the strike
+        let duration = seams::visual_build_shot_animation(ctx, false);
+
+        Ok(FrameIterator {
+            frames: frame_count(duration, fps),
+            fps,
+            next: 0,
+        })
+    }
+
+    /// `iterator(system, size, fps)`: the iterator and its length.
+    pub fn iterator(
+        &self,
+        app: &mut App,
+        system: &System,
+        size: (u32, u32),
+        fps: f64,
+    ) -> Result<(FrameIterator, usize)> {
+        let iterator = self.setup_iteration(&mut Ctx::new(app.world_mut()), system, size, fps)?;
+        let frames = iterator.frames();
+        Ok((iterator, frames))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ShotViewer
+// ---------------------------------------------------------------------------
+
+/// What `ShotViewer.show` accepts: `System | MultiSystem`.
+#[derive(Debug, Clone)]
+pub enum Shots {
+    One(System),
+    Many(MultiSystem),
+}
+
+impl From<&System> for Shots {
+    fn from(system: &System) -> Shots {
+        Shots::One(system.clone())
+    }
+}
+
+impl From<System> for Shots {
+    fn from(system: System) -> Shots {
+        Shots::One(system)
+    }
+}
+
+impl From<&MultiSystem> for Shots {
+    fn from(multisystem: &MultiSystem) -> Shots {
+        Shots::Many(multisystem.clone())
+    }
+}
+
+impl From<MultiSystem> for Shots {
+    fn from(multisystem: MultiSystem) -> Shots {
+        Shots::Many(multisystem)
+    }
+}
+
+/// `ShotViewer`: an interface for viewing shots from within the program.
+///
+/// Only one instance can be created per process (Panda3D allows one `ShowBase`;
+/// here one `App`). `interact::show` keeps it.
+#[derive(Resource, Debug, Clone)]
+pub struct ShotViewer {
+    pub interface: Interface,
+    /// `self.title_node` (a `CustomOnscreenText`, hidden until `show`).
+    pub title_node: NodePath,
+    /// Whether `_start` ran (`_stop` undoes it).
+    pub started: bool,
+}
+
+impl ShotViewer {
+    /// `ShotViewer.__init__(config=None)`: an interface, the (hidden, empty)
+    /// title, and the shot mode set to view only ("This prevents giving cue stick
+    /// control to the user and dictates that esc key closes scene rather than
+    /// going to a menu"). Python then calls `_stop()` to close the window; the
+    /// `App` of [`crate::interact`] opens its window only when it runs, so nothing
+    /// is opened here.
+    pub fn new(ctx: &mut Ctx, config: Option<ShowBaseConfig>) -> Result<ShotViewer> {
+        let config = config.unwrap_or(ShowBaseConfig::default());
+        let interface = Interface::new(ctx, config)?;
+        ShotViewer::listen_constant_events(ctx);
+        let title_node = seams::create_title(ctx, "");
+
+        seams::set_shot_mode_view_only(ctx);
+
+        Ok(ShotViewer {
+            interface,
+            title_node,
+            started: false,
+        })
+    }
+
+    /// `ShotViewer._listen_constant_events`: the events of [`Interface`] and
+    /// `stop`. (`Interface::new` registers the first group; this adds the second.)
+    pub fn listen_constant_events(ctx: &mut Ctx) {
+        tasks::register_event(ctx, "stop", |ctx, _params| {
+            ShotViewer::stop(ctx);
+        });
+    }
+
+    /// `_start()`: `openMainWindow(keepCamera=True)`, a new simplepbr pipeline,
+    /// `mouse.init()`.
+    pub fn start(&mut self, ctx: &mut Ctx) -> Result<()> {
+        init_simplepbr(ctx)?;
+        ctx.global().mouse.init();
+        self.started = true;
+        Ok(())
+    }
+
+    /// `_stop()` (event `stop`): clean up simplepbr resources, destroy the title,
+    /// close the window and stop the task manager. Here the application exits.
+    pub fn stop(ctx: &mut Ctx) {
+        seams::destroy_title(ctx);
+        Interface::stop(ctx);
+    }
+
+    /// `show(shot_or_shots, title, camera_state)` up to `Global.task_mgr.run()`,
+    /// which the `App` of [`crate::interact::show`] does.
+    ///
+    /// Opens the interactive interface for one or more shots. If a multisystem is
+    /// passed, the systems can be scrolled through by pressing `n` and `p`; press
+    /// `Enter` to toggle parallel visualization mode (only in the viewer, not in
+    /// the game).
+    ///
+    /// Order: `_start`; the multisystem is reset and filled; the scene is
+    /// created; the camera loads `camera_state`, or the saved state `last_scene`
+    /// (`ok_if_not_exists=True`); the title is made and shown; the HUD starts
+    /// without its help text when `settings.graphics.hud`; the event baseline of
+    /// the mode manager is updated; the mode changes to `shot` with
+    /// `build_animations=True, loop=True`.
+    pub fn show(
+        &mut self,
+        ctx: &mut Ctx,
+        shot_or_shots: Shots,
+        title: &str,
+        camera_state: Option<&CameraState>,
+    ) -> Result<()> {
+        self.start(ctx)?;
+
+        {
+            let mut global = ctx.global();
+            let multisystem = multisystem_slot(&mut global);
+            multisystem.reset();
+            match shot_or_shots {
+                Shots::One(system) => multisystem.append(system),
+                Shots::Many(many) => {
+                    for shot in many.multisystem {
+                        multisystem.append(shot);
+                    }
+                }
+            }
+        }
+
+        Interface::create_scene(ctx)?;
+
+        let mut result = Ok(());
+        ctx.slot_scope::<Camera, _>(|ctx, cam| {
+            result = match camera_state {
+                None => cam.load_saved_state(ctx.world(), "last_scene", true),
+                Some(state) => cam.load_state(ctx.world(), state),
+            };
+        });
+        result?;
+
+        seams::destroy_title(ctx);
+        self.title_node = seams::create_title(ctx, title);
+        if !self.title_node.is_empty() {
+            self.title_node.show(ctx.world());
+        }
+
+        let graphics: GraphicsConfig = settings().graphics()?;
+        if graphics.hud {
+            seams::hud_init(ctx, true);
+        }
+
+        seams::mode_mgr_update_event_baseline(ctx);
+        seams::change_mode_shot_view(ctx);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game
+// ---------------------------------------------------------------------------
+
+/// `Game`: runs the pooltool application.
+#[derive(Resource, Debug, Clone)]
+pub struct Game {
+    pub interface: Interface,
+}
+
+/// `Game._create_system()`: "Create the multisystem and game objects".
+///
+/// The ruleset of `gameplay` (`get_ruleset(game_type, enforce_rules)`) with the
+/// players "Player 1" and "Player 2"; the table of `table_name`; the rack with
+/// `spacing_factor=1e-3`; the cue of the game type whose cue ball is the one the
+/// ruleset's first shot constraints allow.
+pub fn create_system_from(gameplay: &GameplayConfig) -> Result<(Box<dyn Ruleset>, System)> {
+    let game_type = gameplay.game_type;
+    let mut game = get_ruleset(game_type, gameplay.enforce_rules)(None);
+    game.base_mut().players = vec![Player::new("Player 1"), Player::new("Player 2")];
+
+    let table = Table::from_table_specs(&prebuilt_specs(gameplay.table_name))?;
+    let balls = get_rack(game_type, &table, None, None, 1e-3)?;
+    let mut cue = Cue::from_game_type(game_type, None)?;
+    cue.cue_ball_id = game.base().shot_constraints.cueball(&balls)?;
+    let shot = System::new(cue, table, balls)?;
+    Ok((game, shot))
+}
+
+/// [`create_system_from`] with `settings.gameplay`.
+pub fn create_system() -> Result<(Box<dyn Ruleset>, System)> {
+    create_system_from(&settings().gameplay()?)
+}
+
+impl Game {
+    /// `Game.__init__(config=None)`: an interface; `enter-game` listened for; the
+    /// event baseline of the mode manager; the mode `menu`.
+    ///
+    /// (`Global.task_mgr.setupTaskChain("simulation", numThreads=1)`: the chain is
+    /// `tasks::add_threaded`.)
+    pub fn new(ctx: &mut Ctx, config: ShowBaseConfig) -> Result<Game> {
+        let interface = Interface::new(ctx, config)?;
+
+        tasks::register_event(ctx, "enter-game", |ctx, _params| {
+            if let Err(error) = Game::enter_game(ctx) {
+                fatal(ctx, &error);
+            }
+        });
+
+        seams::mode_mgr_update_event_baseline(ctx);
+        seams::change_mode_menu(ctx);
+        Ok(Game { interface })
+    }
+
+    /// `_create_system()`: creates the system and the ruleset and attaches both.
+    pub fn create_system(ctx: &mut Ctx) -> Result<()> {
+        let (game, shot) = create_system()?;
+        attach_system(ctx, shot);
+        attach_ruleset(game);
+        Ok(())
+    }
+
+    /// `_enter_game()`: "Close the menu, setup the visualization, and start the
+    /// game".
+    ///
+    /// A new game is made when there is none or the multisystem is empty
+    /// (`Global.game` stays set after a game closed, the multisystem does not). Then:
+    /// `MenuRegistry.hide_all()`, [`Interface::create_scene`], the cue hidden, the
+    /// cue avoidance's collisions, the HUD (`settings.graphics.hud`), the overlay
+    /// "Compiling simulation code..." for two rendered frames (decision D3: no
+    /// warm-up simulation), and the mode `aim`.
+    pub fn enter_game(ctx: &mut Ctx) -> Result<()> {
+        let multisystem_empty = {
+            let mut global = ctx.global();
+            multisystem_slot(&mut global).empty()
+        };
+        if !has_game() || multisystem_empty {
+            Game::create_system(ctx)?;
+        }
+
+        seams::menu_registry_hide_all(ctx);
+        Interface::create_scene(ctx)?;
+        seams::visual_cue_hide(ctx);
+        seams::cue_avoid_init_collisions(ctx);
+
+        if settings().graphics()?.hud {
+            seams::hud_init(ctx, false);
+        }
+
+        seams::show_overlay(ctx, "Compiling simulation code...");
+        boop(ctx, 2);
+        seams::hide_overlay(ctx);
+
+        seams::change_mode_aim(ctx);
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Seams
+// ---------------------------------------------------------------------------
+
+/// The calls into packages that are not merged yet. Each does nothing; each
+/// comment names the package that gives it a body and the Python line it stands
+/// for. The G16 agent replaces the bodies, one by one, and leaves the callers.
+mod seams {
+    use super::*;
+
+    /// `Global.mode_mgr.mode in {Mode.purgatory, Mode.menu}`.
+    ///
+    /// PREWORK(G16): needs G12: `ModeManager`, `Mode`.
+    pub(super) fn mode_is_purgatory_or_menu(_ctx: &mut Ctx) -> bool {
+        false
+    }
+
+    /// `Global.mode_mgr.change_mode(Mode.purgatory)`.
+    ///
+    /// PREWORK(G16): needs G12: `ModeManager::change_mode`, `Mode::Purgatory`.
+    pub(super) fn change_mode_purgatory(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.change_mode(Mode.menu)`.
+    ///
+    /// PREWORK(G16): needs G12: `Mode::Menu`.
+    pub(super) fn change_mode_menu(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.change_mode(Mode.aim)`.
+    ///
+    /// PREWORK(G16): needs G13: `Mode::Aim`.
+    pub(super) fn change_mode_aim(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.change_mode(Mode.shot, enter_kwargs={"build_animations":
+    /// True, "loop": True})`.
+    ///
+    /// PREWORK(G16): needs G15: `Mode::Shot`, `ShotEnter { build_animations: true,
+    /// loop_: true }`.
+    pub(super) fn change_mode_shot_view(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.update_event_baseline()`.
+    ///
+    /// PREWORK(G16): needs G12: `ModeManager::update_event_baseline`.
+    pub(super) fn mode_mgr_update_event_baseline(_ctx: &mut Ctx) {}
+
+    /// `Global.register_mode_mgr(ModeManager(all_modes, visual))` and
+    /// `Global.mode_mgr.init_modes()`.
+    ///
+    /// PREWORK(G16): needs G12: `ModeManager::new(all_modes(), ..)`, `init_modes`.
+    pub(super) fn register_mode_mgr_and_init_modes(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.modes[Mode.shot].view_only = True`.
+    ///
+    /// PREWORK(G16): needs G15: `ShotMode::view_only`.
+    pub(super) fn set_shot_mode_view_only(_ctx: &mut Ctx) {}
+
+    /// `Global.mode_mgr.mode`, `.last_mode` and the actions of
+    /// `Global.mode_mgr.get_keymap()` that are down; `None` in purgatory or before
+    /// the first mode.
+    ///
+    /// PREWORK(G16): needs G12: `ModeManager`.
+    pub(super) fn monitor_mode_info(_ctx: &mut Ctx) -> Option<MonitorModeInfo> {
+        None
+    }
+
+    /// `if visual.is_parallel_mode: visual.exit_parallel_mode()`,
+    /// `visual.teardown()`, `visual.strokes.clear()`.
+    ///
+    /// PREWORK(G16): needs G11: `visual` (`SceneController`).
+    pub(super) fn visual_exit_parallel_mode_and_teardown(_ctx: &mut Ctx) {}
+
+    /// `visual.attach_system(multisystem.active_index)`, `visual.buildup()`.
+    ///
+    /// PREWORK(G16): needs G11: `SceneController::attach_system`, `buildup`.
+    pub(super) fn visual_attach_system_and_buildup(_ctx: &mut Ctx, _active_index: Option<isize>) {}
+
+    /// `visual.table.get_node("table")`: the node the camera fixates under.
+    ///
+    /// PREWORK(G16): needs G11: `visual.table`. Until then the node `scene` is
+    /// returned, so that the camera has a parent.
+    pub(super) fn visual_table_node(_ctx: &mut Ctx, scene_node: NodePath) -> NodePath {
+        scene_node
+    }
+
+    /// `visual.cue.hide()`.
+    ///
+    /// PREWORK(G16): needs G11: `visual.cue` (G10's `CueRender`).
+    pub(super) fn visual_cue_hide(_ctx: &mut Ctx) {}
+
+    /// `visual.build_shot_animation(animate_stroke=False)`; returns
+    /// `visual.playback.duration`.
+    ///
+    /// PREWORK(G16): needs G11: `SceneController::build_shot_animation`,
+    /// `playback`.
+    pub(super) fn visual_build_shot_animation(_ctx: &mut Ctx, _animate_stroke: bool) -> f64 {
+        0.0
+    }
+
+    /// `visual.playback.seek(t)`.
+    ///
+    /// PREWORK(G16): needs G11: `ShotPlayback::seek`.
+    pub(super) fn playback_seek(_ctx: &mut Ctx, _t: f64) {}
+
+    /// `cue_avoid.init_collisions()`.
+    ///
+    /// PREWORK(G16): needs G13: `collision::cue_avoid`.
+    pub(super) fn cue_avoid_init_collisions(_ctx: &mut Ctx) {}
+
+    /// `hud.init(hide=[HUDElement.help_text])` (viewer) or `hud.init()` (game).
+    ///
+    /// PREWORK(G16): needs G08: `hud::HUD::init`.
+    pub(super) fn hud_init(_ctx: &mut Ctx, _hide_help_text: bool) {}
+
+    /// `hud.destroy()`.
+    ///
+    /// PREWORK(G16): needs G08: `hud::HUD::destroy`.
+    pub(super) fn hud_destroy(_ctx: &mut Ctx) {}
+
+    /// `hud.toggle_help()` (event `toggle-help`).
+    ///
+    /// PREWORK(G16): needs G08: `hud::HUD::toggle_help`.
+    pub(super) fn hud_toggle_help(_ctx: &mut Ctx) {}
+
+    /// `MenuRegistry.hide_all()`.
+    ///
+    /// PREWORK(G16): needs G07: `menu::MenuRegistry::hide_all`.
+    pub(super) fn menu_registry_hide_all(_ctx: &mut Ctx) {}
+
+    /// `autils.TextOverlay(title=..., frame_color=(0, 0, 0, 0.4), title_pos=(0, 0,
+    /// 0)).show()`.
+    ///
+    /// PREWORK(G16): needs G05: `utils::gui::TextOverlay`.
+    pub(super) fn show_overlay(_ctx: &mut Ctx, _title: &str) {}
+
+    /// `code_comp_menu.hide()`.
+    ///
+    /// PREWORK(G16): needs G05: `TextOverlay::hide`.
+    pub(super) fn hide_overlay(_ctx: &mut Ctx) {}
+
+    /// `autils.CustomOnscreenText(text=title, pos=TITLE_POS, scale=title_scale(),
+    /// fg=(1, 1, 1, 1), align=TextNode.ALeft, parent=Global.aspect2d)`, hidden.
+    ///
+    /// PREWORK(G16): needs G05: `utils::gui::CustomOnscreenText`.
+    pub(super) fn create_title(_ctx: &mut Ctx, _title: &str) -> NodePath {
+        NodePath::empty()
+    }
+
+    /// `self.title_node.destroy()`.
+    ///
+    /// PREWORK(G16): needs G05: `CustomOnscreenText::destroy`.
+    pub(super) fn destroy_title(_ctx: &mut Ctx) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_base_config_default_is_onscreen() {
+        let c = ShowBaseConfig::default();
+        assert_eq!(c.window_type, Some(WindowType::Onscreen));
+        assert_eq!(c.window_size, None);
+        assert_eq!(c.fb_prop, None);
+        assert!(!c.monitor);
+        assert!(ShowBaseConfig::default().with_monitor(true).monitor);
+        assert_eq!(ShowBaseConfig::new().window_type, None);
+    }
+
+    #[test]
+    fn offscreen_config_has_the_frame_buffer_of_python() {
+        assert_eq!(DEFAULT_FBF_CONFIG.window_type, Some(WindowType::Offscreen));
+        let fb = DEFAULT_FBF_CONFIG.fb_prop.unwrap();
+        assert_eq!(fb.rgb_color, Some(true));
+        assert_eq!(fb.rgba_bits, Some([8, 8, 8, 0]));
+        assert_eq!(fb.depth_bits, Some(24));
+    }
+
+    #[test]
+    fn purgatory_only_for_inactive_windows_outside_menu_and_purgatory() {
+        assert!(enters_purgatory(false, false));
+        assert!(!enters_purgatory(false, true));
+        assert!(!enters_purgatory(true, false));
+        assert!(!enters_purgatory(true, true));
+    }
+
+    #[test]
+    fn window_within_five_percent_is_left_alone() {
+        assert_eq!(window_task_resize(1400, 875, 1.6), None);
+        // 3 % off the ratio.
+        assert_eq!(window_task_resize(1442, 875, 1.6), None);
+    }
+
+    #[test]
+    fn window_off_the_ratio_keeps_its_area() {
+        // 1000 x 1000: height = sqrt(1e6 / 1.6) = 790.569..., width = 1264.911...
+        assert_eq!(window_task_resize(1000, 1000, 1.6), Some((1264, 790)));
+        assert_eq!(window_task_resize(2000, 500, 1.6), Some((1264, 790)));
+    }
+
+    #[test]
+    fn frames_of_an_animation() {
+        assert_eq!(frame_count(0.0, 30.0), 1);
+        assert_eq!(frame_count(2.0, 30.0), 61);
+        // int() truncates.
+        assert_eq!(frame_count(2.019, 30.0), 61);
+        assert_eq!(frame_time(15, 30.0), 0.5);
+        assert_eq!(FRAME_STEPPER_SIZE, ((1.6_f64 * 720.0) as u32, 720));
+    }
+
+    #[test]
+    fn title_scale_is_seven_tenths_of_the_menu_text() {
+        assert!((title_scale() - 0.049).abs() < 1e-12);
+    }
+
+    #[test]
+    fn monitor_rows_are_in_the_order_of_python() {
+        let rows = monitor_data(
+            "aim",
+            "menu",
+            &["a".to_owned(), "b".to_owned()],
+            0,
+            &["zoom".to_owned()],
+        );
+        let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["Mode", "Last", "Tasks", "Memory", "Actions"]);
+        assert_eq!(rows[2].1, TableValue::Str("['a', 'b']".to_owned()));
+        assert_eq!(rows[3].1, TableValue::Str("0 B".to_owned()));
+    }
+}
