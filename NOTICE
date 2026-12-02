@@ -13,6 +13,11 @@ named in UPSTREAM.md:
   assets/models/  from pooltool/models/   (runtime files only: .glb, .png, .jpeg)
   assets/logo/    from pooltool/logo/     (.png only)
   assets/fonts/   from pooltool/ani/fonts/
+  assets/camera_states/  from pooltool/ani/camera/states/ (all six .json files:
+                  7_foot_corner_pocket_zoom, 7_foot_offcenter, 7_foot_overhead,
+                  7_foot_overhead_zoom, 7_foot_side_pocket_zoom, rack)
+  assets/models/balls/generic_snooker/conversion.json  from
+                  pooltool/models/balls/generic_snooker/conversion.json
 The fonts keep their own licenses: Hack Nerd Font Mono (MIT License and
 Bitstream Vera License); LABTSECS.ttf and LABTSECW.ttf are redistributed as
 pooltool redistributes them.
