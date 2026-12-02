@@ -1,0 +1,14 @@
+{"meta":{"function":"get_ballset / get_ballset_names / BallSet(name)","note":"unknown names: AssertionError (get_ballset) with the sorted name list, ValueError (BallSet)","n_cases":12,"n_errors":5},"cases":[
+{"in":{"call":"get_ballset","name":"billiard"},"out":"billiard"},
+{"in":{"call":"get_ballset","name":"generic_snooker"},"out":"generic_snooker"},
+{"in":{"call":"get_ballset","name":"pooltool_pocket"},"out":"pooltool_pocket"},
+{"in":{"call":"get_ballset","name":"zzz"},"error":"AssertionError","message":"Unknown ballset name: zzz, available: ['billiard', 'generic_snooker', 'pooltool_pocket']"},
+{"in":{"call":"get_ballset","name":""},"error":"AssertionError","message":"Unknown ballset name: , available: ['billiard', 'generic_snooker', 'pooltool_pocket']"},
+{"in":{"call":"get_ballset","name":"Billiard"},"error":"AssertionError","message":"Unknown ballset name: Billiard, available: ['billiard', 'generic_snooker', 'pooltool_pocket']"},
+{"in":{"call":"get_ballset","name":"billiard "},"error":"AssertionError","message":"Unknown ballset name: billiard , available: ['billiard', 'generic_snooker', 'pooltool_pocket']"},
+{"in":{"call":"get_ballset_names"},"out":["billiard","generic_snooker","pooltool_pocket"]},
+{"in":{"call":"BallSet","name":"billiard"},"out":"billiard"},
+{"in":{"call":"BallSet","name":"nope"},"error":"ValueError","message":"Invalid BallSet: 'nope'. D:\\Programming\\pooltool_RUST_Work\\wt\\oracle\\oracle\\.venv\\Lib\\site-packages\\pooltool\\models\\balls\\nope must exist as directory"},
+{"in":{"call":"BallSet","name":""},"out":""},
+{"in":{"call":"BallSet","name":"billiard/"},"out":"billiard/"}
+]}
