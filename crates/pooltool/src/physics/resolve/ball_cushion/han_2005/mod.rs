@@ -4,3 +4,5 @@
 
 pub mod model;
 pub mod properties;
+
+pub use model::{Han2005Circular, Han2005Linear, han2005};
