@@ -224,9 +224,16 @@ fn compare(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: 
 }
 
 fn compare_with(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str, opts: Opts) -> Vec<String> {
-    realize_states(world, root);
+    compare_roots(world, &[root], fx, a2d, label, opts)
+}
+
+/// Several roots, one after the other, as the dump of a screen lists them.
+fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePath, label: &str, opts: Opts) -> Vec<String> {
     let mut dumped = Vec::new();
-    walk(world, root, -1, Kind::Node, 0, None, &mut dumped, opts, 0);
+    for &root in roots {
+        realize_states(world, root);
+        walk(world, root, -1, Kind::Node, 0, None, &mut dumped, opts, 0);
+    }
     let nodes = fx["nodes"].as_array().unwrap();
     let mut bad = Vec::new();
     if dumped.len() != nodes.len() {
@@ -274,6 +281,22 @@ fn compare_with(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, la
                     bad.push(format!("{at}: scale {sc:?} != {ws:?}"));
                     break;
                 }
+            }
+        }
+        // hidden flags
+        if d.kind == Kind::Node {
+            let own = matches!(
+                world.get::<Visibility>(d.np.entity().unwrap()),
+                Some(Visibility::Hidden)
+            );
+            let want_hidden = want.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
+            if own != want_hidden {
+                bad.push(format!("{at}: hidden {own} != {want_hidden}"));
+            }
+            let hidden_any = d.np.is_hidden(world);
+            let want_invisible = want.get("visible").and_then(|v| v.as_bool()) == Some(false);
+            if hidden_any != want_invisible {
+                bad.push(format!("{at}: is_hidden {hidden_any} != {want_invisible}"));
             }
         }
         // bounds
@@ -802,4 +825,131 @@ fn widgets_option_menu_popup_open() {
     boop(world);
     let fx = fixture("widgets_option_menu_popup_open");
     report(compare(world, holder, &fx, a2d, "option_menu_popup_open"));
+}
+
+// ---------------------------------------------------------------------------
+// check buttons
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::panda::directgui::check_button::{BoxPlacement, CheckButtonOptions};
+
+/// `MenuTitle`-style label of the menu elements.
+fn menu_title(world: &mut World, parent: NodePath, text: &str, pos: Vec3) -> Widget {
+    let labtsecw = font(world, "LABTSECW");
+    let mut l = WidgetOptions::label().with_text(text);
+    l.parent = Some(parent);
+    l.scale = Some(Vec3::splat(0.07));
+    l.relief = Relief::None;
+    l.text_options = TextOptions {
+        fg: Some([0.1, 0.1, 0.1, 1.0]),
+        align: Some(Alignment::Left),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    l.pos = Some(pos);
+    Widget::new_label(world, l)
+}
+
+/// `MenuCheckbox.create(...)`.
+fn menu_checkbox(world: &mut World, parent: NodePath, state: bool, z: f32) -> Widget {
+    menu_title(world, parent, "Enforce Rules:", Vec3::new(-0.9, 0.0, z));
+    let labtsecw = font(world, "LABTSECW");
+    let mut o = CheckButtonOptions::default();
+    o.base.parent = Some(parent);
+    o.base.scale = Some(Vec3::splat(0.07 * 0.8));
+    o.box_border = 0.05;
+    o.box_placement = BoxPlacement::Left;
+    o.base.relief = Relief::Ridge;
+    o.base.frame_color = vec![[1.0, 1.0, 1.0, 0.3]];
+    o.base.text_options = TextOptions {
+        align: Some(Alignment::Left),
+        font: Some(labtsecw),
+        ..Default::default()
+    };
+    o.base.pos = Some(Vec3::new(-0.1, 0.0, z));
+    let cb = Widget::new_check_button(world, o);
+    cb.set_indicator_value(world, i32::from(state));
+    cb
+}
+
+#[test]
+fn widgets_check_button() {
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let (a2d, holder) = a2d_holder(world);
+    for (i, state) in [false, true].into_iter().enumerate() {
+        menu_checkbox(world, holder, state, 0.5 - 0.2 * i as f32);
+    }
+    let mut o = CheckButtonOptions::default();
+    o.base = WidgetOptions::button().with_text("Option");
+    o.base.parent = Some(holder);
+    o.base.pos = Some(Vec3::new(0.5, 0.0, 0.3));
+    Widget::new_check_button(world, o);
+    boop(world);
+    let fx = fixture("widgets_check_button");
+    report(compare(world, holder, &fx, a2d, "widgets_check_button"));
+}
+
+// ---------------------------------------------------------------------------
+// TextOverlay
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::utils::gui::{TextOverlay, TextOverlayOptions};
+
+fn overlay_case(file: &str) {
+    let fx = fixture(file);
+    let args = &fx["meta"]["args"];
+    let mut o = TextOverlayOptions::default();
+    o.title = args["title"].as_str().unwrap().to_string();
+    let v4 = |v: &Value| {
+        let a = v.as_array().unwrap();
+        [f(&a[0]) as f32, f(&a[1]) as f32, f(&a[2]) as f32, f(&a[3]) as f32]
+    };
+    if let Some(c) = args.get("frame_color") {
+        o.frame_color = v4(c);
+    }
+    if let Some(p) = args.get("title_pos") {
+        let p = vec3_of(p);
+        o.title_pos = Vec3::new(p[0], p[1], p[2]);
+    }
+    if let Some(c) = args.get("text_fg") {
+        o.text_fg = v4(c);
+    }
+    if let Some(s) = args.get("text_scale") {
+        o.text_scale = f(s) as f32;
+    }
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let a2d = world.resource::<Global>().aspect2d;
+    let overlay = TextOverlay::new(world, o);
+    overlay.show(world);
+    boop(world);
+    report(compare_roots(
+        world,
+        &[overlay.title_menu.0, overlay.title_menu_backdrop.0],
+        &fx,
+        a2d,
+        file,
+        FULL,
+    ));
+}
+
+#[test]
+fn text_overlays() {
+    for file in [
+        "overlay_default_args",
+        "overlay_calculating",
+        "overlay_compiling",
+        "overlay_purgatory",
+        "overlay_ball_in_hand_invalid",
+        "overlay_ball_in_hand_none_movable",
+        "overlay_ball_in_hand_placement",
+        "overlay_ball_in_hand_select",
+        "overlay_call_shot_ball",
+        "overlay_call_shot_not_required",
+        "overlay_call_shot_pocket",
+        "overlay_stroke_call_required",
+    ] {
+        overlay_case(file);
+    }
 }
