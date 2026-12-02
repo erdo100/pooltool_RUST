@@ -28,8 +28,8 @@ use crate::objects::ball::render::BallRender;
 use crate::objects::datatypes::RenderError;
 use crate::objects::table::render::TableRender;
 use crate::off_table;
-use pooltool::config::Settings;
 use crate::table_box::TableBox;
+use pooltool::config::Settings;
 
 /// `SystemRender`: the rendered counterparts of a system's objects.
 #[derive(Debug, Clone)]

@@ -14,7 +14,9 @@ Three tables, produced by the upstream code at the pinned commit and by Panda3D 
   ``ShotPlayback.from_parts`` from waits (a stroke, a ball motion of two waits and a trailing buffer),
   runs a script of operations (``play``, ``pause``, ``resume``, ``stop``, ``restart``, ``seek``,
   ``step``, ``loop``, ``destroy``) against a non-real-time clock and records, for every frame, ``t``,
-  ``state``, ``duration``, ``start`` before and after the frame's interval step and the hooks fired by
+  ``state``, ``duration``, ``start`` before and after the frame's interval step, the frame time before
+  (``now``, what the operations see) and after the clock tick (``now_after``, what the interval step sees;
+  Panda's non-real-time clock does not accumulate like a plain sum of ``dt``) and the hooks fired by
   ``tick`` (hooks fire in the frame loop of ``tests/ani/test_playback.py``: clock tick, interval step,
   ``tick``).
 * ``g11/interval_effects.json``: what ``clearToInitial`` and ``pause`` do to the nodes an interval
@@ -319,6 +321,7 @@ def playback(out: Path) -> None:
         frame_time0 = clock.get_frame_time()
         for f in range(sc["frames"]):
             ops = sc["script"].get(str(f), [])
+            now = clock.get_frame_time()
             for op in ops:
                 if op[0] == "loop":
                     pb.loop = True
@@ -331,12 +334,15 @@ def playback(out: Path) -> None:
             after_ops = snap()
             n_before = len(fired)
             clock.tick()
+            now_after = clock.get_frame_time()
             ivalMgr.step()
             after_step = snap()
             pb.tick()
             frames.append(
                 {
                     "f": f,
+                    "now": now,
+                    "now_after": now_after,
                     "after_ops": after_ops,
                     "after_step": after_step,
                     "fired": fired[n_before:],

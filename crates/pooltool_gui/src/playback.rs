@@ -364,12 +364,14 @@ impl TreeClock {
         }
         let t = now - self.clock_start;
         if t >= self.duration {
+            // the step that reaches the end leaves the end values and `get_t() == duration`,
+            // looping or not (measured: `fixtures/g11/playback.json`); a looping tree plays
+            // on from the end of the cycle
             self.effect = Some(self.duration);
+            self.curr_t = self.duration;
             if self.looping {
                 self.clock_start += self.duration;
-                self.curr_t = 0.0;
             } else {
-                self.curr_t = self.duration;
                 self.state = IntervalState::Final;
             }
         } else {
