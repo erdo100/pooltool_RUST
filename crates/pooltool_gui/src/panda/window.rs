@@ -19,15 +19,16 @@
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::KeyboardInput;
-use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{
-    CursorEntered, CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, PrimaryWindow,
-    WindowFocused, WindowResized, WindowResolution,
+    CursorEntered, CursorGrabMode, CursorLeft, CursorMoved, CursorOptions, PresentMode,
+    PrimaryWindow, WindowFocused, WindowResized, WindowResolution,
 };
 
 use super::messenger::InputEvent;
 use super::{Ctx, PandaRuntime};
+use crate::globals::Global;
 use crate::settings::SystemConfig;
 
 /// `WindowProperties.M_absolute` / `M_relative`.
@@ -212,11 +213,21 @@ impl Plugin for PandaWindowPlugin {
 /// The window the plugin should open: 1400x875 pixels, title `pooltool`, scale
 /// factor 1 (`win-size 1400 875`; deviation D6 for the title).
 pub fn primary_window() -> Window {
-    let config = SystemConfig::default();
+    primary_window_for(&SystemConfig::default())
+}
+
+/// [`primary_window`] for given system settings: `sync_video` (default off, prc
+/// `sync-video #f`) decides between vsync and no vsync.
+pub fn primary_window_for(config: &SystemConfig) -> Window {
     Window {
         title: "pooltool".into(),
         resolution: WindowResolution::new(config.window_width, config.window_height())
             .with_scale_factor_override(1.0),
+        present_mode: if config.sync_video {
+            PresentMode::AutoVsync
+        } else {
+            PresentMode::AutoNoVsync
+        },
         ..default()
     }
 }
@@ -250,8 +261,7 @@ fn collect_input(
         });
     }
     for e in wheel.read() {
-        // One wheel notch is a button press in Panda whatever the unit.
-        let _ = matches!(e.unit, MouseScrollUnit::Line | MouseScrollUnit::Pixel);
+        // One wheel event is one notch (a button press in Panda) whatever the unit.
         input.push(InputEvent::Wheel { y: e.y });
     }
     for e in moved.read() {
@@ -310,8 +320,6 @@ fn apply_window_requests(
         }
     }
 }
-
-use crate::globals::Global;
 
 #[cfg(test)]
 mod tests {

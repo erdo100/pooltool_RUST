@@ -23,6 +23,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 
+# `ab_glyph`, `zip` and `flate2` are used by G02 and G17; until they land Cargo
+# would warn about them in every build.
+[lints.cargo]
+unused_dependencies = "allow"
+
 [dev-dependencies]
 # Fixture loading in the headless tests (same crate as the core's testkit).
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

@@ -53,8 +53,14 @@ pub struct Clock {
     frame_time: f64,
     dt: f64,
     frame_count: u64,
-    /// Real time of the previous tick (the limiter's reference).
+    /// Real time of the previous tick.
     last_tick_real: f64,
+    /// The limiter's schedule: the real time the next tick is due at. Ticks
+    /// are scheduled on a fixed grid of `1 / frame_rate`, so one late wake-up
+    /// (a loaded machine, the operating system's timer) is made up for by the
+    /// next frame and the average rate stays on target; a frame that is more
+    /// than one period late restarts the grid instead of bursting.
+    deadline: Option<f64>,
     /// Real times of the ticks of the last [`AVERAGE_INTERVAL`] seconds.
     samples: std::collections::VecDeque<f64>,
 }
@@ -77,6 +83,7 @@ impl Clock {
             dt: 0.0,
             frame_count: 0,
             last_tick_real: 0.0,
+            deadline: None,
             samples: std::collections::VecDeque::new(),
         }
     }
@@ -92,6 +99,7 @@ impl Clock {
     /// `setMode`.
     pub fn set_mode(&mut self, mode: ClockMode) {
         self.mode = mode;
+        self.deadline = None;
     }
 
     /// `getMode`.
@@ -102,6 +110,7 @@ impl Clock {
     /// `setFrameRate`: the limit of [`ClockMode::Limited`], in frames per second.
     pub fn set_frame_rate(&mut self, frame_rate: f64) {
         self.frame_rate = frame_rate;
+        self.deadline = None;
     }
 
     /// `getFrameRate`.
@@ -157,8 +166,14 @@ impl Clock {
     /// and the frame count advance.
     pub fn tick(&mut self) {
         if self.mode == ClockMode::Limited && self.frame_rate > 0.0 {
-            let target = self.last_tick_real + 1.0 / self.frame_rate;
-            self.sleep_until(target);
+            let period = 1.0 / self.frame_rate;
+            let now = self.real_time();
+            let mut due = self.deadline.unwrap_or(self.last_tick_real) + period;
+            if now > due + period {
+                due = now;
+            }
+            self.sleep_until(due);
+            self.deadline = Some(due);
         }
         let real = self.real_time();
         let new_time = match self.mode {

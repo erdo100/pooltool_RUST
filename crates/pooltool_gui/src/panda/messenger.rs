@@ -443,13 +443,11 @@ impl PandaInput {
                     }
                 }
             }
-            InputEvent::Wheel { y } => {
-                if *y != 0.0 {
-                    let name = if *y > 0.0 { "wheel_up" } else { "wheel_down" };
-                    let prefix = self.modifiers.prefix();
-                    self.throw_event(&format!("{prefix}{name}"), Vec::new());
-                    self.throw_event(&format!("{name}-up"), Vec::new());
-                }
+            InputEvent::Wheel { y } if *y != 0.0 => {
+                let name = if *y > 0.0 { "wheel_up" } else { "wheel_down" };
+                let prefix = self.modifiers.prefix();
+                self.throw_event(&format!("{prefix}{name}"), Vec::new());
+                self.throw_event(&format!("{name}-up"), Vec::new());
             }
             _ => {}
         }

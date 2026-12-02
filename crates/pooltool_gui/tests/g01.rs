@@ -1454,3 +1454,87 @@ fn actions_are_the_strenum_of_action_py() {
     );
     assert!(Action::from_value("nope").is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Globals and slots
+// ---------------------------------------------------------------------------
+
+#[test]
+fn slots_can_be_used_together_with_the_context() {
+    struct ModeManager {
+        mode: &'static str,
+    }
+    let mut app = headless_app();
+    app.world_mut()
+        .resource_mut::<Global>()
+        .register(ModeManager { mode: "menu" });
+    let result = with_ctx(&mut app, |ctx| {
+        ctx.slot_scope::<ModeManager, _>(|ctx, mm| {
+            // The slot is out of the global while it is borrowed, the rest of
+            // the world is available.
+            assert!(ctx.global().get::<ModeManager>().is_none());
+            let render = ctx.global().render;
+            let node = render.attach_new_node(ctx.world(), "scene");
+            assert!(!node.is_empty());
+            mm.mode = "aim";
+            mm.mode
+        })
+    });
+    assert_eq!(result, Some("aim"));
+    assert_eq!(
+        app.world()
+            .resource::<Global>()
+            .get::<ModeManager>()
+            .unwrap()
+            .mode,
+        "aim"
+    );
+    // An empty slot gives None.
+    struct Other;
+    assert!(with_ctx(&mut app, |ctx| ctx.slot_scope::<Other, _>(|_, _| ())).is_none());
+}
+
+#[test]
+fn the_three_roots_exist_and_aspect2d_is_scaled_to_the_window() {
+    let app = headless_app();
+    let g = app.world().resource::<Global>();
+    let (render, render2d, aspect2d) = (g.render, g.render2d, g.aspect2d);
+    let w = app.world();
+    assert_eq!(render.get_name(w), "render");
+    assert_eq!(render2d.get_name(w), "render2d");
+    assert_eq!(aspect2d.get_parent(w), render2d);
+    assert!(render.get_parent(w).is_empty());
+    // A point at x = 1.6 on aspect2d is at the right edge (x = 1) of render2d.
+    let right = aspect2d.get_relative_point(w, aspect2d, Vec3::ZERO);
+    assert_eq!(right, Vec3::ZERO);
+    let p = render2d.get_relative_point(w, aspect2d, Vec3::new(1.6, 0.0, 1.0));
+    assert!(p.abs_diff_eq(Vec3::new(1.0, 0.0, 1.0), 1e-6), "{p:?}");
+}
+
+#[test]
+fn frame_runs_the_default_tasks_in_pandas_sort_order() {
+    let mut app = headless_app();
+    let names: Vec<String> = app
+        .world()
+        .resource::<PandaRuntime>()
+        .task_mgr
+        .all_task_names();
+    assert_eq!(names, ["dataLoop", "eventManager", "ivalLoop"]);
+    // An interval sees the frame the same step its start was requested before it.
+    let seen: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let s = seen.clone();
+    let id = app
+        .world_mut()
+        .resource_mut::<PandaRuntime>()
+        .intervals
+        .add(Interval::lerp_func(
+            move |_, v| s.lock().unwrap().push(v),
+            0.0,
+            1.0,
+            0.25,
+            Blend::NoBlend,
+        ));
+    with_ctx(&mut app, |ctx| lerp::start(ctx, id));
+    app.update();
+    assert_eq!(*seen.lock().unwrap(), [0.0]);
+}

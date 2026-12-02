@@ -343,7 +343,7 @@ pub fn pause(ctx: &mut Ctx, id: IntervalId) {
 /// at that time again.
 pub fn resume(ctx: &mut Ctx, id: IntervalId) {
     let now = ctx.clock().frame_time();
-    let Some((mut interval, play)) = take(ctx, id) else {
+    let Some((interval, play)) = take(ctx, id) else {
         return;
     };
     if let Play::Paused { t, looping } = play {
