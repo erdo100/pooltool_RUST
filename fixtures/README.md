@@ -16,7 +16,7 @@ the data. `meta.json` records the versions below.
 | produced on | Windows 11, AMD64 (the full pin list is `oracle/requirements.lock.txt`) |
 | environment | `PYTHONHASHSEED=0`, all BLAS/OpenMP/numba thread counts 1, home redirected to `oracle/.home` |
 | command | `.\oracle\run.ps1 oracle\gen_all.py` (Windows) or `oracle/run.sh oracle/gen_all.py` (Linux/macOS) |
-| size | 35.6 MB in 814 files (including this README and `INVENTORY.md`); the largest file is 0.86 MB |
+| size | 38.5 MB in 880 files (including this README and `INVENTORY.md`); the largest file is 0.86 MB |
 
 ## Conventions
 
@@ -314,6 +314,72 @@ empty_vectorize_error}`}`.
   files are not kept as fixtures); `MultiSystem` loads but compares unequal (its `active_index` field);
   `SimulationSnapshotSequence` cannot be written as msgpack (`TypeError`); Settings load from yaml, json and msgpack;
   Resolver loads from yaml and json (there is no msgpack hook for strategy models).
+
+## `gui/layout/` : GUI scene-graph dumps (package O01, 66 JSON files, 2.8 MB)
+
+`oracle/gen_gui_layout.py` boots pooltool's real `Game` on an **offscreen Panda3D 1.11** window of 1400 x 875 (aspect 1.6,
+`aspect2d` scale 0.625), builds each screen the way the application builds it and dumps the scene graph. Numbers are what
+Panda computed; the port compares them with the tolerance class `GuiF32`. Run it with
+`.\oracle\run.ps1 oracle\gen_all.py --only gui_layout` (needs an OpenGL context; on a machine without a display set
+`ORACLE_PANDA_DISPLAY`, e.g. `p3headlessgl`). Where a screen needs no window input the generator calls the same methods the
+application calls (`MenuRegistry.show_menu`, `hud.init`, `hud.update_cue`, `TextOverlay`, `Interface.create_scene`, ...).
+
+* **Format of the `nodes` files** (`menu_*`, `hud_*`, `overlay_*`, `widgets_*`, `scene_*`):
+  `{"meta": {...}, "nodes": [ one node per line ]}`. `meta` has the Panda version, window size, `aspect2d_scale`, the screen
+  name, the arguments of the call and `bounds_in` (the frame of every `bounds`: `aspect2d`, or `render` for scenes).
+  A node is a dict:
+
+  | key | meaning |
+  |---|---|
+  | `name`, `type` | NodePath name (pooltool's `-pgN` counters and install paths removed) and Panda node class |
+  | `parent` | index of the parent in `nodes`, or `-1` for a root; a root also has `attach`, the path of the node it hangs under in the full graph (`render2d/aspect2d`, ...) |
+  | `pos`, `hpr`, `scale` | local transform; **omitted when default** (0,0,0 / 0,0,0 / 1,1,1); `quat` (w,x,y,z) only in 3D files and only when not the identity |
+  | `hidden`, `visible` | `hidden: true` if the node's own hidden flag is set; `visible: false` if it or an ancestor is hidden. Both are omitted when they are the default |
+  | `bounds` | `[min, max]` tight bounds in the frame `meta.bounds_in`; `null` if the subtree holds no geometry (a PGItem's state definitions are not part of its tight bounds: Panda keeps them outside the graph); `"degenerate": true` marks a zero-scale node (bounds not computed) |
+  | `text` | for a `TextNode`: `text`, `font` (`HackNerdFontMono-Regular`, `LABTSECS`, `LABTSECW` or `default_font`, found by metrics), `align` (0 left, 1 right, 2 center), `text_color`, `left`, `right`, `bottom`, `top`, `num_rows`, `wordwrap`, `transform`, `shadow`, `card_as_set`, `frame_as_set` when set. An **empty** text has no extents (Panda leaves them uninitialised: they differ between runs) |
+  | `pg` | for PGItem and subclasses: `getFrame` (l, r, b, t in the item's frame), `getActive`, `getState`; entries add `getText`, `getCursorPosition`, `getMaxChars`, `getMaxWidth`, `getNumLines`, `getOverflowMode`; slider bars `getMinValue`, `getMaxValue`, `getValue`, `getRatio`, `getScrollSize`, `getPageSize`, `getAxis`; scroll frames `getManagePieces`, `getAutoHide`, `getClipFrame`, `getCanvasFrame`; `to_a2d` is the item's 4x4 matrix to aspect2d |
+  | `kind: "state"`, `state` | the state definitions of a PGItem (0 ready, 1 depressed, 2 rollover, 3 inactive) follow the item as nodes with `kind: "state"`; their descendants have bounds in the item's own frame, `bounds_a2d` is the same box through the item's matrix |
+  | `geom` | for a `GeomNode`: `num_vertices` and per `Geom`: `vertices`, `faces`, `texture` (file basename, size, wrap modes, border colour), and for up to 128 vertices the data (`vertex`, `texcoord`, `color` or `color_all` when equal) in vertex order. `{"same_as": i}` means the same geom block as node `i` |
+  | `light`, `lights` | for light nodes: colour, attenuation, lens (fov, near, far), shadow caster; for any node with a `LightAttrib`: the lights it turns on and off (sorted names) |
+  | `state_attribs` | `color_scale`, `color`, `transparency` (0 none, 1 alpha), `bin` (name, order), `depth_write`, `depth_test`, `cull_face` when set on the node |
+
+* **Numbers are f32.** Panda stores transforms and bounds in f32. Every float that is exactly representable in f32 is written
+  with its shortest f32 decimal form (`0.8`, not `0.800000011920929`), so a reader that parses it as f32 gets Panda's number
+  exactly and one that parses it as f64 is off by less than 6e-8 relative (`GuiF32` allows 1e-5). Python-side inputs
+  (`in` blocks, table sizes) stay f64.
+* **Menus** (`menu_main_menu`, `menu_game_setup`, `menu_settings`): the backdrop (render2d) and the scrolled area (aspect2d)
+  with every element, as `MenuRegistry.show_menu` builds them. `menu_settings_scrolled_{0_5,1_0}` (depth 3 only) show the canvas
+  and scroll-bar thumb at those scroll values, `menu_main_menu_hover_new_game` the highlighted button (scale x 1.1) and the info
+  tooltip at mouse (-0.2, 0.1), `menu_game_setup_popup_open` the Game Type dropdown with its popup shown.
+* **HUD** (`hud_*`): the nodes `hud.init()` creates, at several states: `hud_initial`, `hud_hint_shown` (the hint is shown by
+  the first `update_hud`), `hud_help_open`, `hud_cue_*` (`update_cue` with four cue settings; `meta.cue`), `hud_log_*` (log window
+  with 3 and with 10 messages, fades finished), `hud_ball_in_hand`, `hud_player_stats_active_2`.
+* **Overlays** (`overlay_*`): one file per `TextOverlay` the modes build (arguments in `meta.args`, source in `meta.source`),
+  the camera slot screens with slots 2 and 5 written (`overlay_cam_load_slots_2_5`, `overlay_cam_save_slots_2_5`), the game over
+  screens (winner, tie) and the ShotViewer title.
+* **Widgets** (`widgets_*`): DirectGui widgets as pooltool configures them (`MenuDropdown`, `MenuCheckbox`, `MenuInput`) and with
+  Panda defaults, several per file side by side: frames (every relief x border width 0.1 and 0.02), labels and buttons (their four
+  state definitions), option menu closed and with popups open (second item highlighted), check buttons, entries, scrolled frames
+  (value 0 in full, values 0.25 / 0.5 / 1 at depth 3, a canvas that fits, Panda defaults).
+* **Text** (`text_<font>.json`, four fonts: the three fonts of `ani/fonts` and Panda's built-in `default_font`, which pooltool
+  leaves in the dropdown items, the check-box indicator, tooltips, slot buttons and the entry): case tables
+  `{"in": {"text", "scale", "align"}, "out": {"left", "right", "bottom", "top", "bounds", "calc_width", "num_rows"}}` for every
+  string the GUI shows (menus, settings, HUD, overlays, help rows) at scales 0.05, 0.07 and 1, left aligned, and for twelve probe
+  strings at every scale used by the GUI and every alignment. `bounds` is the tight bounds of an `OnscreenText` at the origin of
+  `aspect2d`. `meta.font_block` has the font metrics (line height, space advance, pixels per unit: LABTSECW is 90 because the menu
+  sets it), `meta.advances` the extent of every Latin-1 character alone (columns in `meta.advances_columns`).
+  `text_<font>_wrap_shadow.json`: word wrap at 4, 10, 20, 55 units in three alignments, and the shadowed `style=1` text of the game
+  over screen.
+* **Scenes** (`scene_<game>.json`): the whole `render` graph after `create_scene`, the hidden cue and `cue_avoid.init_collisions`
+  (what `Game._enter_game` leaves before aim mode), for the default table of each game, seed 0 (`np.random.seed(0)` after
+  `PYTHONHASHSEED=0`): `scene` with `table`, ball position/shadow nodes, camera fixation, cue nodes, collision planes; `room`
+  and `floor` without their glTF interiors (those are in `scene_environment.json`, once); the lights; `meta.camera` has the camera
+  and fixation numbers. `scene_<game>_aim.json` has only the cue stick and camera fixation subtrees after `change_mode(aim)`.
+* `frame_rate_meter.json`: the properties of Panda's `FrameRateMeter` (it draws in its own display region, so it has no nodes).
+* **Quirks seen while dumping**: pooltool's `BaseMenu` leaks hidden frames on every navigation (not dumped); `getTightBounds` of
+  a PGItem is `None` (alignTo uses the item's frame); `HackNerdFontMono-Regular`, `LABTSECS` and `LABTSECW` report the empty
+  font name; light order inside a `LightAttrib` differs between runs (sorted here); the extents of an empty `TextNode` are
+  uninitialised memory.
 
 ## `upstream_tests/`
 

@@ -28,7 +28,12 @@ GENERATORS = {
     "playback": "gen_playback",
     "layouts": "gen_layouts",
     "serialization": "gen_serialization",
+    "gui_layout": "gen_gui_layout",
     "upstream_tests": "gen_upstream_tests",
+    "c01": "gen_c01",
+    "c02": "gen_c02",
+    "c05": "gen_c05",
+    "c06": "gen_c06",
     "inventory": "gen_inventory",
 }
 
