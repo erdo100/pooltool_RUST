@@ -29,6 +29,7 @@ use pooltool_gui::camera::{SpikeRigState as CameraState, spawn_rig};
 use pooltool_gui::environment::{Environment, TableDims};
 use pooltool_gui::globals::Global;
 use pooltool_gui::objects::ball::render::BallRender;
+use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::objects::table::render::TableRender;
 use pooltool_gui::panda::{Ctx, PandaRuntimePlugin};
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
