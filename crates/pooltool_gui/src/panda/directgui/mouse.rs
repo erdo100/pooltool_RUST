@@ -176,7 +176,7 @@ pub fn regions_at(world: &World, regions: &[Region], p: Vec2) -> Vec<NodePath> {
         .iter()
         .filter(|r| p.x >= r.rect[0] && p.x <= r.rect[1] && p.y >= r.rect[2] && p.y <= r.rect[3])
         .collect();
-    over.sort_by(|a, b| b.sort.cmp(&a.sort));
+    over.sort_by_key(|r| std::cmp::Reverse(r.sort));
     let mut out = Vec::new();
     for r in over {
         out.push(r.np);
@@ -291,7 +291,10 @@ fn update_regions(world: &mut World, mouse: Option<Vec2>) {
         (s.current.clone(), s.preferred)
     };
     // the regions that have been removed from the scene since the last frame
-    let alive = |world: &World, np: NodePath| np.entity().is_some_and(|e| world.get::<item::PgItem>(e).is_some());
+    let alive = |world: &World, np: NodePath| {
+        np.entity()
+            .is_some_and(|e| world.get::<item::PgItem>(e).is_some())
+    };
     for r in &old_current {
         if !new_current.contains(r) && alive(world, *r) {
             let ev = item_of(world, *r).event("without-");
@@ -442,7 +445,11 @@ fn mouse_release(world: &mut World, name: &str) {
             s.down_region = NodePath::empty();
         }
     }
-    if !down.is_empty() && down.entity().is_some_and(|e| world.get::<item::PgItem>(e).is_some()) {
+    if !down.is_empty()
+        && down
+            .entity()
+            .is_some_and(|e| world.get::<item::PgItem>(e).is_some())
+    {
         release_region(world, down, name, down != preferred);
     }
 }

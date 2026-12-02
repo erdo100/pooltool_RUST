@@ -81,7 +81,9 @@ pub fn apply_press_effect(world: &mut World, np: NodePath) {
     let center_x = (b[0] + b[1]) / 2.0;
     let center_z = (b[2] + b[3]) / 2.0;
     let c = Vec3::new(center_x, 0.0, center_z);
-    let mat = Mat4::from_translation(c) * Mat4::from_scale(Vec3::splat(0.98)) * Mat4::from_translation(-c);
+    let mat = Mat4::from_translation(c)
+        * Mat4::from_scale(Vec3::splat(0.98))
+        * Mat4::from_translation(-c);
     let node = widget(world, np).state_nodes[1];
     node.set_mat(world, mat);
 }

@@ -17,6 +17,4 @@ pub mod widget;
 
 pub use frame_style::{FrameGeom, FrameStyle, FrameType};
 pub use item::PgItem;
-pub use widget::{
-    Command, GuiImage, Relief, TextOptions, Widget, WidgetClass, WidgetOptions,
-};
+pub use widget::{Command, GuiImage, Relief, TextOptions, Widget, WidgetClass, WidgetOptions};

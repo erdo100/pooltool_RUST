@@ -5,6 +5,8 @@
 
 use bevy::prelude::*;
 
+use pooltool::error::{Error, Result};
+
 use crate::fonts::load_font;
 use crate::panda::NodePath;
 use crate::panda::directgui::item::{self, try_item};
@@ -198,16 +200,18 @@ pub const CT: Anchor = Anchor::At(-1, 3);
 pub const OO: Anchor = Anchor::Origin;
 
 /// The box of a node in its own frame, `[left, right, bottom, top]`, and the
-/// (possibly replaced) anchor: a PGItem's frame, else the tight bounds, else the
-/// origin point.
-fn node_box(world: &World, np: NodePath, pos: Anchor) -> ([f32; 4], (i32, i32)) {
+/// anchor as indices: a PGItem's frame, else the tight bounds, else the origin
+/// point.
+///
+/// # Errors
+///
+/// `TypeError` as in Python, where `OO` is the int `0` and a `PGItem` indexes it.
+fn node_box(world: &World, np: NodePath, pos: Anchor) -> Result<([f32; 4], (i32, i32))> {
     if try_item(world, np).is_some() {
-        let a = match pos {
-            Anchor::At(x, z) => (x, z),
-            // `selfPos == 0` indexes the tuple-less int: any point is OK
-            Anchor::Origin => (0, 0),
+        return match pos {
+            Anchor::At(x, z) => Ok((item::get_frame(world, np), (x, z))),
+            Anchor::Origin => Err(Error::Type("'int' object is not subscriptable".to_string())),
         };
-        return (item::get_frame(world, np), a);
     }
     let is_origin = pos == Anchor::Origin;
     let bounds = if is_origin {
@@ -215,26 +219,22 @@ fn node_box(world: &World, np: NodePath, pos: Anchor) -> ([f32; 4], (i32, i32)) 
     } else {
         get_tight_bounds(world, np)
     };
-    let (minb, maxb, a) = match bounds {
-        Some((lo, hi)) => {
-            let Anchor::At(x, z) = pos else {
-                unreachable!()
-            };
-            // tight bounds are in the node's own frame (parent space, brought back)
-            (lo, hi, (x, z))
-        }
+    // `any point is OK` for the origin
+    let a = match pos {
+        Anchor::At(x, z) => (x, z),
+        Anchor::Origin => (0, 0),
+    };
+    let (minb, maxb) = match bounds {
+        // tight bounds are in the node's own frame (Python: parent space, brought back)
+        Some((lo, hi)) => (lo, hi),
         None => {
             let p = np.get_pos(world);
             let parent = np.get_parent(world);
             let q = np.get_relative_point(world, parent, p);
-            let a = match pos {
-                Anchor::At(x, z) => (x, z),
-                Anchor::Origin => (0, 0),
-            };
-            (q, q, a)
+            (q, q)
         }
     };
-    ([minb.x, maxb.x, minb.z, maxb.z], a)
+    Ok(([minb.x, maxb.x, minb.z, maxb.z], a))
 }
 
 /// `alignTo(obj, other, selfPos, otherPos=None, gap=(0, 0))`: moves `obj` so that
@@ -247,10 +247,10 @@ pub fn align_to(
     self_pos: Anchor,
     other_pos: Option<Anchor>,
     gap: (f32, f32),
-) {
+) -> Result<()> {
     let other_pos = other_pos.unwrap_or(self_pos);
-    let (mut w_b, mut s) = node_box(world, obj, self_pos);
-    let (mut o_b, mut o) = node_box(world, other, other_pos);
+    let (mut w_b, mut s) = node_box(world, obj, self_pos)?;
+    let (mut o_b, mut o) = node_box(world, other, other_pos)?;
     if s.0 < 0 {
         // center
         s = (0, s.1);
@@ -285,6 +285,7 @@ pub fn align_to(
         - (f64::from(w_b[s.1 as usize]) + f64::from(gap.1) * f64::from(z_sign)) * sz;
     set_component_of(world, obj, other, 0, x as f32);
     set_component_of(world, obj, other, 2, z as f32);
+    Ok(())
 }
 
 /// `setX(other, v)` / `setZ(other, v)`: sets one component of the position as seen

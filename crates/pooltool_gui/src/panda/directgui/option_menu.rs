@@ -13,9 +13,7 @@ use bevy::prelude::*;
 
 use super::button::{command_func as button_command, set_command_buttons};
 use super::item::{self, PgKind};
-use super::widget::{
-    Command, Extra, GuiImage, Relief, Widget, WidgetClass, WidgetOptions, widget, widget_mut,
-};
+use super::widget::{Command, Extra, GuiImage, Relief, Widget, WidgetClass, WidgetOptions, widget};
 use crate::panda::messenger::EventParam;
 use crate::panda::{Ctx, NodePath};
 
@@ -110,7 +108,9 @@ fn data(world: &World, np: NodePath) -> &OptionMenuData {
 fn data_mut(world: &mut World, np: NodePath) -> &mut OptionMenuData {
     // the borrow of the world ends with the returned reference
     let e = np.entity().expect("option menu");
-    let w = world.get_mut::<super::widget::GuiWidget>(e).expect("widget");
+    let w = world
+        .get_mut::<super::widget::GuiWidget>(e)
+        .expect("widget");
     let w = w.into_inner();
     match &mut w.extra {
         Extra::OptionMenu(d) => d,
@@ -275,7 +275,8 @@ fn set_items(world: &mut World, np: NodePath) {
     }
     let template = data(world, np).item_template.clone();
     let entity = np.entity().expect("menu");
-    let (mut min_x, mut max_x, mut min_z, mut max_z) = (None::<f32>, None::<f32>, None::<f32>, None::<f32>);
+    let (mut min_x, mut max_x, mut min_z, mut max_z) =
+        (None::<f32>, None::<f32>, None::<f32>, None::<f32>);
     let mut buttons = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let mut bo = template.clone();
@@ -333,7 +334,9 @@ fn set_items(world: &mut World, np: NodePath) {
         item_w.bind(
             world,
             WITHIN,
-            Box::new(move |ctx, _| highlight_item(ctx.world(), NodePath::from_entity(entity), item_np, i)),
+            Box::new(move |ctx, _| {
+                highlight_item(ctx.world(), NodePath::from_entity(entity), item_np, i)
+            }),
         );
         let fc = widget(world, item_np).opts.frame_color.clone();
         item_w.bind(
@@ -403,9 +406,7 @@ pub fn set_item(ctx: &mut Ctx, np: NodePath, index: usize, f_command: bool) {
         let w = widget(world, np);
         (item, w.opts.command.clone(), w.opts.extra_args.clone())
     };
-    if f_command
-        && let (Some(item), Some(c)) = (item, command)
-    {
+    if f_command && let (Some(item), Some(c)) = (item, command) {
         let mut params = vec![EventParam::Str(item)];
         params.extend(args);
         c(ctx, &params);
@@ -470,7 +471,13 @@ pub fn show_popup_menu(world: &mut World, np: NodePath) {
 
 /// `setX(other, v)` and `setZ(other, v)`: sets one component of the position as
 /// seen from `other`.
-fn set_pos_component_rel(world: &mut World, np: NodePath, other: NodePath, axis: usize, value: f32) {
+fn set_pos_component_rel(
+    world: &mut World,
+    np: NodePath,
+    other: NodePath,
+    axis: usize,
+    value: f32,
+) {
     let mut p = np.get_pos_of(world, other);
     p[axis] = value;
     let parent = np.get_parent(world);
@@ -536,7 +543,12 @@ pub fn highlight_item(world: &mut World, np: NodePath, item_np: NodePath, index:
 }
 
 /// `_unhighlightItem(item, frameColor)`.
-pub fn unhighlight_item(world: &mut World, np: NodePath, item_np: NodePath, frame_color: &[[f32; 4]]) {
+pub fn unhighlight_item(
+    world: &mut World,
+    np: NodePath,
+    item_np: NodePath,
+    frame_color: &[[f32; 4]],
+) {
     let (min_x, max_x, min_z, max_z, prev) = {
         let d = data(world, np);
         (d.min_x, d.max_x, d.min_z, d.max_z, d.prev_item_text_scale)

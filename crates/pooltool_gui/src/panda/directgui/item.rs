@@ -396,7 +396,6 @@ fn frame_changed(world: &mut World, np: NodePath) {
         }
         _ => {}
     }
-    drop(it);
     notify_item_frame_changed(world, np);
 }
 
@@ -466,7 +465,9 @@ fn slot_state_def(world: &mut World, np: NodePath, state: usize) {
         let root = np.attach_new_node(world, &format!("state_{state}"));
         let root_e = root.entity().expect("root");
         let current = item(world, np).state;
-        world.entity_mut(root_e).insert(PgStateRoot { item: e, state });
+        world
+            .entity_mut(root_e)
+            .insert(PgStateRoot { item: e, state });
         if current != state {
             root.hide(world);
         }
@@ -517,7 +518,9 @@ fn update_frame(world: &mut World, np: NodePath, state: usize) {
     };
     let node = root.attach_new_node(world, geom.name);
     let e = node.entity().expect("frame node");
-    world.entity_mut(e).insert((ChildSort(0), PgFrameGeom(geom.clone())));
+    world
+        .entity_mut(e)
+        .insert((ChildSort(0), PgFrameGeom(geom.clone())));
     if geom.transparent {
         node.set_transparency(world, Transparency::Alpha);
     }
@@ -626,7 +629,11 @@ pub fn set_focus(world: &mut World, np: NodePath, focus: bool) {
         }
         let current = world.resource::<FocusItem>().0;
         if current != np {
-            if !current.is_empty() && current.entity().is_some_and(|e| world.get::<PgItem>(e).is_some()) {
+            if !current.is_empty()
+                && current
+                    .entity()
+                    .is_some_and(|e| world.get::<PgItem>(e).is_some())
+            {
                 set_focus(world, current, false);
             }
             world.resource_mut::<FocusItem>().0 = np;
@@ -725,7 +732,9 @@ pub fn is_item(world: &World, np: NodePath) -> bool {
 /// Spawns a plain `ModelNode` child (the canvas of a scrolled frame).
 pub fn new_model_node(world: &mut World, parent: NodePath, name: &str) -> NodePath {
     let np = parent.attach_new_node(world, name);
-    world.entity_mut(np.entity().expect("node")).insert(ModelNode);
+    world
+        .entity_mut(np.entity().expect("node"))
+        .insert(ModelNode);
     np
 }
 

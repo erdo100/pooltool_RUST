@@ -442,7 +442,14 @@ fn slider_recompute(world: &mut World, np: NodePath) {
         let mut frame = get_frame(world, np);
         let (thumb, left, right, axis, resize, page_ratio) = {
             let s = slider(world, np);
-            (s.thumb, s.left, s.right, s.axis, s.resize_thumb, s.page_ratio)
+            (
+                s.thumb,
+                s.left,
+                s.right,
+                s.axis,
+                s.resize_thumb,
+                s.page_ratio,
+            )
         };
         reduce_region(world, np, &mut frame, left);
         reduce_region(world, np, &mut frame, right);
@@ -522,7 +529,13 @@ fn slider_reposition(world: &mut World, np: NodePath) {
 fn advance_scroll(world: &mut World, np: NodePath, now: f64) {
     let (held, left, right, ratio, scroll_ratio) = {
         let s = slider(world, np);
-        (s.scroll_button_held, s.left, s.right, s.ratio, s.scroll_ratio)
+        (
+            s.scroll_button_held,
+            s.left,
+            s.right,
+            s.ratio,
+            s.scroll_ratio,
+        )
     };
     if held == left && !left.is_empty() {
         internal_set_ratio(world, np, (ratio - scroll_ratio).max(0.0));
@@ -1091,18 +1104,20 @@ impl Widget {
         let mut vo = ScrollBarOptions::new(Orientation::Vertical);
         vo.base.parent = Some(np);
         vo.base.border_width = border;
-        vo.base.frame_size = Some(
-            o.vertical_scroll_frame_size
-                .unwrap_or([-width / 2.0, width / 2.0, -1.0, 1.0]),
-        );
+        vo.base.frame_size =
+            Some(
+                o.vertical_scroll_frame_size
+                    .unwrap_or([-width / 2.0, width / 2.0, -1.0, 1.0]),
+            );
         let vertical = Widget::new_scroll_bar(world, vo);
         let mut ho = ScrollBarOptions::new(Orientation::Horizontal);
         ho.base.parent = Some(np);
         ho.base.border_width = border;
-        ho.base.frame_size = Some(
-            o.horizontal_scroll_frame_size
-                .unwrap_or([-1.0, 1.0, -width / 2.0, width / 2.0]),
-        );
+        ho.base.frame_size =
+            Some(
+                o.horizontal_scroll_frame_size
+                    .unwrap_or([-1.0, 1.0, -width / 2.0, width / 2.0]),
+            );
         let horizontal = Widget::new_scroll_bar(world, ho);
         widget_mut(world, np).extra = Extra::ScrolledFrame(Box::new(ScrolledFrameData {
             vertical_scroll: vertical.0,

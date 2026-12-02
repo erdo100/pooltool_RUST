@@ -509,9 +509,14 @@ mod tests {
 
     #[test]
     fn the_internal_frame_loses_the_border_of_bevels_only() {
-        let mut style = FrameStyle::default();
-        style.ty = FrameType::Flat;
-        assert_eq!(style.get_internal_frame([0.0, 2.0, 0.0, 1.0]), [0.0, 2.0, 0.0, 1.0]);
+        let mut style = FrameStyle {
+            ty: FrameType::Flat,
+            ..Default::default()
+        };
+        assert_eq!(
+            style.get_internal_frame([0.0, 2.0, 0.0, 1.0]),
+            [0.0, 2.0, 0.0, 1.0]
+        );
         style.ty = FrameType::BevelOut;
         style.width = [0.1, 0.2];
         assert_eq!(

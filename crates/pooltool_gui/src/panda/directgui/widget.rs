@@ -415,12 +415,26 @@ impl Widget {
 
     /// `DirectFrame(**options)`.
     pub fn new_frame(world: &mut World, options: WidgetOptions) -> Widget {
-        Self::create(world, WidgetClass::Frame, PgKind::Item, options, Extra::None).finish(world)
+        Self::create(
+            world,
+            WidgetClass::Frame,
+            PgKind::Item,
+            options,
+            Extra::None,
+        )
+        .finish(world)
     }
 
     /// `DirectLabel(**options)`.
     pub fn new_label(world: &mut World, options: WidgetOptions) -> Widget {
-        Self::create(world, WidgetClass::Label, PgKind::Item, options, Extra::None).finish(world)
+        Self::create(
+            world,
+            WidgetClass::Label,
+            PgKind::Item,
+            options,
+            Extra::None,
+        )
+        .finish(world)
     }
 
     // -- frame -----------------------------------------------------------
@@ -446,7 +460,9 @@ impl Widget {
     /// `setFrameSize(fClearFrame)`.
     pub fn set_frame_size(&self, world: &mut World, clear_frame: bool) {
         match widget(world, self.0).class {
-            WidgetClass::CheckButton => super::check_button::set_frame_size(world, self.0, clear_frame),
+            WidgetClass::CheckButton => {
+                super::check_button::set_frame_size(world, self.0, clear_frame)
+            }
             _ => generic_set_frame_size(world, self.0, clear_frame),
         }
     }
@@ -551,7 +567,12 @@ impl Widget {
     /// `['text_scale'] = ...`: every text component.
     pub fn set_text_scale(&self, world: &mut World, scale: (f32, f32)) {
         widget_mut(world, self.0).opts.text_options.scale = Some(scale);
-        let texts: Vec<OnscreenText> = widget(world, self.0).texts.iter().flatten().copied().collect();
+        let texts: Vec<OnscreenText> = widget(world, self.0)
+            .texts
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
         for t in texts {
             t.set_text_scale(world, scale.0, scale.1);
         }
@@ -560,7 +581,12 @@ impl Widget {
     /// `['text_pos'] = ...`.
     pub fn set_text_pos(&self, world: &mut World, pos: (f32, f32)) {
         widget_mut(world, self.0).opts.text_options.pos = Some(pos);
-        let texts: Vec<OnscreenText> = widget(world, self.0).texts.iter().flatten().copied().collect();
+        let texts: Vec<OnscreenText> = widget(world, self.0)
+            .texts
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
         for t in texts {
             t.set_text_pos(world, pos.0, pos.1);
         }
@@ -870,7 +896,12 @@ fn generic_set_frame_size(world: &mut World, np: NodePath, clear_frame: bool) {
 /// The middle of `setFrameSize`: the frame style is taken away so that the
 /// bounds measure the contents only (`fClearFrame`), and put back afterwards
 /// (which generates the frame again from the item's *current* frame).
-pub fn measure_without_frame(world: &mut World, np: NodePath, clear_frame: bool, frame_type: FrameType) {
+pub fn measure_without_frame(
+    world: &mut World,
+    np: NodePath,
+    clear_frame: bool,
+    frame_type: FrameType,
+) {
     if clear_frame && frame_type != FrameType::None {
         let mut style = widget(world, np).frame_styles[0].clone();
         style.ty = FrameType::None;

@@ -97,9 +97,7 @@ fn copy_node(world: &mut World, src: NodePath) -> NodePath {
         copies.push(copy);
     }
     if !copies.is_empty() {
-        world
-            .entity_mut(new)
-            .insert(DrawSet { entities: copies });
+        world.entity_mut(new).insert(DrawSet { entities: copies });
     }
     // children (other than draw entities)
     let children: Vec<Entity> = world

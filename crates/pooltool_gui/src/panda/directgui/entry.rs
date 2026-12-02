@@ -16,10 +16,10 @@ use bevy::prelude::*;
 use super::item::{
     self, EntryData, PgInternal, PgKind, item as item_of, item_mut, set_focus, throw_event,
 };
-use super::widget::{
-    Command, Extra, Widget, WidgetClass, WidgetOptions, widget, widget_mut,
+use super::widget::{Command, Extra, Widget, WidgetClass, WidgetOptions, widget, widget_mut};
+use crate::panda::gui2d::{
+    ChildSort, LineSegs, OnscreenText, OnscreenTextOptions, update_draw_set,
 };
-use crate::panda::gui2d::{ChildSort, LineSegs, OnscreenText, OnscreenTextOptions, update_draw_set};
 use crate::panda::messenger::EventParam;
 use crate::panda::text::assembler::Alignment;
 use crate::panda::text::{FontPool, TextNode};
@@ -87,7 +87,10 @@ fn entry(world: &World, np: NodePath) -> &EntryData {
 
 fn entry_mut(world: &mut World, np: NodePath) -> &mut EntryData {
     let e = np.entity().expect("an entry");
-    let it = world.get_mut::<item::PgItem>(e).expect("a PGItem").into_inner();
+    let it = world
+        .get_mut::<item::PgItem>(e)
+        .expect("a PGItem")
+        .into_inner();
     match &mut it.kind {
         PgKind::Entry(d) => d,
         _ => panic!("not a PGEntry"),
@@ -106,9 +109,11 @@ impl Widget {
     pub fn new_entry(world: &mut World, o: EntryOptions) -> Widget {
         let mut base = o.base.clone();
         base.num_states = 3;
-        let mut data = EntryData::default();
-        data.max_width = o.width;
-        data.num_lines = o.num_lines;
+        let data = EntryData {
+            max_width: o.width,
+            num_lines: o.num_lines,
+            ..Default::default()
+        };
         let w = Widget::create_base(
             world,
             WidgetClass::Entry,
@@ -128,9 +133,7 @@ impl Widget {
         let cursor_scale = text_root.attach_new_node(world, "cursor_scale");
         let cursor_def = cursor_scale.attach_new_node(world, "cursor_def");
         if let Some(e) = text_root.entity() {
-            world
-                .entity_mut(e)
-                .insert((PgInternal, ChildSort(1000)));
+            world.entity_mut(e).insert((PgInternal, ChildSort(1000)));
         }
         {
             let d = entry_mut(world, np);
@@ -392,13 +395,17 @@ fn set_cursor_position(world: &mut World, np: NodePath, pos: usize) {
 fn fits(world: &mut World, np: NodePath, text: &[char]) -> bool {
     let (max_width, num_lines, overflow) = {
         let d = entry(world, np);
-        (d.max_width, d.num_lines, d.overflow_mode && d.num_lines == 1)
+        (
+            d.max_width,
+            d.num_lines,
+            d.overflow_mode && d.num_lines == 1,
+        )
     };
     if overflow {
         return true;
     }
     let def = commands(world, np).text_def.expect("text def");
-    let (font, props, ) = def.read(world, |d| (d.get_font(), d.props.clone()));
+    let (font, props) = def.read(world, |d| (d.get_font(), d.props.clone()));
     let probe = TextNode::new(world, "");
     probe.edit(world, |d| {
         if let Some(f) = font {
@@ -421,7 +428,12 @@ pub fn update_text(world: &mut World, np: NodePath) {
     }
     let def = commands(world, np).text_def.expect("text def");
     let (font, props, color, transform) = def.read(world, |d| {
-        (d.get_font(), d.props.clone(), d.get_text_color(), d.get_transform())
+        (
+            d.get_font(),
+            d.props.clone(),
+            d.get_text_color(),
+            d.get_transform(),
+        )
     });
     let (text, obscure, max_width, overflow, cursor_pos, root, old) = {
         let d = entry(world, np);
@@ -501,7 +513,12 @@ pub fn update_cursor(world: &mut World, np: NodePath) {
         update_text(world, np);
         let (text, obscure, pos, padding) = {
             let d = entry(world, np);
-            (d.text.clone(), d.obscure_mode, d.cursor_position, d.current_padding)
+            (
+                d.text.clone(),
+                d.obscure_mode,
+                d.cursor_position,
+                d.current_padding,
+            )
         };
         let pos = pos.min(text.len());
         entry_mut(world, np).cursor_position = pos;
@@ -631,16 +648,19 @@ pub fn press_key(world: &mut World, np: NodePath, button: &str, background: bool
     if !item_of(world, np).active {
         return;
     }
-    let (focus, background_focus) = {
-        (item_of(world, np).focus, entry(world, np).background_focus)
-    };
+    let (focus, background_focus) =
+        { (item_of(world, np).focus, entry(world, np).background_focus) };
     if !((!background && focus) || (background && background_focus)) {
         return;
     }
     update_text(world, np);
     let (cursor_keys, overflow_mode, accept_enabled) = {
         let d = entry(world, np);
-        (d.cursor_keys_active, d.overflow_mode && d.num_lines == 1, d.accept_enabled)
+        (
+            d.cursor_keys_active,
+            d.overflow_mode && d.num_lines == 1,
+            d.accept_enabled,
+        )
     };
     {
         let d = entry_mut(world, np);

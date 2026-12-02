@@ -5,6 +5,8 @@
 //! the scene graph node by node: frames, state definitions, frame geometry, texts and
 //! the PGItem blocks. No window and no GPU.
 
+#![allow(clippy::field_reassign_with_default)]
+
 use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use pooltool::testkit::fixtures::{Value, load_json};
@@ -75,11 +77,10 @@ fn sorted_children(world: &World, np: NodePath) -> Vec<NodePath> {
         .get_children(world)
         .into_iter()
         .filter(|c| {
-            c.entity()
-                .is_some_and(|e| {
-                    world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none()
-                        && world.get::<item::PgInternal>(e).is_none()
-                })
+            c.entity().is_some_and(|e| {
+                world.get::<pooltool_gui::panda::gui2d::Draw2d>(e).is_none()
+                    && world.get::<item::PgInternal>(e).is_none()
+            })
         })
         .enumerate()
         .map(|(i, c)| {
@@ -139,7 +140,11 @@ fn walk(
             states.push((sr.state, c));
             continue;
         }
-        let k = if kind == Kind::Node { Kind::Node } else { Kind::InState };
+        let k = if kind == Kind::Node {
+            Kind::Node
+        } else {
+            Kind::InState
+        };
         walk(world, c, idx, k, 0, me_item, out, opts, depth + 1);
     }
     states.sort_by_key(|s| s.0);
@@ -161,7 +166,13 @@ fn walk(
     }
 }
 
-fn walk_in_state(world: &World, np: NodePath, parent: i64, item_np: NodePath, out: &mut Vec<Dumped>) {
+fn walk_in_state(
+    world: &World,
+    np: NodePath,
+    parent: i64,
+    item_np: NodePath,
+    out: &mut Vec<Dumped>,
+) {
     let idx = out.len() as i64;
     out.push(Dumped {
         np,
@@ -222,16 +233,36 @@ fn vec3_of(v: &Value) -> [f32; 3] {
 }
 
 /// Compares the live graph under `root` with the nodes of a fixture; returns the mismatches.
-fn compare(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str) -> Vec<String> {
+fn compare(
+    world: &mut World,
+    root: NodePath,
+    fx: &Value,
+    a2d: NodePath,
+    label: &str,
+) -> Vec<String> {
     compare_with(world, root, fx, a2d, label, FULL)
 }
 
-fn compare_with(world: &mut World, root: NodePath, fx: &Value, a2d: NodePath, label: &str, opts: Opts) -> Vec<String> {
+fn compare_with(
+    world: &mut World,
+    root: NodePath,
+    fx: &Value,
+    a2d: NodePath,
+    label: &str,
+    opts: Opts,
+) -> Vec<String> {
     compare_roots(world, &[root], fx, a2d, label, opts)
 }
 
 /// Several roots, one after the other, as the dump of a screen lists them.
-fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePath, label: &str, opts: Opts) -> Vec<String> {
+fn compare_roots(
+    world: &mut World,
+    roots: &[NodePath],
+    fx: &Value,
+    a2d: NodePath,
+    label: &str,
+    opts: Opts,
+) -> Vec<String> {
     let mut dumped = Vec::new();
     for &root in roots {
         realize_states(world, root);
@@ -292,7 +323,10 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
                 world.get::<Visibility>(d.np.entity().unwrap()),
                 Some(Visibility::Hidden)
             );
-            let want_hidden = want.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
+            let want_hidden = want
+                .get("hidden")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if own != want_hidden {
                 bad.push(format!("{at}: hidden {own} != {want_hidden}"));
             }
@@ -312,7 +346,11 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
                 }
             }
             Kind::State => item::tight_bounds(world, d.np),
-            Kind::InState => item::tight_bounds_rel(world, d.np, d.item.map(state_root_of(world, d.np)).unwrap_or(d.np)),
+            Kind::InState => item::tight_bounds_rel(
+                world,
+                d.np,
+                d.item.map(state_root_of(world, d.np)).unwrap_or(d.np),
+            ),
         };
         match (&want["bounds"], bounds) {
             (Value::Null, None) => {}
@@ -328,7 +366,8 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
                 }
                 if let (Some(wa), Some(item_np)) = (want.get("bounds_a2d"), d.item) {
                     let m = item_np.get_mat_of(world, a2d);
-                    let (mut mn, mut mx) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+                    let (mut mn, mut mx) =
+                        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                     for x in [lo.x, hi.x] {
                         for y in [lo.y, hi.y] {
                             for z in [lo.z, hi.z] {
@@ -368,7 +407,12 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
                 bad.push(format!("{at}: text {text:?} != {}", t["text"]));
             }
             if let Some(wl) = t.get("left").filter(|v| !v.is_null()) {
-                for (nm, g, w) in [("left", l, wl), ("right", r, &t["right"]), ("bottom", b, &t["bottom"]), ("top", tp, &t["top"])] {
+                for (nm, g, w) in [
+                    ("left", l, wl),
+                    ("right", r, &t["right"]),
+                    ("bottom", b, &t["bottom"]),
+                    ("top", tp, &t["top"]),
+                ] {
                     if !close(g, w) {
                         bad.push(format!("{at}: text {nm} {g} != {w}"));
                     }
@@ -443,37 +487,52 @@ fn compare_roots(world: &mut World, roots: &[NodePath], fx: &Value, a2d: NodePat
                 let gs = g["geoms"].as_array().unwrap();
                 let geom = &fg.0;
                 if g["num_vertices"].as_u64().unwrap() as usize != geom.vertices.len() {
-                    bad.push(format!("{at}: {} vertices != {}", geom.vertices.len(), g["num_vertices"]));
+                    bad.push(format!(
+                        "{at}: {} vertices != {}",
+                        geom.vertices.len(),
+                        g["num_vertices"]
+                    ));
                 } else if let Some(wv) = gs[0].get("vertex") {
                     for (k, v) in wv.as_array().unwrap().iter().enumerate() {
                         let w = vec3_of(v);
                         let mine = geom.vertices[k];
-                        if !(0..3).all(|c| Tol::GuiF32.accepts(f64::from(mine[c]), f64::from(w[c]))) {
+                        if !(0..3).all(|c| Tol::GuiF32.accepts(f64::from(mine[c]), f64::from(w[c])))
+                        {
                             bad.push(format!("{at}: vertex {k} {mine:?} != {w:?}"));
                             break;
                         }
                     }
                     if gs[0]["faces"].as_u64().unwrap() as usize != geom.num_faces() {
-                        bad.push(format!("{at}: faces {} != {}", geom.num_faces(), gs[0]["faces"]));
+                        bad.push(format!(
+                            "{at}: faces {} != {}",
+                            geom.num_faces(),
+                            gs[0]["faces"]
+                        ));
                     }
                     let want_col = gs[0].get("color").or(gs[0].get("color_all"));
                     if let (Some(wc), Some(cols)) = (gs[0].get("color"), &geom.colors) {
                         for (k, v) in wc.as_array().unwrap().iter().enumerate() {
                             let a = v.as_array().unwrap();
-                            if !(0..4).all(|c| Tol::GuiF32.accepts(f64::from(cols[k][c]), f(&a[c]))) {
+                            if !(0..4).all(|c| Tol::GuiF32.accepts(f64::from(cols[k][c]), f(&a[c])))
+                            {
                                 bad.push(format!("{at}: color {k} {:?} != {v}", cols[k]));
                                 break;
                             }
                         }
                     } else if let (Some(wc), None) = (gs[0].get("color_all"), &geom.colors) {
                         let a = wc.as_array().unwrap();
-                        if !(0..4).all(|c| Tol::GuiF32.accepts(f64::from(geom.flat_color[c]), f(&a[c]))) {
+                        if !(0..4)
+                            .all(|c| Tol::GuiF32.accepts(f64::from(geom.flat_color[c]), f(&a[c])))
+                        {
                             bad.push(format!("{at}: color_all {:?} != {wc}", geom.flat_color));
                         }
                     }
                     let _ = want_col;
                 }
-            } else if world.get::<pooltool_gui::panda::gui2d::DrawSet>(e).is_none() {
+            } else if world
+                .get::<pooltool_gui::panda::gui2d::DrawSet>(e)
+                .is_none()
+            {
                 bad.push(format!("{at}: no geometry"));
             }
         }
@@ -495,7 +554,10 @@ fn state_root_of(world: &World, np: NodePath) -> impl Fn(NodePath) -> NodePath +
         let mut cur = np;
         loop {
             let p = cur.get_parent(world);
-            if cur.entity().is_some_and(|e| world.get::<PgStateRoot>(e).is_some()) {
+            if cur
+                .entity()
+                .is_some_and(|e| world.get::<PgStateRoot>(e).is_some())
+            {
                 return cur;
             }
             if p.is_empty() {
@@ -558,7 +620,11 @@ fn widgets_frames() {
             o.relief = *relief;
             o.border_width = (bw.0, bw.1);
             o.frame_color = vec![[0.8, 0.8, 0.8, 1.0]];
-            o.pos = Some(Vec3::new(-1.2 + 0.5 * ri as f32, 0.0, 0.5 - 0.5 * bi as f32));
+            o.pos = Some(Vec3::new(
+                -1.2 + 0.5 * ri as f32,
+                0.0,
+                0.5 - 0.5 * bi as f32,
+            ));
             Widget::new_frame(world, o);
         }
     }
@@ -669,7 +735,7 @@ fn realize_states(world: &mut World, root: NodePath) {
 // scrolled frames
 // ---------------------------------------------------------------------------
 
-use pooltool_gui::panda::directgui::scroll::{ScrolledFrameOptions};
+use pooltool_gui::panda::directgui::scroll::ScrolledFrameOptions;
 
 /// `mk_sf` of the generator: the scrolled frame as the menu builds it.
 fn make_scrolled_frame(world: &mut World, parent: NodePath, canvas: [f32; 4]) -> Widget {
@@ -786,10 +852,16 @@ fn make_dropdown(world: &mut World, parent: NodePath) -> (Widget, Widget) {
     };
     l.pos = Some(Vec3::new(-0.9, 0.0, 0.5));
     let title = Widget::new_label(world, l);
-    let options: Vec<String> = ["Eight Ball", "Nine Ball", "Three Cushion", "Snooker", "Sum to Three"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let options: Vec<String> = [
+        "Eight Ball",
+        "Nine Ball",
+        "Three Cushion",
+        "Snooker",
+        "Sum to Three",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     let marker = load_image_as_plane(world, "dropdown_marker.png");
     let mut o = OptionMenuOptions::default();
     o.items = options;
@@ -816,7 +888,10 @@ fn make_dropdown(world: &mut World, parent: NodePath) -> (Widget, Widget) {
 fn make_option_menus(world: &mut World, holder: NodePath) -> (Widget, Widget) {
     let (_, dd) = make_dropdown(world, holder);
     let mut o = OptionMenuOptions::default();
-    o.items = ["alpha", "beta", "gamma"].iter().map(|s| s.to_string()).collect();
+    o.items = ["alpha", "beta", "gamma"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     o.initial_item = Some(0);
     o.base.parent = Some(holder);
     o.base.pos = Some(Vec3::new(0.7, 0.0, 0.3));
@@ -926,7 +1001,12 @@ fn overlay_case(file: &str) {
     o.title = args["title"].as_str().unwrap().to_string();
     let v4 = |v: &Value| {
         let a = v.as_array().unwrap();
-        [f(&a[0]) as f32, f(&a[1]) as f32, f(&a[2]) as f32, f(&a[3]) as f32]
+        [
+            f(&a[0]) as f32,
+            f(&a[1]) as f32,
+            f(&a[2]) as f32,
+            f(&a[3]) as f32,
+        ]
     };
     if let Some(c) = args.get("frame_color") {
         o.frame_color = v4(c);
@@ -1017,7 +1097,10 @@ fn widgets_entry() {
     let mut app = gui_app();
     let world = app.world_mut();
     let (a2d, holder) = a2d_holder(world);
-    for (i, text) in ["45", "", "123456789012345678901234567890", "45"].iter().enumerate() {
+    for (i, text) in ["45", "", "123456789012345678901234567890", "45"]
+        .iter()
+        .enumerate()
+    {
         menu_input(world, holder, text, 0.7 - 0.3 * i as f32);
     }
     let mut o = EntryOptions::default();
@@ -1153,7 +1236,10 @@ fn option_menu_selects_the_item_under_the_cursor() {
     let world = app.world_mut();
     let (_, holder) = a2d_holder(world);
     let mut o = OptionMenuOptions::default();
-    o.items = ["alpha", "beta", "gamma"].iter().map(|s| s.to_string()).collect();
+    o.items = ["alpha", "beta", "gamma"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     o.base.parent = Some(holder);
     o.base.command = Some(logger("select"));
     o.base.scale = Some(Vec3::splat(0.07));
@@ -1284,4 +1370,116 @@ fn scroll_bar_arrow_and_thumb() {
     assert!(log(&app).iter().any(|l| l.starts_with("scroll")));
     // a click on the track above the thumb pages back
     let _ = app.world().resource::<PgMouse>();
+}
+
+// ---------------------------------------------------------------------------
+// align_to
+// ---------------------------------------------------------------------------
+
+use pooltool_gui::utils::gui::{self as ugui, Anchor, align_to};
+
+fn anchor(name: &str) -> Anchor {
+    match name {
+        "LL" => ugui::LL,
+        "UL" => ugui::UL,
+        "LR" => ugui::LR,
+        "UR" => ugui::UR,
+        "C" => ugui::C,
+        "CL" => ugui::CL,
+        "CR" => ugui::CR,
+        "CB" => ugui::CB,
+        "CT" => ugui::CT,
+        "OO" => ugui::OO,
+        other => panic!("unknown anchor {other}"),
+    }
+}
+
+fn align_node(world: &mut World, kind: &str, parent: NodePath, pos: Vec3, scale: f32) -> NodePath {
+    let frame = [-0.3_f32, 0.5, -0.2, 0.4];
+    let np = match kind {
+        "frame" => {
+            let mut o = WidgetOptions::frame();
+            o.parent = Some(parent);
+            o.frame_size = Some(frame);
+            Widget::new_frame(world, o).0
+        }
+        "card" => {
+            let mut cm = CardMaker::new("card");
+            cm.set_frame(frame[0], frame[1], frame[2], frame[3]);
+            let card = cm.generate(world);
+            card.reparent_to(world, parent);
+            card
+        }
+        _ => parent.attach_new_node(world, "empty"),
+    };
+    np.set_pos(world, pos);
+    np.set_scale_all(world, scale);
+    np
+}
+
+#[test]
+fn align_to_matches_python() {
+    let fx = load_json("g05/align_to.json");
+    let cases = fx["cases"].as_array().unwrap();
+    let mut app = gui_app();
+    let world = app.world_mut();
+    let a2d = world.resource::<Global>().aspect2d;
+    let root = a2d.attach_new_node(world, "g05");
+    let mut bad = Vec::new();
+    for case in cases {
+        let i = &case["in"];
+        let p_other = root.attach_new_node(world, "p_other");
+        p_other.set_pos(world, Vec3::new(0.2, 0.0, 0.1));
+        p_other.set_scale_all(world, 0.8);
+        let p_obj = root.attach_new_node(world, "p_obj");
+        p_obj.set_pos(world, Vec3::new(-0.5, 0.0, 0.3));
+        p_obj.set_scale_all(world, 1.5);
+        let other = align_node(
+            world,
+            i["other"].as_str().unwrap(),
+            p_other,
+            Vec3::new(0.3, 0.0, -0.2),
+            0.5,
+        );
+        let obj = align_node(
+            world,
+            i["obj"].as_str().unwrap(),
+            p_obj,
+            Vec3::new(0.1, 0.0, 0.2),
+            0.07,
+        );
+        let gap = i["gap"].as_array().unwrap();
+        let other_pos = i["other_pos"].as_str().map(anchor);
+        let r = align_to(
+            world,
+            obj,
+            other,
+            anchor(i["self_pos"].as_str().unwrap()),
+            other_pos,
+            (f(&gap[0]) as f32, f(&gap[1]) as f32),
+        );
+        match (case.get("out"), r) {
+            (Some(out), Ok(())) => {
+                let got = obj.get_pos(world);
+                let want = vec3_of(out);
+                if !(0..3).all(|k| Tol::GuiF32.accepts(f64::from(got[k]), f64::from(want[k]))) {
+                    bad.push(format!("{i}: {got:?} != {want:?}"));
+                }
+            }
+            (None, Err(_)) => {}
+            (want, got) => bad.push(format!(
+                "{i}: {got:?} vs {want:?} {}",
+                case.get("error").unwrap_or(&Value::Null)
+            )),
+        }
+        p_other.remove_node(world);
+        p_obj.remove_node(world);
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {} cases differ, first: {:#?}",
+        bad.len(),
+        cases.len(),
+        &bad[..bad.len().min(10)]
+    );
 }
