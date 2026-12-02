@@ -520,7 +520,10 @@ mod tests {
         };
         assert_eq!(avoid.get_ball_id(&entry).unwrap(), "9");
         entry.into_node_name = "cushion_cplane_12".to_owned();
-        assert_eq!(avoid.get_ball_id(&entry).unwrap_err().python_name(), "AssertionError");
+        assert_eq!(
+            avoid.get_ball_id(&entry).unwrap_err().python_name(),
+            "AssertionError"
+        );
         let system = System::example().unwrap();
         assert_eq!(avoid.get_cushion(&entry, &system).unwrap().id, "12");
     }

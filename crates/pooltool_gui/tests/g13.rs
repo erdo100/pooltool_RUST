@@ -156,17 +156,17 @@ fn dot(a: V3, b: V3) -> f64 {
 /// node is a half turn about an axis normal to x (so x flips) with translation
 /// 0.8205033540725708; Panda computes the bounds in `f32`.
 fn cue_model_length() -> f64 {
-    let t = 0.8205033540725708_f32;
-    let min = t - 0.8200384378433228_f32;
-    let max = t + 0.9912694096565247_f32;
+    let t = 0.820_503_35_f32;
+    let min = t - 0.820_038_44_f32;
+    let max = t + 0.991_269_4_f32;
     (max as f64) - (min as f64)
 }
 
 /// The system of a trace frame: the default table of nine ball, the balls where the
 /// trace has them.
 fn system_of(state: &BTreeMap<String, Value>) -> System {
-    let table = Table::from_table_specs(&default_specs_from_game_type(GameType::NINEBALL))
-        .expect("table");
+    let table =
+        Table::from_table_specs(&default_specs_from_game_type(GameType::NINEBALL)).expect("table");
     let mut balls: Vec<Ball> = Vec::new();
     for (key, value) in state {
         if let Some(id) = key.strip_prefix("scene.balls.") {
@@ -180,8 +180,10 @@ fn system_of(state: &BTreeMap<String, Value>) -> System {
             balls.push(ball);
         }
     }
-    let mut cue = Cue::default();
-    cue.cue_ball_id = "cue".to_owned();
+    let cue = Cue {
+        cue_ball_id: "cue".to_owned(),
+        ..Cue::default()
+    };
     System::from_ball_list(cue, table, balls).expect("system")
 }
 
@@ -192,7 +194,11 @@ fn nodes_of(state: &BTreeMap<String, Value>, ball_radius: f64) -> CueAvoidNodes 
     let stick_pos = v3(&state["scene.cue_nodes.stick_pos"]);
     let focus_pos = v3(&state["scene.cue_nodes.focus_pos"]);
     let focus_hpr = v3(&state["scene.cue_nodes.focus_hpr"]);
-    let q = hpr_to_quat(focus_hpr[0] as f32, focus_hpr[1] as f32, focus_hpr[2] as f32);
+    let q = hpr_to_quat(
+        focus_hpr[0] as f32,
+        focus_hpr[1] as f32,
+        focus_hpr[2] as f32,
+    );
     let local = Vec3::new(
         (stick_pos[0] + ball_radius) as f32,
         stick_pos[1] as f32,
@@ -229,7 +235,11 @@ fn entries_of(system: &System, e: V3, h_deg: f64, length: f64) -> Vec<CollisionE
         let cushion = &system.table.cushion_segments.linear[id];
         let n = cushion.get_normal_xy(&table_center);
         let s0 = dot(
-            [e[0] - cushion.p1[0], e[1] - cushion.p1[1], e[2] - cushion.p1[2]],
+            [
+                e[0] - cushion.p1[0],
+                e[1] - cushion.p1[1],
+                e[2] - cushion.p1[2],
+            ],
             n,
         );
         let s1 = s0 + length * dot(d, n);
@@ -257,7 +267,10 @@ fn entries_of(system: &System, e: V3, h_deg: f64, length: f64) -> Vec<CollisionE
             if dh >= rad {
                 continue;
             }
-            ((rad * rad - dh * dh).sqrt(), Some(c[2] + big_r * (e[2] - c[2]).signum()))
+            (
+                (rad * rad - dh * dh).sqrt(),
+                Some(c[2] + big_r * (e[2] - c[2]).signum()),
+            )
         };
         // |(e - c)_xy + t d_xy|^2 = rad_h^2, first root (entering)
         let (fx, fy) = (e[0] - c[0], e[1] - c[1]);

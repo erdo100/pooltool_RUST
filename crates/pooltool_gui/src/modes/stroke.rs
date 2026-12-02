@@ -18,7 +18,8 @@ use crate::action::Action;
 use crate::constants::{BACKSTROKE_FRACTION, MAX_STROKE_SPEED, STROKE_SENSITIVITY};
 
 /// `StrokeMode.default_keymap`, in the order of the Python dict.
-pub const DEFAULT_KEYMAP: &[(Action, bool)] = &[(Action::fine_control, false), (Action::stroke, true)];
+pub const DEFAULT_KEYMAP: &[(Action, bool)] =
+    &[(Action::fine_control, false), (Action::stroke, true)];
 
 /// The `register_keymap_event(event, action, value)` calls of `StrokeMode.enter`.
 pub const KEY_EVENTS: &[(&str, Action, bool)] = &[
