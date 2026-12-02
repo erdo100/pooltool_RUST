@@ -18,6 +18,45 @@ authors = ["pooltool_RUST contributors", "Evan Kiefl (original pooltool)"]
 pooltool = { path = "crates/pooltool" }
 pooltool_gui = { path = "crates/pooltool_gui" }
 
+# Bevy with only what the port needs. Left out on purpose: audio (pooltool has
+# no sound), gamepads, picking, animation, KTX2/zstd, the tonemapping and SMAA
+# lookup tables (pooltool's tonemapping is its own pass, see
+# pooltool_gui::simplepbr), the embedded default font (pooltool ships its own
+# fonts) and WebGL. `dynamic_linking` must never be committed here; for faster
+# local builds pass it on the command line (`--features bevy/dynamic_linking`).
+bevy = { version = "0.20.1", default-features = false, features = [
+    # App core: executor, assets, logging, states.
+    "default_app",
+    "std",
+    "multi_threaded",
+    # Windowing and input on Windows, macOS and Linux (X11 and Wayland).
+    "bevy_winit",
+    "bevy_window",
+    "x11",
+    "wayland",
+    "keyboard",
+    "mouse",
+    # 3D rendering: meshes, custom materials, cameras, glTF models.
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_light",
+    "bevy_camera",
+    "bevy_mesh",
+    "bevy_material",
+    "bevy_shader",
+    "bevy_color",
+    "bevy_image",
+    "bevy_gltf",
+    "scene",
+    "png",
+    "jpeg",
+    # Menus and HUD.
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_text",
+] }
+
 # Bevy recommends optimizing dependencies even in debug builds; the physics
 # core is numeric and slow without optimization as well.
 [profile.dev]
