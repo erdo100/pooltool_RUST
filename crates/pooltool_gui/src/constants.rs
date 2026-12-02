@@ -4,10 +4,10 @@
 //! constants the renderer took from `animate.py`, `camera/_camera.py` and
 //! `objects/ball/render.py` (they have no home of their own in Python).
 //!
-//! `model_dir` and `logo_dir` come from `pooltool::assets` (C01) once it
-//! exists: `logo_dir().join(path)` for the files in [`LOGO_FILES`]; the logo
-//! `"smaller"` of the Python dict names a file that does not exist upstream and is
-//! left out (deviation D8).
+//! `model_dir` and `logo_dir` come from `pooltool::assets` (C01): [`model_dir`],
+//! and [`logo_path`] for the entries of `logo_paths`; the logo `"smaller"` of
+//! the Python dict names a file that does not exist upstream and is left out
+//! (deviation D8).
 
 pub const MENU_TEXT_SCALE: f64 = 0.07;
 pub const MENU_TEXT_SCALE_SMALL: f64 = 0.04;
@@ -72,6 +72,16 @@ pub fn logo_file(key: &str) -> Option<&'static str> {
     LOGO_FILES.iter().find(|(k, _)| *k == key).map(|(_, f)| *f)
 }
 
+/// `logo_paths[key]`: the full path of the logo file.
+pub fn logo_path(key: &str) -> Option<std::path::PathBuf> {
+    logo_file(key).map(|file| pooltool::assets::logo_dir().join(file))
+}
+
+/// `model_dir`.
+pub fn model_dir() -> std::path::PathBuf {
+    pooltool::assets::model_dir()
+}
+
 // -- constants of the renderer that other Python modules define ---------------
 
 /// `pooltool.ani.animate._init_simplepbr` leaves simplepbr's `msaa_samples` at
@@ -113,5 +123,10 @@ mod tests {
         assert_eq!(BALL_HIGHLIGHT.shadow_scale_offset, 2.2);
         assert_eq!(logo_file("pt_smaller"), Some("logo_pt_smaller.png"));
         assert_eq!(logo_file("smaller"), None);
+        for (key, _) in LOGO_FILES {
+            let path = logo_path(key).unwrap();
+            assert!(path.is_file(), "{}", path.display());
+        }
+        assert!(model_dir().join("room").is_dir());
     }
 }
