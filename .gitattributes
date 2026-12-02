@@ -6,3 +6,8 @@
 *.ttf binary
 *.msgpack binary
 *.npy binary
+
+# Oracle reference data: byte-identical to what the oracle wrote / upstream shipped
+fixtures/upstream_tests/** -text
+fixtures/**/*.npy binary
+fixtures/**/*.msgpack binary
