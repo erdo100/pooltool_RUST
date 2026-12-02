@@ -1,7 +1,8 @@
 //! Port of pooltool/ani/modes/__init__.py
 //!
-//! Stub written by G01 so that the module tree exists; package G12 fills it in:
-//! `all_modes`.
+//! `all_modes`: the modes by name. Python builds it from
+//! `BaseMode.__subclasses__()`, which is the order of the imports of the file
+//! (alphabetical); here it is the list [`all_modes`].
 
 pub mod aim;
 pub mod ball_in_hand;
@@ -17,3 +18,21 @@ pub mod purgatory;
 pub mod shot;
 pub mod stroke;
 pub mod view;
+
+pub use datatypes::{BaseMode, Mode, ModeArgs, ModeFactory, ModeManager};
+
+/// `all_modes = {cls.name: cls for cls in BaseMode.__subclasses__()}`.
+///
+/// PREWORK(G12): needs G13, G14, G15: `aim`, `ball_in_hand`, `calculate`,
+/// `call_shot`, `pick_ball`, `shot`, `stroke` and `view` are added with their
+/// factories (in the alphabetical order of the Python imports) when those
+/// packages are merged; only the modes of G12 are listed now.
+pub fn all_modes() -> Vec<(Mode, ModeFactory)> {
+    vec![
+        (Mode::cam_load, cam_load::CamLoadMode::factory as ModeFactory),
+        (Mode::cam_save, cam_save::CamSaveMode::factory),
+        (Mode::game_over, game_over::GameOverMode::factory),
+        (Mode::menu, menu::MenuMode::factory),
+        (Mode::purgatory, purgatory::PurgatoryMode::factory),
+    ]
+}
