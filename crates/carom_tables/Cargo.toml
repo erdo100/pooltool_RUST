@@ -1,0 +1,20 @@
+[package]
+name = "carom_tables"
+description = "Procedural 3D models of three-cushion (carom) tables for pooltool_RUST, written as glTF binary files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "carom_tables"
+
+[[bin]]
+name = "build-carom-tables"
+path = "src/bin/build_carom_tables.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde_json = "1"
+

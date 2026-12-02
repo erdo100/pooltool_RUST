@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/pooltool", "crates/pooltool_gui", "crates/run_pooltool"]
+members = [
+    "crates/pooltool",
+    "crates/pooltool_gui",
+    "crates/run_pooltool",
+    "crates/carom_tables",
+]
 
 [workspace.package]
 version = "0.1.0"
