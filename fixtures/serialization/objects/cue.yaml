@@ -1,0 +1,16 @@
+id: cue_stick
+V0: 1.5
+phi: 94.0
+theta: 0.0
+a: -0.3
+b: -0.3
+cue_ball_id: cue
+specs:
+  brand: Pooltool
+  M: 0.567
+  length: 1.4732
+  tip_radius: 0.0106045
+  shaft_radius_at_tip: 0.0065
+  shaft_radius_at_butt: 0.02
+  end_mass: 0.0056699
+model_name: null

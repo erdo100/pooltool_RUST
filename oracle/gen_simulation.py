@@ -402,6 +402,8 @@ def generate(out: Path) -> None:
         shot = rec.pop("_shot")
         # golden files in pooltool's own serialization: every input system, a subset of simulated systems
         for ext in ("json", "msgpack"):
+            if ext == "json" and not sid.endswith(("/default_00", "/default_01", "/3d_00", "/pot_00")):
+                continue  # json only for a subset of the inputs (size budget); msgpack for all
             c.pt_save(out / "serialization/systems" / f"{sid}.input.{ext}", system.save)
             if sid.endswith(("/default_01", "/3d_00", "/pot_00")):
                 c.pt_save(out / "serialization/systems" / f"{sid}.simulated.{ext}", shot.save)

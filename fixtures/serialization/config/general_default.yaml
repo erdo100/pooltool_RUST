@@ -1,0 +1,26 @@
+graphics:
+  room: true
+  floor: true
+  table: true
+  shadows: false
+  shader: true
+  lights: true
+  max_lights: 13
+  physical_based_rendering: false
+  debug: false
+  fps: 45
+  fps_inactive: 5
+  hud: true
+gameplay:
+  game_type: Nine Ball
+  table_name: 7 Ft Showood
+  enforce_rules: false
+  three_dimensional: false
+  cue_collision: true
+system:
+  show_frame_rate: true
+  window_width: 1400
+  sync_video: false
+  gl_check_errors: false
+  gl_version_major: 3
+  gl_version_minor: 2

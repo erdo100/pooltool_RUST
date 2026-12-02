@@ -1,0 +1,1 @@
+{"game":"Sum to Three","table":"Sum to Three (work in progress)","note":"blueprint positions in the order generate_layout visits them; 'ids' are the admissible ball ids (sorted); other fields are the attrs fields of BallPos","positions":[{"loc":[],"relative_to":[0.5,0.25],"ids":["cue"]},{"loc":[],"relative_to":[0.5,0.75],"ids":["object"]}]}

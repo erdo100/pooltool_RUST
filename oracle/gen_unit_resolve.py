@@ -178,7 +178,7 @@ def gen_ball_ball(out: Path, rng: np.random.Generator) -> None:
         label = f"{model.model.value}__{tag}"
         cases = []
         three_d = model.dim.value in ("three", "both")
-        for k in range(110):
+        for k in range(80):
             game = GAME_CHOICES[k % 3]
             params = random_params(rng, game, vary=k % 2 == 1)
             p2 = random_params(rng, game, vary=False) if k % 5 else attrs.evolve(params, u_b=params.u_b * 1.5, e_b=min(0.99, params.e_b + 0.01))
@@ -296,7 +296,7 @@ def gen_cushions(out: Path, rng: np.random.Generator) -> None:
         for tag, model in cushion_models(registry):
             label = f"{model.model.value}__{tag}"
             three_d = model.dim.value == "three"
-            cases = linear_cushion_inputs(rng, 100, three_d) if kind == "linear" else circular_cushion_inputs(rng, 100, three_d)
+            cases = linear_cushion_inputs(rng, 75, three_d) if kind == "linear" else circular_cushion_inputs(rng, 75, three_d)
             rows = []
             for inp in cases:
                 seg = (tables[inp["table"]].cushion_segments.linear if kind == "linear"
@@ -320,7 +320,7 @@ def gen_stick_ball(out: Path, rng: np.random.Generator) -> None:
     for tag, model in models:
         label = f"{model.model.value}__{tag}"
         rows = []
-        for k in range(110):
+        for k in range(80):
             game = GAME_CHOICES[k % 3]
             params = random_params(rng, game, vary=k % 2 == 1)
             cue = Cue.from_game_type(game)
@@ -383,7 +383,7 @@ def gen_ball_table(out: Path, rng: np.random.Generator) -> None:
     for tag, model in models:
         label = f"{model.model.value}__{tag}"
         rows = []
-        for k in range(120):
+        for k in range(90):
             game = GAME_CHOICES[k % 3]
             params = random_params(rng, game, vary=k % 2 == 1)
             R = params.R

@@ -43,9 +43,16 @@ np.seterr(all="ignore")
 
 FIXTURES_DIR = oracle_env.FIXTURES_DIR
 UPSTREAM_SHA = oracle_env.UPSTREAM_SHA
-UPSTREAM_TESTS = Path(
-    "D:/Programming/pooltool_RUST_Work/upstream/pooltool-05297116/tests"
-)
+def _upstream_tests() -> Path:
+    import os
+
+    env = os.environ.get("ORACLE_UPSTREAM_TESTS")
+    if env:
+        return Path(env)
+    return oracle_env.ORACLE_DIR / ".upstream" / "tests"
+
+
+UPSTREAM_TESTS = _upstream_tests()  # run oracle/fetch_upstream.py to create it
 
 # --------------------------------------------------------------------------------------
 # Random numbers

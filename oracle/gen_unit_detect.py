@@ -8,6 +8,7 @@ from typing import Any
 import common as c
 import numpy as np
 
+import pooltool as pt
 import pooltool.constants as const
 import pooltool.ptmath as ptmath
 from pooltool.evolution.event_based.cache import CollisionCache, TransitionCache
@@ -489,3 +490,128 @@ def generate(out: Path) -> None:
 
     tbl(out, "next_transition", "evolution.event_based.cache._next_transition", tc_cases, _next_transition,
         note="the transition event a lone ball would produce; time is the time to the transition (inf if none)")
+    _cache_cases(out)
+
+
+def _cache_cases(out: Path) -> None:
+    """CollisionCache.invalidate, TransitionCache.update/get_next/create."""
+    from pooltool.events import EventType as ET
+    from pooltool.events.factory import (
+        ball_ball_collision, ball_circular_cushion_collision, ball_linear_cushion_collision,
+        ball_off_table_collision, ball_pocket_collision, ball_table_collision, null_event,
+        rolling_spinning_transition, rolling_stationary_transition, sliding_rolling_transition,
+        spinning_stationary_transition, stick_ball_collision)
+
+    rng = c.rng_for("detect-cache")
+    system = c.scene_system(rng, c.TableName.SEVEN_FOOT_SHOWOOD, 6, regimes=("stationary",))
+    balls = list(system.balls)
+    lin = list(system.table.cushion_segments.linear)
+    circ = list(system.table.cushion_segments.circular)
+    pockets = list(system.table.pockets)
+
+    def full_cache() -> dict[str, list[list[Any]]]:
+        times: dict[str, list[list[Any]]] = {}
+        order = list(ET)
+        rng.shuffle(order)
+        for et in order:
+            if et in (ET.NONE,) or et.is_transition():
+                continue
+            if rng.random() < 0.2:
+                continue
+            keys: list[list[Any]] = []
+            if et == ET.BALL_BALL:
+                keys = [[a, b] for i, a in enumerate(balls) for b in balls[i + 1:]]
+            elif et == ET.BALL_LINEAR_CUSHION:
+                keys = [[b, k] for b in balls for k in lin]
+            elif et == ET.BALL_CIRCULAR_CUSHION:
+                keys = [[b, k] for b in balls for k in circ]
+            elif et == ET.BALL_POCKET:
+                keys = [[b, k] for b in balls for k in pockets]
+            elif et == ET.STICK_BALL:
+                keys = [["cue_stick", "cue"]]
+            else:
+                keys = [[b] for b in balls]
+            keep = [k + [float(rng.choice([np.inf, rng.uniform(0, 5)]))] for k in keys if rng.random() < 0.8]
+            times[et.value] = keep
+        return times
+
+    def event_for(kind: ET, rng_: np.random.Generator):
+        b = system.balls[str(rng_.choice(balls))]
+        b2 = system.balls[str(rng_.choice([x for x in balls if x != b.id]))]
+        if kind == ET.BALL_BALL:
+            return ball_ball_collision(b, b2, 1.0)
+        if kind == ET.BALL_LINEAR_CUSHION:
+            return ball_linear_cushion_collision(b, system.table.cushion_segments.linear[str(rng_.choice(lin))], 1.0)
+        if kind == ET.BALL_CIRCULAR_CUSHION:
+            return ball_circular_cushion_collision(b, system.table.cushion_segments.circular[str(rng_.choice(circ))], 1.0)
+        if kind == ET.BALL_POCKET:
+            return ball_pocket_collision(b, system.table.pockets[str(rng_.choice(pockets))], 1.0)
+        if kind == ET.STICK_BALL:
+            return stick_ball_collision(system.cue, b, 1.0)
+        if kind == ET.BALL_TABLE:
+            return ball_table_collision(b, 1.0)
+        if kind == ET.BALL_OFF_TABLE:
+            return ball_off_table_collision(b, 1.0)
+        if kind == ET.SPINNING_STATIONARY:
+            return spinning_stationary_transition(b, 1.0)
+        if kind == ET.ROLLING_STATIONARY:
+            return rolling_stationary_transition(b, 1.0)
+        if kind == ET.ROLLING_SPINNING:
+            return rolling_spinning_transition(b, 1.0)
+        if kind == ET.SLIDING_ROLLING:
+            return sliding_rolling_transition(b, 1.0)
+        return null_event(1.0)
+
+    rows = []
+    kinds = list(ET)
+    for k in range(120):
+        times_in = full_cache()
+        kind = kinds[k % len(kinds)]
+        ev = event_for(kind, rng)
+        cache = CollisionCache(times={ET(et): {tuple(r[:-1]): r[-1] for r in rs} for et, rs in times_in.items()})
+        res = c.record(lambda cache=cache, ev=ev: (cache.invalidate(ev), {
+            "times": {et.value: [list(key) + [t] for key, t in d.items()] for et, d in cache.times.items()},
+            "size": cache.size})[1])
+        rows.append({"in": {"times": times_in, "event": {"event_type": kind.value, "ids": list(ev.ids)}}, **res})
+    c.write_table(out / SUB / "collision_cache_invalidate.json",
+                  {"function": "CollisionCache.invalidate",
+                   "note": "in.times: event_type -> list of [id, ..., time] (insertion order); out.times has the same "
+                           "form after the invalidation (event types whose dict became empty stay as empty lists); "
+                           "the 'none' event raises KeyError",
+                   "n_cases": len(rows), "n_errors": sum(1 for r in rows if 'error' in r)}, rows)
+    c.say(f"  {SUB}/collision_cache_invalidate: {len(rows)} cases")
+
+    # transition cache from simulated shots
+    from gen_simulation import aim_random, small_scene
+
+    rows = []
+    for s in range(12):
+        r2 = c.rng_for(f"detect-cache-sim-{s}")
+        c.seed_globals(s)
+        sysm, tname = small_scene(r2, GameType.EIGHTBALL, 5)
+        aim_random(sysm, r2, 2.0, 6.0)
+        shot = pt.simulate(sysm) if False else __import__("pooltool").simulate(sysm)
+        for k in range(1, len(shot.events) - 2, 3):
+            probe = shot.copy()
+            for ball in probe.balls.values():
+                ball.state = shot.balls[ball.id].history[k].copy()
+            probe.t = shot.events[k].time
+            tc = TransitionCache.create(probe)
+            before = {bid: c.dump_event_brief(e) for bid, e in tc.transitions.items()}
+            nxt = c.dump_event_brief(tc.get_next())
+            ev = shot.events[k + 1]
+            tc.update(ev)
+            after = {bid: c.dump_event_brief(e) for bid, e in tc.transitions.items()}
+            from gen_simulation import slim_event
+
+            rows.append({"in": {"balls": [c.dump_ball(b) for b in probe.balls.values()],
+                                "event": slim_event(ev)},
+                         "out": {"before": before, "next_before": nxt, "after": after,
+                                 "next_after": c.dump_event_brief(tc.get_next())}})
+    c.write_table(out / SUB / "transition_cache.json",
+                  {"function": "TransitionCache.create / get_next / update",
+                   "note": "balls: the system state after event k (all balls with params); event: event k+1 "
+                           "with agents' final states (as in the simulation fixtures); out: transitions per "
+                           "ball before and after update(event), and get_next() each time",
+                   "n_cases": len(rows), "n_errors": 0}, rows)
+    c.say(f"  {SUB}/transition_cache: {len(rows)} cases")

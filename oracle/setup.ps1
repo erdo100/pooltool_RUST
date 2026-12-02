@@ -67,6 +67,10 @@ if ((Test-Path $Lock) -and -not $Unlocked) {
     Write-Host "Wrote $Lock"
 }
 
+# The upstream tests/ directory (data files for fixtures/upstream_tests/ and the quartic test sets)
+& $VPy (Join-Path $Here "fetch_upstream.py")
+if ($LASTEXITCODE -ne 0) { throw "fetching the upstream tests failed" }
+
 # Check the isolation and the installed versions (imports pooltool once, which
 # also compiles the numba functions into the cache).
 & (Join-Path $Here "run.ps1") (Join-Path $Here "verify_env.py")

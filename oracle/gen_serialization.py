@@ -156,8 +156,18 @@ def generate(out: Path) -> None:
     st2.system.window_width = 1920
     c.pt_save(cfg / "general_modified.yaml", st2.save)
     c.pt_save(cfg / "general_modified.json", st2.save)
-    matrix.append({"object": "Settings", "class": "Settings", "format": "msgpack",
-                   "save": save_obj(st, base / "config/general_default.msgpack"), "roundtrip": None, "file": None})
+    ms_status = save_obj(st, base / "config/general_default.msgpack")
+    ms_rt = roundtrip_check(st, base / "config/general_default.msgpack", lambda p: conversion.structure_from(p, Settings)) if ms_status == "ok" else None
+    matrix.append({"object": "Settings", "class": "Settings", "format": "msgpack", "save": ms_status,
+                   "roundtrip": ms_rt, "file": "config/general_default.msgpack" if ms_rt == "equal" else None})
+    for fmt in ("yaml", "json"):
+        matrix.append({"object": "Settings", "class": "Settings", "format": fmt, "save": "ok",
+                       "roundtrip": roundtrip_check(st, base / f"config/general_default.{fmt}", Settings.load),
+                       "file": f"config/general_default.{fmt}"})
+    for fmt in ("yaml", "json"):
+        matrix.append({"object": "Resolver", "class": "Resolver", "format": fmt, "save": "ok",
+                       "roundtrip": roundtrip_check(default_resolver(), base / f"config/resolver_2d_default.{fmt}", Resolver.load),
+                       "file": f"config/resolver_2d_default.{fmt}"})
     # metadata of every setting: this drives the settings menu
     meta = {}
     for sec in attrs.fields(Settings):
@@ -171,6 +181,12 @@ def generate(out: Path) -> None:
 
     # ---- config behaviour: missing / malformed / out-of-date files (isolated temp dir inside .home)
     work = Path(tempfile.mkdtemp(prefix="cfg_", dir=oracle_home_tmp()))
+    import contextlib
+    import io
+
+    quiet = contextlib.ExitStack()
+    quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
+    quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
     try:
         behaviours = []
         for scenario in ("missing", "malformed", "old_version", "current"):
@@ -217,6 +233,7 @@ def generate(out: Path) -> None:
             "note": "Resolver._load_or_reset(path, default_resolver) and SettingsProxy(path) on prepared files",
             "resolver": behaviours, "settings": sprox})
     finally:
+        quiet.close()
         shutil.rmtree(work, ignore_errors=True)
 
     c.write_json(base / "support_matrix.json", {

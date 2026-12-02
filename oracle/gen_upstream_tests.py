@@ -13,6 +13,8 @@ SKIP_DIRS = {"__pycache__"}
 
 def generate(out: Path) -> None:
     src = c.UPSTREAM_TESTS
+    if not (src / "_helpers.py").exists():
+        raise SystemExit(f"{src} not found: run oracle/fetch_upstream.py or set ORACLE_UPSTREAM_TESTS")
     n = 0
     total = 0
     for path in sorted(src.rglob("*")):

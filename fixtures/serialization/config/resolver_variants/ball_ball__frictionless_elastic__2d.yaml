@@ -1,0 +1,28 @@
+ball_ball:
+  model: frictionless_elastic
+  dim: two
+ball_linear_cushion:
+  omega_ratio: 1.8
+  model: stronge_compliant_2d
+  dim: two
+ball_circular_cushion:
+  omega_ratio: 1.8
+  model: stronge_compliant_2d
+  dim: two
+ball_pocket:
+  model: canonical
+  dim: both
+stick_ball:
+  english_throttle: 1.0
+  squirt_throttle: 1.0
+  model: instantaneous_point_2d
+  dim: both
+ball_table:
+  min_bounce_height: 0.005
+  model: frictional_inelastic
+ball_off_table:
+  model: freeze
+transition:
+  model: canonical
+  dim: both
+version: 14

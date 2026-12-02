@@ -1,0 +1,6 @@
+{"meta":{"function":"detect.ball_off_table.off_table_bounds","note":"out = [x_min, x_max, y_min, y_max]","n_cases":4,"n_errors":0},"cases":[
+{"in":{"table":"7 Ft Showood"},"out":[0.0,0.9906,0.0,1.9812]},
+{"in":{"table":"Generic Snooker"},"out":[0.0,1.778,0.0,3.569]},
+{"in":{"table":"Billiard (work in progress)"},"out":[0.0,1.42,0.0,2.84]},
+{"in":{"table":"Sum to Three (work in progress)"},"out":[0.0,1.42,0.0,2.84]}
+]}

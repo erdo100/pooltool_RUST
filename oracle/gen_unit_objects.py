@@ -200,6 +200,7 @@ def generate(out: Path) -> None:
         "ball_ids": ids, "queries": filt})
     # ------------------------------------------------------------------ AI: aim and pot
     _gen_ai(out, rng)
+    gen_system_methods(out)
 
 
 def _valid_params(field: str, value: float) -> bool:
@@ -279,3 +280,87 @@ def _gen_ai(out: Path, rng: np.random.Generator) -> None:
                  note="out = pocket id or null")
     c.case_table(out, "unit/ai", "pot_open_pockets", "ai.pot.open_pockets", rows_pick,
                  lambda i: (lambda s: sorted(pot.open_pockets(s.balls[i["object_ball"]], s.table, list(s.balls.values()))))(_sys(i["system"])))
+
+
+def gen_system_methods(out: Path) -> None:
+    """System / Ball / Cue methods and validation -> unit/objects/system_methods.json"""
+    rng = c.rng_for("system-methods")
+    cases = []
+
+    def sysd(system: Any, tname: Any = c.TableName.SEVEN_FOOT_SHOWOOD) -> dict[str, Any]:
+        d = c.dump_system_input(system)
+        d["table"] = {"name": tname.value, "table_type": d["table"]["table_type"]}
+        return d
+
+    # stop_balls
+    for k in range(20):
+        system = c.scene_system(rng, c.TableName.SEVEN_FOOT_SHOWOOD, 6, regimes=c.ALL_REGIMES)
+        before = sysd(system)
+        system.stop_balls()
+        cases.append({"op": "stop_balls", "system": before, "out": [c.dump_ball_state(b) for b in system.balls.values()]})
+    # is_balls_overlapping
+    for k in range(40):
+        system = c.scene_system(rng, c.TableName.SEVEN_FOOT_SHOWOOD, 5, regimes=("stationary",))
+        if k % 2:
+            ids = list(system.balls)
+            a, b = system.balls[ids[0]], system.balls[ids[1]]
+            b.state.rvw[0] = a.state.rvw[0] + np.array([rng.choice([0.5, 1.0, 1.9999, 2.0, 2.0001]) * a.params.R, 0.0, 0.0])
+        cases.append({"op": "is_balls_overlapping", "system": sysd(system), "out": system.is_balls_overlapping()})
+    # randomize_positions under np.random.seed
+    for k in range(10):
+        system = c.scene_system(rng, c.TableName.SEVEN_FOOT_SHOWOOD, 5, regimes=("stationary",))
+        seed = int(rng.integers(0, 10000))
+        before = sysd(system)
+        np.random.seed(seed)
+        ok = system.randomize_positions(niter=100)
+        cases.append({"op": "randomize_positions", "seed": seed, "system": before, "out": {"ok": ok, "xyz": [b.xyz.tolist() for b in system.balls.values()]}})
+    # strike / cue.set_state / reset_state
+    for k in range(10):
+        system = c.scene_system(rng, c.TableName.SEVEN_FOOT_SHOWOOD, 3, regimes=("stationary",))
+        kw = {"V0": float(rng.uniform(0, 8)), "phi": float(rng.uniform(0, 360)), "theta": float(rng.uniform(0, 80)),
+              "a": float(rng.uniform(-1, 1)), "b": float(rng.uniform(-1, 1))}
+        if k % 3 == 0:
+            kw = {"V0": kw["V0"]}
+        before = c.to_data(system.cue)
+        system.strike(**kw)
+        cases.append({"op": "strike", "cue_before": before, "kwargs": kw, "out": c.to_data(system.cue)})
+        system.cue.reset_state()
+        cases.append({"op": "cue.reset_state", "cue_before": c.to_data(system.cue), "out": c.to_data(system.cue)})
+    # validation
+    ball_a = pt.Ball.create("cue", xy=(0.5, 0.5))
+    ball_b = pt.Ball.create("1", xy=(0.3, 0.3), R=0.03)
+    for name, builder in {
+        "unequal_radius": lambda: pt.System(cue=Cue(), table=Table.default(), balls={"cue": ball_a, "1": ball_b}),
+        "unequal_mass": lambda: pt.System(cue=Cue(), table=Table.default(), balls={"cue": ball_a, "1": pt.Ball.create("1", xy=(0.3, 0.3), m=0.2)}),
+        "key_mismatch": lambda: pt.System(cue=Cue(), table=Table.default(), balls={"x": ball_a}),
+        "missing_cue_ball": lambda: pt.System(cue=Cue(cue_ball_id="nope"), table=Table.default(), balls={"cue": ball_a}),
+        "balls_as_list": lambda: pt.System(cue=Cue(), table=Table.default(), balls=[ball_a]),
+        "valid": lambda: pt.System(cue=Cue(), table=Table.default(), balls={"cue": ball_a}),
+    }.items():
+        cases.append({"op": "System() validation", "case": name, **c.record(lambda b=builder: {"ok": True, "n_balls": len(b().balls)})})
+    # copy independence, simulated / continuized flags
+    sim = pt.simulate(pt.System.example())
+    cases.append({"op": "flags", "out": {"example_simulated": pt.System.example().simulated, "after_simulate": sim.simulated,
+                                          "continuized": sim.continuized, "continuized_after": pt.simulate(pt.System.example(), continuous=True).continuized}})
+    # reset_balls / reset_history
+    sim2 = pt.simulate(pt.System.example())
+    sim2.reset_balls()
+    cases.append({"op": "reset_balls", "out": [c.dump_ball_state(b) for b in sim2.balls.values()]})
+    sim3 = sim2.copy()
+    sim3.reset_history()
+    cases.append({"op": "reset_history", "out": {"t": sim3.t, "n_events": len(sim3.events),
+                                                 "history_lens": [len(b.history) for b in sim3.balls.values()],
+                                                 "ball_t": [b.state.t for b in sim3.balls.values()]}})
+    # set_ballset errors
+    from pooltool.objects import BallSet
+
+    bs_cases = []
+    for ballset in get_ballset_names():
+        for bid in ("cue", "1", "8", "red_03", "white", "yellow", "red", "99"):
+            bs_cases.append({"ballset": ballset, "ball_id": bid,
+                             **c.record(lambda ballset=ballset, bid=bid: (lambda b: (b.set_ballset(get_ballset(ballset)), "ok")[1])(pt.Ball.create(bid, xy=(0.5, 0.5))))})
+    cases.append({"op": "Ball.set_ballset", "cases": bs_cases})
+    c.write_json(out / "unit/objects/system_methods.json", {
+        "note": "operations on System/Ball/Cue; 'system' is the state before the operation (cue, table, balls with params), "
+                "'out' the result", "cases": cases})
+    c.say(f"  unit/objects/system_methods: {len(cases)} cases")

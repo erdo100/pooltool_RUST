@@ -66,6 +66,9 @@ else
     echo "Wrote $LOCK"
 fi
 
+# The upstream tests/ directory (data files for fixtures/upstream_tests/ and the quartic test sets)
+"$VPY" "$HERE/fetch_upstream.py"
+
 # Check the isolation and the installed versions (imports pooltool once, which
 # also compiles the numba functions into the cache).
 "$HERE/run.sh" "$HERE/verify_env.py"

@@ -29,18 +29,14 @@ GENERATORS = {
     "layouts": "gen_layouts",
     "serialization": "gen_serialization",
     "upstream_tests": "gen_upstream_tests",
+    "inventory": "gen_inventory",
 }
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, default=c.FIXTURES_DIR)
-    ap.add_argument("--only", nargs="*", default=None, choices=sorted(GENERATORS))
-    args = ap.parse_args()
-
-    out: Path = args.out.resolve()
+def run(out: Path, only: list[str] | None = None) -> None:
+    out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    names = args.only or list(GENERATORS)
+    names = only or list(GENERATORS)
     t0 = time.time()
     for name in names:
         t = time.time()
@@ -48,9 +44,17 @@ def main() -> None:
         mod = importlib.import_module(GENERATORS[name])
         mod.generate(out)
         c.say(f"[{name}] done in {time.time() - t:.1f}s")
-    if args.only is None:
+    if only is None:
         c.write_json(out / "meta.json", {"environment": c.environment(), "generators": GENERATORS})
     c.say(f"all done in {time.time() - t0:.1f}s -> {out}")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", type=Path, default=c.FIXTURES_DIR)
+    ap.add_argument("--only", nargs="*", default=None, choices=sorted(GENERATORS))
+    args = ap.parse_args()
+    run(args.out, args.only)
 
 
 if __name__ == "__main__":
