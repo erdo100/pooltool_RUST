@@ -44,10 +44,13 @@ struct ViewerRequest {
 /// Make sure the shot is simulated, otherwise it makes for a boring
 /// visualization. Press escape to exit the interface and continue.
 ///
-/// ```ignore
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut system = pooltool::System::example()?;
 /// pooltool::simulate(&mut system, &Default::default())?;
 /// pooltool_gui::interact::show(&system)?;
+/// # Ok(())
+/// # }
 /// ```
 pub fn show(shot_or_shots: impl Into<Shots>) -> Result<()> {
     show_with(shot_or_shots, DEFAULT_TITLE, None)

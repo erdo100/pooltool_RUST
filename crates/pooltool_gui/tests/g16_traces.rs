@@ -39,7 +39,6 @@ use pooltool_gui::globals::Global;
 use pooltool_gui::hud::Hud;
 use pooltool_gui::menu::_datatypes::MenuElement;
 use pooltool_gui::menu::MenuRegistry;
-use pooltool_gui::modes::calculate::SimulationHold;
 use pooltool_gui::modes::cam_load::CamLoadMode;
 use pooltool_gui::modes::cam_save::CamSaveMode;
 use pooltool_gui::modes::datatypes::{Mode, current_mode, get_keymap, with_mgr, with_mode};
@@ -56,6 +55,7 @@ use pooltool_gui::panda::window::WindowMouseMode;
 use pooltool_gui::panda::{Ctx, PandaRuntime};
 use pooltool_gui::playback::PlaybackState;
 use pooltool_gui::scene::SceneController;
+use pooltool_gui::tasks::InlineSimulationChain;
 
 /// The names Panda's own tasks have in the traces; every other name is pooltool's.
 const PANDA_TASKS: [&str; 9] = [
@@ -72,10 +72,6 @@ const PANDA_TASKS: [&str; 9] = [
 
 /// The seed of the generator of the traces.
 const TRACE_SEED: i128 = 20260101;
-
-/// How long the replay waits for the simulation thread (the real game has no thread in
-/// the traces: "calculate lasts one frame").
-const SIMULATION_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 
 #[derive(Debug, Clone, Default)]
 struct Input {
@@ -210,15 +206,6 @@ impl Drop for RestoreSettings {
     }
 }
 
-impl Drop for Replay {
-    /// A thread that is still held (a replay that failed early) must not wait for ever.
-    fn drop(&mut self) {
-        if let Some(hold) = &self.hold {
-            hold.0.store(false, Ordering::SeqCst);
-        }
-    }
-}
-
 /// A replay of one trace.
 struct Replay {
     rig: Rig,
@@ -231,9 +218,10 @@ struct Replay {
     stroke_t0: Option<f64>,
     _restore: RestoreSettings,
     viewer: Option<ShotViewer>,
-    /// The scenarios with `sim_delay_frames` hold `run_simulation` back: the gate of the
-    /// simulation thread, closed from the start (see [`Replay::release_simulation`]).
-    hold: Option<SimulationHold>,
+    /// The chain `"simulation"` of the traces has no thread (`numThreads=0`): the
+    /// simulation runs in the first poll, after the default chain. The scenarios with
+    /// `sim_delay_frames` hold it back (see [`Replay::release_simulation`]).
+    chain: Option<InlineSimulationChain>,
     /// How many frames in a row `run_simulation` existed at their end.
     simulation_frames: usize,
 }
@@ -312,10 +300,13 @@ impl Replay {
             .unwrap();
             viewer = Some(v);
         }
-        let hold = (trace.meta["sim_delay_frames"].as_u64().unwrap_or(0) > 0).then(|| {
-            let hold = SimulationHold(Arc::new(AtomicBool::new(true)));
-            rig.ctx().global().register(hold.clone());
-            hold
+        let chain = (kind == "game").then(|| {
+            let held = trace.meta["sim_delay_frames"].as_u64().unwrap_or(0) > 0;
+            let chain = InlineSimulationChain {
+                held: Arc::new(AtomicBool::new(held)),
+            };
+            rig.ctx().global().register(chain.clone());
+            chain
         });
         Replay {
             rig,
@@ -325,26 +316,24 @@ impl Replay {
             stroke_t0: None,
             _restore: restore,
             viewer,
-            hold,
+            chain,
             simulation_frames: 0,
         }
     }
 
-    /// Opens the gate of the simulation thread in the frame where Python's task ends. The
-    /// traces hold `run_simulation` back for `sim_delay_frames` (30) frames of its own
-    /// `task.time`; the task, added in frame 10, is gone at the end of frame 39 in all three
-    /// (`calculate_keys`, `calculate_escape`, `purgatory_calculate`), so the thread is
-    /// released when `sim_delay_frames - 1` frames have ended with the task present.
-    /// Returns whether the thread is free to run.
-    fn release_simulation(&mut self) -> bool {
-        let Some(hold) = &self.hold else {
-            return true;
-        };
-        let delay = self.trace.meta["sim_delay_frames"].as_u64().unwrap() as usize;
-        if self.simulation_frames + 1 >= delay {
-            hold.0.store(false, Ordering::SeqCst);
+    /// Lets the simulation run in the frame where Python's task ends. The traces hold
+    /// `run_simulation` back for `sim_delay_frames` (30) frames of its own `task.time`; the
+    /// task, added in frame 10, is gone at the end of frame 39 in all three
+    /// (`calculate_keys`, `calculate_escape`, `purgatory_calculate`), so it is released
+    /// when `sim_delay_frames - 1` frames have ended with the task present.
+    fn release_simulation(&mut self) {
+        let delay = self.trace.meta["sim_delay_frames"].as_u64().unwrap_or(0) as usize;
+        if let Some(chain) = &self.chain
+            && delay > 0
+            && self.simulation_frames + 1 >= delay
+        {
+            chain.held.store(false, Ordering::SeqCst);
         }
-        !hold.0.load(Ordering::SeqCst)
     }
 
     fn ended_by(&self) -> String {
@@ -541,11 +530,7 @@ impl Replay {
             .map(str::to_owned);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.feed(f);
-            if self.rig.has_task("run_simulation") && self.release_simulation() {
-                // The simulation of the trace ran in the first poll; a thread needs a
-                // moment.
-                std::thread::sleep(SIMULATION_WAIT);
-            }
+            self.release_simulation();
             self.rig.frames(1);
         }));
         if self.rig.has_task("run_simulation") {
@@ -594,24 +579,6 @@ impl Replay {
             );
         }
         let mut mine = observe(&mut self.rig);
-        if mine["mode"] == "calculate" {
-            // The trace has no thread: the simulation ran in the first poll, in the
-            // frame the mode was entered. The thread of the port delivers its result
-            // in the next frame, where the mode changes at once like the trace's.
-            for map in [&mut mine, &mut expected] {
-                map.remove("scene.simulated");
-                if let Some(tasks) = map.get("tasks").cloned() {
-                    map.insert(
-                        "tasks".to_owned(),
-                        json_list(
-                            names(Some(&tasks))
-                                .into_iter()
-                                .filter(|n| n != "run_simulation"),
-                        ),
-                    );
-                }
-            }
-        }
         for map in [&mut mine, &mut expected] {
             normalize_ball_ids(map);
         }
