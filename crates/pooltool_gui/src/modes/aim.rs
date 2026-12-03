@@ -317,6 +317,13 @@ pub(crate) fn with_cam<R>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx, &mut Camera) -
         .expect("the camera (`cam`) has not been registered")
 }
 
+/// `-node.getR()`. Panda's `getR()` of an unrotated node is `+0.0`, so the angle that
+/// follows is `-0.0` (the HUD prints it as "-0.00 deg"); the decomposition of the
+/// rotation here can give `-0.0`, and `x + 0.0` is `+0.0` for both zeros.
+pub(crate) fn negated_roll(r: f32) -> f64 {
+    -(f64::from(r) + 0.0)
+}
+
 /// `self.scene.multisystem.active.cue.set_state(...)`.
 pub(crate) fn set_cue_state(scene: &mut SceneController, state: CueState) {
     ok(scene.multisystem.active_mut()).cue.set_state(state);
@@ -677,7 +684,7 @@ fn aim_elevate_cue(ctx: &mut Ctx, state: &AimState) {
             .mouse
             .with_touch(|mouse| f64::from(mouse.get_dy()));
 
-        let old_elevation = -f64::from(cue.get_r(ctx.world()));
+        let old_elevation = negated_roll(cue.get_r(ctx.world()));
         let step = elevate_step(old_elevation, dy, min_theta);
         // user set theta to minimum value, resume cushion tracking, or the user
         // modified theta, so it no longer tracks the cushion
@@ -748,14 +755,14 @@ fn apply_english(ctx: &mut Ctx, state: &AimState) {
             cue_focus.set_r(ctx.world(), r as f32);
         }
 
-        let new_theta = -f64::from(cue_focus.get_r(ctx.world())) + MIN_CAMERA;
+        let new_theta = negated_roll(cue_focus.get_r(ctx.world())) + MIN_CAMERA;
         with_cam(ctx, |ctx, cam| {
             if cam.theta(ctx.world()) < new_theta {
                 ok(cam.rotate(ctx.world(), None, Some(new_theta)));
             }
         });
 
-        let theta = -f64::from(cue_focus.get_r(ctx.world()));
+        let theta = negated_roll(cue_focus.get_r(ctx.world()));
         set_cue_state(
             scene,
             CueState {

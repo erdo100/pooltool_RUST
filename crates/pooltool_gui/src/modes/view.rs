@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use pooltool::objects::cue::datatypes::CueState;
 
 use super::aim::{
-    can_shoot, ok, set_cue_state, store_render_state, update_hud,
+    can_shoot, negated_roll, ok, set_cue_state, store_render_state, update_hud,
     with_cam, with_scene,
 };
 use super::datatypes::{
@@ -328,7 +328,7 @@ fn view_elevate_cue(ctx: &mut Ctx, state: &ViewState) {
             .mouse
             .with_touch(|mouse| f64::from(mouse.get_dy()));
 
-        let old_elevation = -f64::from(cue.get_r(ctx.world()));
+        let old_elevation = negated_roll(cue.get_r(ctx.world()));
         let step = elevate_step(old_elevation, dy, min_theta);
         state.set_magnet_theta(step.magnet_theta);
 
@@ -392,7 +392,7 @@ fn view_apply_english(ctx: &mut Ctx, state: &ViewState) {
             cue_focus.set_r(ctx.world(), r as f32);
         }
 
-        let theta = -f64::from(cue_focus.get_r(ctx.world()));
+        let theta = negated_roll(cue_focus.get_r(ctx.world()));
         set_cue_state(
             scene,
             CueState {
