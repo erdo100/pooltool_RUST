@@ -161,6 +161,11 @@ impl NodePath {
     }
 
     /// `detach_node()`: takes the node out of the tree (it stays alive).
+    ///
+    /// Do not follow it with `reparent_to` in the same frame under a hidden node: Bevy's
+    /// visibility propagation treats the `ChildOf` that was removed as "no parent" and
+    /// makes an inherited node visible. Reparent directly instead (`reparent_to` replaces
+    /// the parent without a removal).
     pub fn detach_node(&self, world: &mut World) {
         world.entity_mut(self.e()).remove::<ChildOf>();
     }

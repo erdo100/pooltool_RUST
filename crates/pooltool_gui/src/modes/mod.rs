@@ -21,20 +21,21 @@ pub mod view;
 
 pub use datatypes::{BaseMode, Mode, ModeArgs, ModeFactory, ModeManager};
 
-/// `all_modes = {cls.name: cls for cls in BaseMode.__subclasses__()}`.
-///
-/// PREWORK(G12): needs G14, G15: `ball_in_hand`, `calculate`, `call_shot`,
-/// `pick_ball` and `shot` are added with their factories (in the alphabetical order
-/// of the Python imports) when those packages are merged; the modes of G12 and G13
-/// are listed now.
+/// `all_modes = {cls.name: cls for cls in BaseMode.__subclasses__()}`: all 13 modes, in
+/// the alphabetical order of the Python imports.
 pub fn all_modes() -> Vec<(Mode, ModeFactory)> {
     vec![
         (Mode::aim, aim::AimMode::factory as ModeFactory),
+        (Mode::ball_in_hand, ball_in_hand::BallInHandMode::factory),
+        (Mode::calculate, calculate::CalculateMode::factory),
+        (Mode::call_shot, call_shot::CallShotMode::factory),
         (Mode::cam_load, cam_load::CamLoadMode::factory),
         (Mode::cam_save, cam_save::CamSaveMode::factory),
         (Mode::game_over, game_over::GameOverMode::factory),
         (Mode::menu, menu::MenuMode::factory),
+        (Mode::pick_ball, pick_ball::PickBallMode::factory),
         (Mode::purgatory, purgatory::PurgatoryMode::factory),
+        (Mode::shot, shot::ShotMode::factory),
         (Mode::stroke, stroke::StrokeMode::factory),
         (Mode::view, view::ViewMode::factory),
     ]

@@ -225,8 +225,14 @@ fn load_model_from(
             .get::<Children>(scene)
             .map(|c| c.iter().collect())
             .unwrap_or_default();
+        // The nodes move straight to the model root: inserting the new `ChildOf` replaces
+        // the old one. Removing `ChildOf` first and adding it again would leave a
+        // `RemovedComponents<ChildOf>` event, and Bevy's `visibility_propagate_system`
+        // handles that event as "no parent" (an inherited node becomes visible, whatever
+        // its new parent is), so everything below a node hidden in the same frame (the
+        // cue's model under a hidden `cue_stick`) would be drawn.
         for child in &children {
-            world.entity_mut(*child).remove::<ChildOf>();
+            world.entity_mut(model).add_child(*child);
         }
         world.entity_mut(scene).despawn();
         top_level = children;
