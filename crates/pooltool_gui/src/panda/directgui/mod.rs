@@ -22,9 +22,9 @@
 //! `NodePath`). The constructors (`Widget::new_frame`, `new_button`, ...) take an
 //! options struct that stands for the Python keyword arguments.
 //!
-//! **Not re-created:** the scissor of a scrolled frame and of an overflowing entry
-//! is recorded as [`item::ScissorRect`] on the node it applies to; the 2D renderer
-//! (`gui2d`) does not clip with it yet.
+//! The scissor of a scrolled frame and of an overflowing entry is recorded as
+//! [`item::ScissorRect`] on the node it applies to; `gui2d` cuts the geometry
+//! below that node to it, and [`mouse::collect_regions`] cuts the mouse regions.
 
 pub mod button;
 pub mod check_button;

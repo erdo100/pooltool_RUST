@@ -887,6 +887,7 @@ impl BaseMenu {
                 "BaseMenu must declare a `name` class attribute.".to_string(),
             ));
         }
+        crate::panda::directgui::mouse::install(world);
         let title_font = font_named(world, TITLE_FONT);
         let button_font = font_named(world, BUTTON_FONT);
         {

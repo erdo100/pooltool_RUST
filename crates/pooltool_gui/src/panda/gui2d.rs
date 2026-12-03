@@ -23,12 +23,22 @@
 //! # Colors
 //!
 //! Panda3D puts the numbers of a color and the bytes of a texture on the screen
-//! unchanged. Bevy treats vertex colors as linear and encodes on output, so the
-//! colors given here (sRGB-valued, as in pooltool) are converted to linear, and
-//! textures are uploaded as `Rgba8UnormSrgb`; the result on the screen has the
-//! numbers that were put in. A color alpha without `TransparencyAttrib` is
-//! ignored, as in Panda: the material is forced opaque (alpha 1, and an opaque
-//! copy of the texture).
+//! unchanged, and blends translucent draws as plain numbers. The layer is drawn
+//! the same way: the colors given here (sRGB-valued, as in pooltool) go to the
+//! shader as they are (`Color::linear_rgba` is the Bevy name for "do not convert"),
+//! textures are `Rgba8Unorm` so that they are read as they are, and the draw
+//! entities are drawn into an image of their own that blends the numbers (see
+//! [`composite`]), which is put on the scene with the same arithmetic. A color
+//! alpha without `TransparencyAttrib` is ignored, as in Panda: the material is
+//! forced opaque (alpha 1, and an opaque copy of the texture).
+//!
+//! # Scissors
+//!
+//! A [`ScissorRect`](directgui::item::ScissorRect) on a node (the canvas parent of
+//! a scrolled frame, the text of an overflowing entry) cuts the geometry of
+//! everything below it, in `sync_gui2d`, to the rectangle: triangles are clipped
+//! and the texture coordinates and colors interpolated at the cuts. The mouse
+//! regions are cut to it as well (`directgui::mouse`).
 //!
 //! # Not re-created
 //!
@@ -52,10 +62,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use pooltool::error::{Error, Result};
 
 use super::NodePath;
+use super::directgui;
 use super::nodepath::{NodeAttribs, Transparency};
 use super::text::assembler::Alignment;
 use super::text::{FontId, FontPool, TextNode};
 use crate::globals::Global;
+
+pub mod composite;
 
 /// The Bevy render layer of everything under `render2d`.
 pub const GUI_LAYER: usize = 2;
@@ -139,6 +152,9 @@ struct Applied {
     depth_bias: f32,
     texture: Option<AssetId<Image>>,
     lines: Option<(Mat4, (u32, u32))>,
+    /// The scissor the mesh was cut with: the net matrix of the entity and the
+    /// rectangle in `render2d`.
+    clip: Option<(Mat4, [f32; 4])>,
     reachable: bool,
 }
 
@@ -151,7 +167,17 @@ pub struct Draw2d {
     pub vertex_colors: bool,
     /// Poly-line state: the mesh is rebuilt when the node's transform or the window changes.
     pub lines: Option<LineState>,
+    /// The triangles of the batch as they were made, kept to cut them against a
+    /// scissor (`ScissorEffect`) and to restore them when the scissor is gone.
+    source: Option<std::sync::Arc<TriangleSource>>,
     applied: Applied,
+}
+
+/// The geometry of a triangle batch before any clipping.
+#[derive(Debug, PartialEq)]
+struct TriangleSource {
+    vertices: Vec<GuiVertex>,
+    indices: Vec<u32>,
 }
 
 /// The data of a poly-line draw entity.
@@ -226,7 +252,8 @@ pub fn load_texture(world: &mut World, path: &Path) -> Result<Texture> {
         },
         TextureDimension::D2,
         decoded.into_raw(),
-        TextureFormat::Rgba8UnormSrgb,
+        // read as they are: Panda blends and filters the numbers of the file
+        TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -294,7 +321,10 @@ fn opaque_variant(world: &mut World, handle: &Handle<Image>) -> Handle<Image> {
     };
     let mut copy = src.clone();
     if let Some(data) = copy.data.as_mut()
-        && src.texture_descriptor.format == TextureFormat::Rgba8UnormSrgb
+        && matches!(
+            src.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+        )
     {
         for px in data.as_chunks_mut::<4>().0.iter_mut() {
             px[3] = 255;
@@ -312,11 +342,6 @@ fn opaque_variant(world: &mut World, handle: &Handle<Image>) -> Handle<Image> {
 // draw entities
 // ---------------------------------------------------------------------------
 
-fn srgb_to_linear(c: [f32; 4]) -> [f32; 4] {
-    let l = Color::srgba(c[0], c[1], c[2], c[3]).to_linear();
-    [l.red, l.green, l.blue, l.alpha]
-}
-
 fn triangle_mesh(vertices: &[GuiVertex], indices: &[u32]) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -332,10 +357,7 @@ fn triangle_mesh(vertices: &[GuiVertex], indices: &[u32]) -> Mesh {
     );
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_COLOR,
-        vertices
-            .iter()
-            .map(|v| srgb_to_linear(v.color))
-            .collect::<Vec<_>>(),
+        vertices.iter().map(|v| v.color).collect::<Vec<_>>(),
     );
     mesh.insert_indices(Indices::U32(indices.to_vec()));
     mesh
@@ -347,7 +369,13 @@ fn empty_mesh() -> Mesh {
 
 /// The quads of poly-lines `thickness` pixels wide on a window of `window`
 /// pixels, for a node whose frame reaches `render2d` through `net`.
-fn line_mesh(strips: &[Vec<[f32; 3]>], thickness: f32, net: Mat4, window: (u32, u32)) -> Mesh {
+fn line_mesh(
+    strips: &[Vec<[f32; 3]>],
+    thickness: f32,
+    net: Mat4,
+    window: (u32, u32),
+    clip: Option<[f32; 4]>,
+) -> Mesh {
     let half_w = window.0.max(1) as f32 / 2.0;
     let half_h = window.1.max(1) as f32 / 2.0;
     let inverse = net.inverse();
@@ -383,7 +411,95 @@ fn line_mesh(strips: &[Vec<[f32; 3]>], thickness: f32, net: Mat4, window: (u32, 
             indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
         }
     }
+    if let Some(rect) = clip {
+        let (v, i) = clip_triangles(&vertices, &indices, net, rect);
+        return triangle_mesh(&v, &i);
+    }
     triangle_mesh(&vertices, &indices)
+}
+
+/// Cuts triangles (in a node's frame, which reaches `render2d` through `net`)
+/// against the rectangle `[left, right, bottom, top]` of `render2d`: what the
+/// scissor of Panda does to the pixels, done on the geometry. Position, texture
+/// coordinate and color are interpolated at the cuts.
+fn clip_triangles(
+    vertices: &[GuiVertex],
+    indices: &[u32],
+    net: Mat4,
+    rect: [f32; 4],
+) -> (Vec<GuiVertex>, Vec<u32>) {
+    let mut out_vertices: Vec<GuiVertex> = Vec::new();
+    let mut out_indices: Vec<u32> = Vec::new();
+    let screen = |v: &GuiVertex| {
+        let p = net.transform_point3(Vec3::from(v.pos));
+        Vec2::new(p.x, p.z)
+    };
+    // The four edges as (axis, bound, keep-greater).
+    let edges = [
+        (0usize, rect[0], true),
+        (0, rect[1], false),
+        (1, rect[2], true),
+        (1, rect[3], false),
+    ];
+    for tri in indices.as_chunks::<3>().0 {
+        let mut poly: Vec<(GuiVertex, Vec2)> = tri
+            .iter()
+            .map(|&i| {
+                let v = vertices[i as usize];
+                (v, screen(&v))
+            })
+            .collect();
+        for (axis, bound, keep_greater) in edges {
+            if poly.is_empty() {
+                break;
+            }
+            let inside = |s: Vec2| {
+                if keep_greater {
+                    s[axis] >= bound
+                } else {
+                    s[axis] <= bound
+                }
+            };
+            let mut next: Vec<(GuiVertex, Vec2)> = Vec::with_capacity(poly.len() + 1);
+            for k in 0..poly.len() {
+                let (a, sa) = poly[k];
+                let (b, sb) = poly[(k + 1) % poly.len()];
+                let (ia, ib) = (inside(sa), inside(sb));
+                if ia {
+                    next.push((a, sa));
+                }
+                if ia != ib {
+                    let t = (bound - sa[axis]) / (sb[axis] - sa[axis]);
+                    let lerp = |x: f32, y: f32| x + (y - x) * t;
+                    let v = GuiVertex {
+                        pos: [
+                            lerp(a.pos[0], b.pos[0]),
+                            lerp(a.pos[1], b.pos[1]),
+                            lerp(a.pos[2], b.pos[2]),
+                        ],
+                        uv: [lerp(a.uv[0], b.uv[0]), lerp(a.uv[1], b.uv[1])],
+                        color: [
+                            lerp(a.color[0], b.color[0]),
+                            lerp(a.color[1], b.color[1]),
+                            lerp(a.color[2], b.color[2]),
+                            lerp(a.color[3], b.color[3]),
+                        ],
+                    };
+                    next.push((v, screen(&v)));
+                }
+            }
+            poly = next;
+        }
+        if poly.len() < 3 {
+            continue;
+        }
+        let base = out_vertices.len() as u32;
+        out_vertices.extend(poly.iter().map(|(v, _)| *v));
+        for k in 1..poly.len() as u32 - 1 {
+            out_indices.extend_from_slice(&[base, base + k, base + k + 1]);
+        }
+    }
+    (out_vertices, out_indices)
 }
 
 /// Gives `owner` the draw entities of `batches` (reusing the ones it has).
@@ -426,12 +542,22 @@ pub fn update_draw_set(world: &mut World, owner: NodePath, batches: Vec<DrawBatc
                 Some(LineColor(*color)),
             ),
         };
+        let source = match &batch.geometry {
+            DrawGeometry::Triangles { vertices, indices } => {
+                Some(std::sync::Arc::new(TriangleSource {
+                    vertices: vertices.clone(),
+                    indices: indices.clone(),
+                }))
+            }
+            DrawGeometry::Lines { .. } => None,
+        };
         let mut draw = Draw2d {
             alpha: batch.alpha,
             texture: batch.texture.clone(),
             bin: batch.bin.clone(),
             vertex_colors: batch.vertex_colors,
             lines,
+            source,
             // A new draw entity is spawned visible; `sync_gui2d` hides it again if no
             // path leads from `render2d` to it.
             applied: Applied {
@@ -513,6 +639,8 @@ struct Inherited {
     color_scale: Vec4,
     color: Option<Vec4>,
     texture: Option<Handle<Image>>,
+    /// The scissors above the node, cut together: `[left, right, bottom, top]` in `render2d`.
+    clip: Option<[f32; 4]>,
 }
 
 struct Item {
@@ -550,6 +678,7 @@ pub fn sync_gui2d(world: &mut World) {
             color_scale: Vec4::ONE,
             color: None,
             texture: None,
+            clip: None,
         },
     )];
     while let Some((entity, parent_state)) = stack.pop() {
@@ -568,6 +697,12 @@ pub fn sync_gui2d(world: &mut World) {
             if attribs.texture.is_some() {
                 state.texture = attribs.texture.clone();
             }
+        }
+        if let Some(rect) = directgui::item::scissor_in_render2d(world, entity) {
+            state.clip = Some(match state.clip {
+                Some(outer) => directgui::item::intersect_rects(outer, rect),
+                None => rect,
+            });
         }
         if let Some(set) = world.get::<DrawSet>(entity) {
             for &draw_entity in &set.entities {
@@ -690,18 +825,41 @@ fn style_entity(world: &mut World, item: &Item, depth_bias: f32, window: (u32, u
         depth_bias,
         texture: texture.as_ref().map(|t| t.id()),
         lines: None,
+        clip: None,
         reachable: draw.applied.reachable,
     };
 
-    // Poly-lines: rebuild the quads when the frame to render2d or the window changed.
+    // The scissor of the scrolled frames and overflowing entries above the node.
+    let clip = item.state.clip;
+    let net = (draw.lines.is_some() || clip.is_some())
+        .then(|| NodePath::from_entity(entity).net_mat(world));
+    if let (Some(net), Some(rect)) = (net, clip) {
+        next.clip = Some((net, rect));
+    }
+
+    // Poly-lines: rebuild the quads when the frame to render2d, the window or the scissor changed.
     if let Some(lines) = &draw.lines {
-        let net = NodePath::from_entity(entity).net_mat(world);
+        let net = net.expect("computed for a poly-line");
         next.lines = Some((net, window));
-        if draw.applied.lines != next.lines {
-            let mesh = line_mesh(&lines.strips, lines.thickness, net, window);
+        if draw.applied.lines != next.lines || draw.applied.clip != next.clip {
+            let mesh = line_mesh(&lines.strips, lines.thickness, net, window, clip);
             if let Some(h) = world.get::<Mesh3d>(entity).map(|m| m.0.clone()) {
                 let _ = world.resource_mut::<Assets<Mesh>>().insert(&h, mesh);
             }
+        }
+    } else if let Some(source) = &draw.source
+        && draw.applied.clip != next.clip
+    {
+        // Triangles: cut them to the scissor, or put the whole batch back.
+        let mesh = match (net, clip) {
+            (Some(net), Some(rect)) => {
+                let (v, i) = clip_triangles(&source.vertices, &source.indices, net, rect);
+                triangle_mesh(&v, &i)
+            }
+            _ => triangle_mesh(&source.vertices, &source.indices),
+        };
+        if let Some(h) = world.get::<Mesh3d>(entity).map(|m| m.0.clone()) {
+            let _ = world.resource_mut::<Assets<Mesh>>().insert(&h, mesh);
         }
     }
 
@@ -713,7 +871,8 @@ fn style_entity(world: &mut World, item: &Item, depth_bias: f32, window: (u32, u
                 .resource_mut::<Assets<StandardMaterial>>()
                 .get_mut(&handle)
         {
-            material.base_color = Color::srgba(color.x, color.y, color.z, color.w);
+            // the numbers as they are, see the module documentation
+            material.base_color = Color::linear_rgba(color.x, color.y, color.z, color.w);
             material.base_color_texture = texture.clone();
             material.depth_bias = depth_bias;
             material.alpha_mode = AlphaMode::Blend;
@@ -728,12 +887,23 @@ fn style_entity(world: &mut World, item: &Item, depth_bias: f32, window: (u32, u
 // the plugin and the camera
 // ---------------------------------------------------------------------------
 
-/// Marks the 2D camera.
+/// Marks the 2D camera: the one that puts the layer on the scene (it draws no
+/// mesh itself) and renders into the window, or into the image a caller gave it
+/// (`image::get_graphics_texture`).
 #[derive(Component)]
 pub struct Gui2dCamera;
 
-/// Spawns the orthographic camera that draws `render2d` (x, z in [-1, 1]) on
-/// top of the 3D camera, without clearing the color.
+/// Marks the camera that draws `render2d` (x, z in [-1, 1]) into the image of
+/// the layer.
+#[derive(Component)]
+pub struct Gui2dLayerCamera;
+
+/// The render layer no mesh is on: the composite camera draws nothing itself.
+const EMPTY_LAYER: usize = 3;
+
+/// Spawns the two cameras of the 2D layer (see [`composite`]): the layer camera,
+/// which draws `render2d` into an image once the size of the target is known, and
+/// the camera on top of the 3D cameras that puts that image on the scene.
 pub fn spawn_gui_camera(mut commands: Commands) {
     commands.spawn((
         Name::new("camera2d"),
@@ -745,6 +915,24 @@ pub fn spawn_gui_camera(mut commands: Commands) {
         Camera {
             order: 10,
             clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        RenderLayers::layer(EMPTY_LAYER),
+        Msaa::Off,
+    ));
+    commands.spawn((
+        Name::new("camera2d_layer"),
+        Gui2dLayerCamera,
+        Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+        bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+        // A high dynamic range camera blends the numbers as they are
+        bevy::camera::Hdr,
+        Camera {
+            order: 9,
+            // until the image exists
+            is_active: false,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
             ..default()
         },
         Projection::Orthographic(OrthographicProjection {
@@ -762,6 +950,47 @@ pub fn spawn_gui_camera(mut commands: Commands) {
     ));
 }
 
+/// The size of the image of the layer.
+#[derive(Resource, Default)]
+struct LayerImage {
+    size: UVec2,
+}
+
+/// Keeps the image of the layer as large as the target of the composite camera.
+fn sync_layer_image(
+    mut commands: Commands,
+    mut state: ResMut<LayerImage>,
+    mut images: ResMut<Assets<Image>>,
+    composite: Query<(Entity, &Camera), With<Gui2dCamera>>,
+    mut layer: Query<(Entity, &mut Camera), (With<Gui2dLayerCamera>, Without<Gui2dCamera>)>,
+) {
+    let Ok((composite_entity, camera)) = composite.single() else {
+        return;
+    };
+    let Some(size) = camera.physical_target_size() else {
+        return;
+    };
+    if size.x == 0 || size.y == 0 || size == state.size {
+        return;
+    }
+    let image = images.add(Image::new_target_texture(
+        size.x,
+        size.y,
+        TextureFormat::Rgba16Float,
+        None,
+    ));
+    state.size = size;
+    if let Ok((entity, mut layer_camera)) = layer.single_mut() {
+        layer_camera.is_active = true;
+        commands
+            .entity(entity)
+            .insert(bevy::camera::RenderTarget::Image(image.clone().into()));
+    }
+    commands
+        .entity(composite_entity)
+        .insert(composite::Gui2dComposite { layer: image });
+}
+
 /// The 2D layer: the camera, the font pool and the per-frame styling and
 /// draw-order system. Add it to an `App` that has `DefaultPlugins` (the headless
 /// tests use [`PandaRuntimePlugin`](crate::panda::PandaRuntimePlugin) alone and
@@ -772,7 +1001,10 @@ impl Plugin for Gui2dPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FontPool>()
             .init_resource::<TexturePool>()
+            .init_resource::<LayerImage>()
+            .add_plugins(composite::CompositePlugin)
             .add_systems(Startup, spawn_gui_camera)
+            .add_systems(PostUpdate, sync_layer_image)
             .add_systems(
                 PostUpdate,
                 (
