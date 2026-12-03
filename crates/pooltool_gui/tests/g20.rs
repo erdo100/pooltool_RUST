@@ -30,12 +30,12 @@ const GRID: (usize, usize) = (16, 23);
 /// Mean absolute difference (0 to 255) between the block means of a rendered stack
 /// and the reference, averaged over all frames and blocks. Measured with
 /// `cargo test -p pooltool_gui --test g20 -- --nocapture` on the reference machine
-/// (RTX 4070 Laptop): main 7.6, hud 3.4, see the output of the tests.
-const GRID_TOLERANCE_MAIN: f64 = 12.0;
-const GRID_TOLERANCE_HUD: f64 = 8.0;
-/// The same for the pixels of full frames.
-const PIXEL_TOLERANCE_MAIN: f64 = 14.0;
-const PIXEL_TOLERANCE_HUD: f64 = 9.0;
+/// (RTX 4070 Laptop, Vulkan): main 0.73, hud 1.57; the tolerance is about twice that.
+const GRID_TOLERANCE_MAIN: f64 = 1.5;
+const GRID_TOLERANCE_HUD: f64 = 3.0;
+/// The same for the pixels of full frames (measured: main 2.24, hud 2.79).
+const PIXEL_TOLERANCE_MAIN: f64 = 4.5;
+const PIXEL_TOLERANCE_HUD: f64 = 5.5;
 
 struct Variant {
     name: &'static str,
@@ -130,7 +130,9 @@ fn image_array_from_texture_drops_alpha_and_keeps_rows_from_the_top() {
 
 #[test]
 fn image_array_from_texture_gray_is_rgb2gray_of_the_rgb_array() {
-    let frame = frame_of(4, 3, |x, y| [(x * 60) as u8, (y * 80) as u8, (x * y * 20) as u8, 255]);
+    let frame = frame_of(4, 3, |x, y| {
+        [(x * 60) as u8, (y * 80) as u8, (x * y * 20) as u8, 255]
+    });
     let rgb = image_array_from_texture(&frame, false).unwrap();
     let gray = image_array_from_texture(&frame, true).unwrap();
     assert_eq!(gray.shape, vec![3, 4]);
@@ -172,7 +174,11 @@ fn every_storage_method_is_an_exporter() {
 /// `floor(m + 0.5)`.
 fn block_means(stack: &ImageArray) -> Vec<f64> {
     let (n, h, w) = (stack.shape[0], stack.shape[1], stack.shape[2]);
-    let c = if stack.shape.len() == 4 { stack.shape[3] } else { 1 };
+    let c = if stack.shape.len() == 4 {
+        stack.shape[3]
+    } else {
+        1
+    };
     let bounds = |size: usize, blocks: usize| -> Vec<usize> {
         (0..=blocks)
             .map(|i| (i as f64 * size as f64 / blocks as f64).round_ties_even() as usize)
@@ -223,6 +229,21 @@ fn render(v: &Variant) -> ImageArray {
 
 fn check_against_python(v: &Variant, grid_tolerance: f64, pixel_tolerance: f64) -> ImageArray {
     let stack = render(v);
+    // Frames to look at (`target/tmp/g20_out/<variant>_f<k>.png`).
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("g20_out");
+    std::fs::create_dir_all(&dir).unwrap();
+    for &k in &v.picks {
+        let frame = stack.frame(k).unwrap();
+        let (h, w) = (frame.shape[0] as u32, frame.shape[1] as u32);
+        let image = if v.gray {
+            image::DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, frame.data).unwrap())
+        } else {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, frame.data).unwrap())
+        };
+        image
+            .save(dir.join(format!("{}_f{k}.png", v.name)))
+            .unwrap();
+    }
 
     // the shape: frames, rows, columns, (RGB)
     let mut shape = vec![v.frames, v.size.1 as usize, v.size.0 as usize];
@@ -276,7 +297,11 @@ fn check_against_python(v: &Variant, grid_tolerance: f64, pixel_tolerance: f64) 
             .sum::<f64>()
             / frame.data.len() as f64;
         eprintln!("g20 {}: frame {k} differs by {diff:.2} per value", v.name);
-        assert!(diff <= pixel_tolerance, "{}: frame {k} differs by {diff}", v.name);
+        assert!(
+            diff <= pixel_tolerance,
+            "{}: frame {k} differs by {diff}",
+            v.name
+        );
     }
     stack
 }
@@ -330,7 +355,14 @@ fn save_images_saves_the_stack_that_image_stack_returns() {
 
     // a second stack on the same app (a new scene, a new texture) has the same frames
     let again = image_stack(
-        &mut app, &shot, &stepper, (80, 50), 4.0, &camera, false, false,
+        &mut app,
+        &shot,
+        &stepper,
+        (80, 50),
+        4.0,
+        &camera,
+        false,
+        false,
     )
     .unwrap();
     assert_eq!(again.shape, saved.shape);
@@ -356,4 +388,48 @@ fn get_graphics_texture_replaces_the_old_texture() {
     assert!(images.get(&first).is_none(), "clearRenderTextures");
     let target = images.get(&second).unwrap();
     assert_eq!((target.width(), target.height()), (32, 20));
+}
+
+/// "Nor the cue, so the playback starts at the strike": no mesh under `cue_stick`
+/// is drawn (Bevy kept drawing the cylinder of the model under a hidden stick,
+/// see `hide_cue_for_good`).
+#[test]
+fn the_cue_is_not_drawn() {
+    let _guard = lock();
+    isolate();
+    let mut app = build_offscreen_app(DEFAULT_FBF_CONFIG);
+    let stepper = FrameStepper::new(&mut Ctx::new(app.world_mut()), DEFAULT_FBF_CONFIG).unwrap();
+    let shot = simulated_example(V0);
+    let camera = default_camera();
+    image_stack(
+        &mut app,
+        &shot,
+        &stepper,
+        (40, 25),
+        2.0,
+        &camera,
+        false,
+        false,
+    )
+    .unwrap();
+    let world = app.world_mut();
+    let mut meshes = world.query_filtered::<(Entity, &InheritedVisibility), With<Mesh3d>>();
+    let drawn: Vec<Entity> = meshes
+        .iter(world)
+        .filter(|(_, v)| v.get())
+        .map(|(e, _)| e)
+        .collect();
+    assert!(!drawn.is_empty());
+    for e in drawn {
+        let mut cur = Some(e);
+        while let Some(c) = cur {
+            let name = world.get::<Name>(c).map(|n| n.as_str().to_string());
+            assert_ne!(
+                name.as_deref(),
+                Some("cue_stick"),
+                "a mesh of the cue is drawn"
+            );
+            cur = world.get::<ChildOf>(c).map(|p| p.parent());
+        }
+    }
 }
