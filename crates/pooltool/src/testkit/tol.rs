@@ -319,8 +319,13 @@ mod tests {
             check_direction(&[0.6, 0.8], &nan, 0.0, n, "n").is_ok(),
             !REFERENCE_PLATFORM
         );
-        // but a vector that is neither NaN nor of unit length never is
-        assert!(check_direction(&[0.6, 0.9], &nan, 0.0, n, "n").is_err());
+        // A vector that is not of unit length is refused on every platform when
+        // the direction is undetermined (off the reference platform: neither NaN
+        // nor a unit vector; on it: not the oracle's NaN).
+        assert!(check_direction(&[0.6, 0.9], &[0.6, 0.8], 0.0, n, "n").is_err());
+        // Off the reference platform a well-determined direction is held to the
+        // class: 1e-3 away is an error where the length is 1.
+        assert!(check_direction(&[1.001, 0.0], &[1.0, 0.0], 1.0, n, "n").is_err());
     }
 
     #[test]

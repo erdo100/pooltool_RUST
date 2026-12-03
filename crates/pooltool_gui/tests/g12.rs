@@ -567,7 +567,15 @@ impl MenuBackend for FakeBackend {
     }
 }
 
-fn menu_app() -> (App, Arc<FakeMenu>) {
+/// `menu_app` hands its backend to the menu factory through one static slot,
+/// so two tests that build a menu at the same time would build each other's
+/// menu (the slot of the second overwrites the first before its factory runs:
+/// the first test then saw two "show main_menu" calls on Linux). The tests
+/// that use `menu_app` hold this lock for their whole run.
+static MENU_APP_LOCK: Mutex<()> = Mutex::new(());
+
+fn menu_app() -> (App, Arc<FakeMenu>, std::sync::MutexGuard<'static, ()>) {
+    let guard = MENU_APP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fake = Arc::new(FakeMenu::default());
     let mut app = test_app();
     // Replace the test menu by the real MenuMode over the fake backend.
@@ -592,12 +600,12 @@ fn menu_app() -> (App, Arc<FakeMenu>) {
         ]));
         init_modes(ctx);
     });
-    (app, fake)
+    (app, fake, guard)
 }
 
 #[test]
 fn menu_shows_main_menu_scrolls_starts_a_game_and_hides_on_exit() {
-    let (mut app, fake) = menu_app();
+    let (mut app, fake, _lock) = menu_app();
     with_ctx(&mut app, |ctx| {
         tasks::register_event(ctx, "enter-game", |ctx, _| note(ctx, "enter-game"));
         update_event_baseline(ctx);
@@ -631,7 +639,7 @@ fn menu_shows_main_menu_scrolls_starts_a_game_and_hides_on_exit() {
 
 #[test]
 fn escape_in_the_menu_unfocuses_an_input_first_and_quits_otherwise() {
-    let (mut app, fake) = menu_app();
+    let (mut app, fake, _lock) = menu_app();
     change(&mut app, Mode::menu);
     *fake.focused.lock().unwrap() = true;
     press(&mut app, "escape");

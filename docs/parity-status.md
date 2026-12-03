@@ -115,6 +115,8 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 | G16 | game, viewer, entry point; `run-pooltool` | `tests/g16.rs`, `tests/g16_traces.rs`, `crates/run_pooltool/src/main.rs` | 38 + 21 + 4 | `gui/traces` (21 scenarios replayed) |
 | G17 | image file formats | `tests/g17.rs` | 29 | `gui/g17` |
 | G18 | carom tables in the game | `tests/g18.rs` and `crates/carom_tables/tests/carom_tables.rs` | 10 + 6 | none (deviation D1) |
+| G19 | look-parity tool: the game screens rendered from the real game and viewer | `tests/g19.rs` | 4 | none |
+| G20 | offscreen image export | `tests/g20.rs` | 10 | `gui/g20` |
 
 The unit tests inside `crates/pooltool_gui/src` add 103 tests.
 
