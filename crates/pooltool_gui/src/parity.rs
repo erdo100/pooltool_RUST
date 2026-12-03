@@ -286,6 +286,27 @@ pub struct ScreenSpec {
     pub scene: Option<SceneSpec>,
     /// `mode` of a game entry (`"aim"`, `"menu"`), `None` for scenes.
     pub mode: Option<String>,
+    /// `shots` of a game entry that took shots (H-3, O-5): the `(target, V0)` the oracle
+    /// chose for each, in order. The port plays exactly these (P07).
+    pub shots: Vec<OracleShot>,
+    /// The system the oracle's game stood in when the screen's steps began, for the game
+    /// screens: `scene_before_shots` of H-3 and O-5 (the earlier screens of the oracle's
+    /// run moved the cue ball before the shots), else the `scene` of H-1 (the rack in aim
+    /// mode right after `Start Game`). The port's rack (D7: sorted order) puts other
+    /// numbered balls where Python's string hashing put them, and after a shot the whole
+    /// game differs. `None` for scenes.
+    pub rack: Option<SceneSpec>,
+}
+
+/// One shot the oracle took (`shots` of H-3 and O-5): the ball the cue ball was aimed at
+/// and the cue's `V0`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OracleShot {
+    pub target: String,
+    pub v0: f64,
+    /// The cue `[phi, theta, a, b, V0]` at the moment the oracle pressed the key, after
+    /// the aim mode had set its elevation (`theta` follows the camera and the balls).
+    pub cue: Option<[f64; 5]>,
 }
 
 impl ScreenSpec {
@@ -297,6 +318,24 @@ impl ScreenSpec {
             ScreenKind::Carom
         } else {
             ScreenKind::NeedsGame
+        }
+    }
+
+    /// The screens where the port differs from Python by a decision of CONTRACT.md 13
+    /// and so cannot match: the reason, `None` for every other screen.
+    ///
+    /// * O-9, the overlay "Compiling simulation code..." of `Game._enter_game`: Python
+    ///   photographs it during the first compilation of the simulation (numba), in the
+    ///   middle of `boop(2)`, with the scene before the aim mode has run. The port has no
+    ///   such compilation (D3: no warm-up simulation), so there is no moment at which the
+    ///   game stands still in that state; it still shows the overlay for the two frames
+    ///   of `boop(2)`, but the tool's capture comes after the aim mode.
+    pub fn documented_deviation(&self) -> Option<&'static str> {
+        match self.id.as_str() {
+            "O-9" => Some(
+                "the compile overlay of Game._enter_game has no counterpart in the port (D3: no warm-up simulation to compile)",
+            ),
+            _ => None,
         }
     }
 
@@ -320,6 +359,9 @@ pub enum Outcome {
     OracleMissing,
     /// The port cannot render it yet; the text says what is missing.
     Pending(String),
+    /// The port deliberately differs from Python; the text says why (a decision of
+    /// CONTRACT.md). Rendered and measured for the record, but not a failure.
+    Deviation(String),
     /// Rendering or comparing failed.
     Failed(String),
 }
@@ -340,7 +382,7 @@ impl ScreenResult {
     pub fn is_ok(&self) -> bool {
         match &self.outcome {
             Outcome::Measured(m) => m.passes(),
-            Outcome::RenderedOnly => true,
+            Outcome::RenderedOnly | Outcome::Deviation(_) => true,
             _ => false,
         }
     }
@@ -428,6 +470,14 @@ pub fn render_report(results: &[ScreenResult], on_reference_machine: bool) -> St
                 let _ = writeln!(
                     out,
                     "| {} | pending: {} | | | | |",
+                    r.id,
+                    why.replace('|', "/")
+                );
+            }
+            Outcome::Deviation(why) => {
+                let _ = writeln!(
+                    out,
+                    "| {} | documented deviation: {} | | | | {images} |",
                     r.id,
                     why.replace('|', "/")
                 );

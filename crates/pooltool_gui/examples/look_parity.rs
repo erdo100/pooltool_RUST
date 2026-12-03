@@ -47,7 +47,7 @@ use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::objects::table::render::TableRender;
 use pooltool_gui::panda::{Ctx, NodePath, PandaRuntimePlugin};
 use pooltool_gui::parity::{
-    CameraSpec, GraphicsSpec, Outcome, SCREEN_SIZE, SceneBallSpec, SceneSpec, ScreenKind,
+    CameraSpec, GraphicsSpec, OracleShot, Outcome, SCREEN_SIZE, SceneBallSpec, SceneSpec, ScreenKind,
     ScreenResult, ScreenSpec, compare, diff_image, read_rgb, render_report, side_by_side,
 };
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
@@ -218,7 +218,39 @@ fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
             camera,
             scene,
             mode: text_of(&s["mode"]),
+            shots: s["shots"]
+                .as_array()
+                .map(|shots| {
+                    shots
+                        .iter()
+                        .filter_map(|x| {
+                            Some(OracleShot {
+                                target: x["target"].as_str()?.to_string(),
+                                v0: x["V0"].as_f64()?,
+                                cue: ["phi", "theta", "a", "b", "V0"]
+                                    .iter()
+                                    .map(|k| x["cue"][*k].as_f64())
+                                    .collect::<Option<Vec<f64>>>()
+                                    .and_then(|v| <[f64; 5]>::try_from(v).ok()),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            // what the game had before it played shots, when the entry has shots
+            rack: scene_spec(&s["scene_before_shots"]),
         });
+    }
+    // The game screens start from the rack the oracle's game had: the `scene` of H-1
+    // (aim mode right after `Start Game`, nothing played yet).
+    let rack = out
+        .iter()
+        .find(|s| s.id == "H-1")
+        .and_then(|s| s.scene.clone());
+    for s in out.iter_mut().filter(|s| s.kind() == ScreenKind::NeedsGame) {
+        if s.rack.is_none() {
+            s.rack = rack.clone();
+        }
     }
     Ok(out)
 }
@@ -242,6 +274,7 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
         port_png: None,
     };
     let port_file = format!("{}.png", spec.id);
+    let deviation = spec.documented_deviation();
     let port_path = args.out.join(&port_file);
     let status = Command::new(std::env::current_exe().expect("current exe"))
         .arg("--index")
@@ -267,6 +300,9 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
         result.outcome = Outcome::RenderedOnly;
         return result;
     }
+    let deviation_outcome = |metrics: String| {
+        deviation.map(|why| Outcome::Deviation(format!("{why}{metrics}")))
+    };
     let Some(png) = &spec.png else {
         result.outcome =
             Outcome::Failed("the index names no oracle PNG for a Python screen".into());
@@ -289,7 +325,11 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
     })();
     match compared {
         Ok(m) => {
-            result.outcome = Outcome::Measured(m);
+            result.outcome = deviation_outcome(format!(
+                " (for the record: mean {:.3}, p99 {}, worst tile {:.3})",
+                m.mean_abs_diff, m.p99_max_channel_diff, m.worst_tile_mean
+            ))
+            .unwrap_or(Outcome::Measured(m));
             result.side_by_side = Some(format!("{}-side.png", spec.id));
         }
         Err(e) => result.outcome = Outcome::Failed(e),
@@ -344,6 +384,7 @@ fn driver(args: Args) -> i32 {
     println!("report: {}", report_path.display());
     let bad = results.iter().any(|r| match &r.outcome {
         Outcome::Measured(m) => !m.passes(),
+        Outcome::Deviation(_) => false,
         Outcome::Failed(_) => true,
         Outcome::Pending(_) | Outcome::OracleMissing => args.strict,
         Outcome::RenderedOnly => false,
@@ -707,7 +748,13 @@ mod game {
     use pooltool_gui::scene::SceneController;
     use pooltool_gui::tasks;
 
-    use super::ScreenSpec;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    use pooltool_gui::animate::with_multisystem;
+
+    use super::{OracleShot, SceneSpec, ScreenSpec, apply_oracle_scene};
 
     /// The frame of the steps: 1/60 s (the oracle's `CLOCK_DT`).
     const STEP_DT: f64 = 1.0 / 60.0;
@@ -764,6 +811,17 @@ mod game {
     #[derive(Resource)]
     struct ViewerRequest(u32);
 
+    /// The rack the oracle's game started with (`ScreenSpec::rack`), for [`install_rack`].
+    static RACK: OnceLock<SceneSpec> = OnceLock::new();
+    /// The shots the oracle took (`ScreenSpec::shots`), for [`prepare_first_shot`] and
+    /// [`prepare_second_shot`].
+    static SHOTS: OnceLock<Vec<OracleShot>> = OnceLock::new();
+    /// Which shot the game log's clock is pinned for (0: not pinned), see [`pin_log_clock`].
+    static LOG_CLOCK: AtomicU32 = AtomicU32::new(0);
+    /// The oracle's log clock: `Timer.time_elapsed` is replaced there by a counter that
+    /// answers 13 s, 26 s, ... for its first, second, ... call.
+    const LOG_CLOCK_STEP_SECONDS: f64 = 13.0;
+
     // ------------------------------------------------------------------ steps
 
     fn seed_all(_ctx: &mut Ctx) {
@@ -771,8 +829,87 @@ mod game {
         py_random::seed(i128::from(SEED));
     }
 
+    /// `Game._create_system()` and then the oracle's rack in place of the port's own:
+    /// the same numbered ball at the same place with the same orientation. The port racks
+    /// in sorted order (D7), Python's order depends on string hashing, so without this the
+    /// comparison measures the rack. `Game._enter_game` finds the game and the system and
+    /// does not make a new one.
+    fn install_rack(ctx: &mut Ctx) {
+        Game::create_system(ctx).expect("Game._create_system");
+        let Some(rack) = RACK.get() else {
+            return;
+        };
+        with_multisystem(ctx, |multisystem| {
+            let system = multisystem.active_mut().expect("the active system");
+            apply_oracle_scene(system.balls.values_mut().collect(), rack)
+                .expect("the oracle's rack");
+        });
+    }
+
     fn enter_game(ctx: &mut Ctx) {
         Game::enter_game(ctx).expect("Game._enter_game");
+    }
+
+    /// The oracle's log shows `(00:00:13)` and `(00:00:26)`: it replaces the wall clock of
+    /// `Timer.time_elapsed` by a counter (`tick_game_log_clock`). The port's `Log` reads
+    /// the real time, so from the first shot on the driver sets the start of the log's timer
+    /// every frame to half a second before the stamp the next message is to carry
+    /// (13.5 s before now for the first shot, 26.5 s for the second): whatever the frame
+    /// time within a window of half a second, the message gets the second the oracle gave it.
+    fn pin_log_clock() {
+        let shot = LOG_CLOCK.load(Ordering::Relaxed);
+        if shot == 0 {
+            return;
+        }
+        let ago = LOG_CLOCK_STEP_SECONDS * f64::from(shot) + 0.5;
+        let start = SystemTime::now() - Duration::from_secs_f64(ago);
+        with_game(|game| {
+            if let Some(game) = game {
+                game.base_mut().log.timer.timer_start = start;
+            }
+        });
+    }
+
+    /// With `LOOK_PARITY_DEBUG` set: what the game knows after a shot (log, pocketed
+    /// balls, the cue of the aim mode).
+    fn debug_report(ctx: &mut Ctx) {
+        if std::env::var_os("LOOK_PARITY_DEBUG").is_none() {
+            return;
+        }
+        with_game(|game| {
+            if let Some(game) = game {
+                let log: Vec<String> = game
+                    .base()
+                    .log
+                    .msgs
+                    .iter()
+                    .map(|m| format!("({}) {}", m.elapsed, m.msg))
+                    .collect();
+                eprintln!("look_parity debug: log {log:?}");
+            }
+        });
+        let _ = ctx.slot_scope::<SceneController, _>(|_, scene| {
+            let system = scene.multisystem.active().expect("active system");
+            let potted: Vec<&String> = system
+                .balls
+                .iter()
+                .filter(|(_, b)| b.state.s == pooltool::constants::POCKETED)
+                .map(|(id, _)| id)
+                .collect();
+            let cue = &system.cue;
+            eprintln!(
+                "look_parity debug: pocketed {potted:?}, cue V0 {} phi {} theta {} a {} b {}",
+                cue.V0, cue.phi, cue.theta, cue.a, cue.b
+            );
+        });
+    }
+
+    fn log_clock_for_first_shot(_ctx: &mut Ctx) {
+        LOG_CLOCK.store(1, Ordering::Relaxed);
+    }
+
+    fn log_clock_for_second_shot(_ctx: &mut Ctx) {
+        LOG_CLOCK.store(2, Ordering::Relaxed);
     }
 
     fn show_settings(ctx: &mut Ctx) {
@@ -911,7 +1048,7 @@ mod game {
     /// The first `(target, V0)` whose trial shot on a copy pockets an object ball and
     /// not the cue ball, as the oracle's `choose_shot`; the camera is turned towards
     /// the target and `cue.V0` set, like the oracle's `take_shot`.
-    fn prepare_shot(ctx: &mut Ctx, targets: &[&str], speeds: &[f64]) {
+    fn prepare_shot(ctx: &mut Ctx, targets: &[&str], speeds: &[f64], recorded: bool) {
         use pooltool::objects::cue::datatypes::CueState;
         let aim_at = |active: &System, target: &str| -> f64 {
             let cb = active.balls[&active.cue.cue_ball_id].xyz();
@@ -929,7 +1066,14 @@ mod game {
             })
             .expect("the scene");
         let mut choice = None;
+        if recorded {
+            // the oracle's own choice: no search, the shot is played as it was
+            choice = Some((aim_at(&active, targets[0]), speeds[0]));
+        }
         'search: for target in targets {
+            if choice.is_some() {
+                break;
+            }
             let Some(ball) = active.balls.get(*target) else {
                 continue;
             };
@@ -977,16 +1121,83 @@ mod game {
         .expect("the scene");
     }
 
+    /// The `index`-th shot of the oracle when the index names it, else the oracle's own
+    /// search over the candidates.
+    fn prepare_nth_shot(ctx: &mut Ctx, index: usize, targets: &[&str], speeds: &[f64]) {
+        match SHOTS.get().and_then(|shots| shots.get(index)) {
+            Some(shot) => {
+                if std::env::var_os("LOOK_PARITY_DEBUG").is_some() {
+                    eprintln!("look_parity debug: the oracle struck with {:?}", shot.cue);
+                }
+                prepare_shot(ctx, &[shot.target.as_str()], &[shot.v0], true)
+            }
+            None => prepare_shot(ctx, targets, speeds, false),
+        }
+    }
+
     fn prepare_first_shot(ctx: &mut Ctx) {
-        prepare_shot(ctx, &["1"], &[6.0, 4.0, 8.0]);
+        prepare_nth_shot(ctx, 0, &["1"], &[6.0, 4.0, 8.0]);
     }
 
     fn prepare_second_shot(ctx: &mut Ctx) {
-        prepare_shot(ctx, &["2", "3", "5", "6", "7", "8", "9"], &[2.0, 3.0, 4.0]);
+        prepare_nth_shot(
+            ctx,
+            1,
+            &["2", "3", "5", "6", "7", "8", "9"],
+            &[2.0, 3.0, 4.0],
+        );
     }
 
     /// `modes[aim].keymap[exec_shot] = True`.
+    /// The cue as the oracle had it when it pressed the key (`phi`, `theta`, `a`, `b`),
+    /// put into the system's cue and the cue's nodes (the aim mode reads the nodes: `set_
+    /// object_state_as_render_state` in the frame of the key). The cue's elevation is the
+    /// one the cue avoidance found (`cue_avoid.min_theta`, from the collision solids of the
+    /// cue against the table and the balls), which differs from the port's by up to 0.1
+    /// degree at the cushion; a shot that pockets a ball with the oracle's value need not
+    /// with another, so the shot is played with the oracle's.
+    fn pin_cue(ctx: &mut Ctx, index: usize) {
+        use pooltool::objects::cue::datatypes::CueState;
+        let Some(c) = SHOTS.get().and_then(|s| s.get(index)).and_then(|s| s.cue) else {
+            return;
+        };
+        let _ = ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+            let active = scene.multisystem.active_mut().expect("active system");
+            active.cue.set_state(CueState {
+                phi: Some(c[0]),
+                theta: Some(c[1]),
+                a: Some(c[2]),
+                b: Some(c[3]),
+                ..Default::default()
+            });
+            let cue = active.cue.clone();
+            scene.system_mut().cue.set_cue(&cue);
+            scene
+                .system()
+                .cue
+                .set_render_state_as_object_state(ctx.world())
+                .expect("the cue's nodes");
+        });
+    }
+
+    fn pin_first_cue(ctx: &mut Ctx) {
+        pin_cue(ctx, 0);
+    }
+
+    fn pin_second_cue(ctx: &mut Ctx) {
+        pin_cue(ctx, 1);
+    }
+
     fn press_exec_shot(ctx: &mut Ctx) {
+        if std::env::var_os("LOOK_PARITY_DEBUG").is_some() {
+            let _ = ctx.slot_scope::<SceneController, _>(|_, scene| {
+                let cue = &scene.multisystem.active().expect("active").cue;
+                eprintln!(
+                    "look_parity debug: strike with phi {} theta {} a {} b {} V0 {}",
+                    cue.phi, cue.theta, cue.a, cue.b, cue.V0
+                );
+            });
+        }
         let keymap = pooltool_gui::modes::datatypes::get_keymap(ctx);
         keymap.set(Action::exec_shot, true);
     }
@@ -1024,12 +1235,21 @@ mod game {
 
     fn script(id: &str) -> Result<(Subject, Vec<Op>), String> {
         use Op::*;
-        let aim = || vec![Settle(3), Do(seed_all), Do(enter_game), Settle(5)];
-        let take_shot = |prepare: fn(&mut Ctx)| {
+        let aim = || {
+            vec![
+                Settle(3),
+                Do(seed_all),
+                Do(install_rack),
+                Do(enter_game),
+                Settle(5),
+            ]
+        };
+        let take_shot = |prepare: fn(&mut Ctx), pin: fn(&mut Ctx)| {
             vec![
                 Settle(3),
                 Do(prepare),
                 Settle(3),
+                Do(pin),
                 Do(press_exec_shot),
                 WaitUntil(in_shot_mode),
                 Settle(2),
@@ -1039,8 +1259,12 @@ mod game {
             ]
         };
         let two_shots = || {
-            let mut v = take_shot(prepare_first_shot);
-            v.extend(take_shot(prepare_second_shot));
+            let mut v = vec![Do(log_clock_for_first_shot)];
+            v.extend(take_shot(prepare_first_shot, pin_first_cue));
+            v.push(Do(debug_report));
+            v.push(Do(log_clock_for_second_shot));
+            v.extend(take_shot(prepare_second_shot, pin_second_cue));
+            v.push(Do(debug_report));
             // the log fades last 0.6 s: 40 frames of 1/60 s finish them
             v.extend([Settle(40), Settle(2)]);
             v
@@ -1070,7 +1294,13 @@ mod game {
                 Settle(3),
                 Capture,
             ],
-            "O-9" => vec![Settle(3), Do(seed_all), Do(enter_game), Capture],
+            "O-9" => vec![
+                Settle(3),
+                Do(seed_all),
+                Do(install_rack),
+                Do(enter_game),
+                Capture,
+            ],
             "H-1" => with(aim(), &[]),
             "H-2" => with(aim(), &[Do(toggle_help), Settle(3)]),
             "H-4" => with(aim(), &[Do(ball_in_hand_anywhere), Settle(8)]),
@@ -1111,6 +1341,7 @@ mod game {
         };
         d.frames += 1;
         let now = world.resource::<Time<Real>>().elapsed_secs();
+        pin_log_clock();
         {
             let mut ctx = Ctx::new(world);
             // a window without the focus would send the game to purgatory
@@ -1242,6 +1473,10 @@ mod game {
                 return 2;
             }
         };
+        if let Some(rack) = &spec.rack {
+            let _ = RACK.set(rack.clone());
+        }
+        let _ = SHOTS.set(spec.shots.clone());
         // Never the user's settings: an isolated config directory with the defaults.
         pooltool::testkit::isolate_config();
         settings()
