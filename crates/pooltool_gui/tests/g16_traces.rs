@@ -162,8 +162,10 @@ fn is_pooltool_task(name: &str) -> bool {
 }
 
 /// The tasks of the port that have no name in the trace: `shot_playback_ival` is the
-/// `ivalLoop` of Panda (the playback's interval step).
-const RUST_ONLY_TASKS: [&str; 1] = ["shot_playback_ival"];
+/// `ivalLoop` of Panda (the playback's interval step); `pgMouse` and `pgSync` are
+/// the mouse watcher and the cull traversal of Panda's C++ (the first menu installs
+/// them, P02).
+const RUST_ONLY_TASKS: [&str; 3] = ["shot_playback_ival", "pgMouse", "pgSync"];
 
 /// Whether an event is one of DirectGui's widgets (`click-mouse1-pg11`, `adjust-pg6`,
 /// `enter-pg4`...): the traces list key, mouse and message events only.

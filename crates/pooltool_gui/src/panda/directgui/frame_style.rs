@@ -11,6 +11,13 @@
 //! clamped at white, and **packed to bytes** the way Panda stores a vertex
 //! color (`(c * 255)` truncated), which is why the dumps read `0.5568628` for
 //! `0.8 * 0.7`.
+//!
+//! The colors are interpolated across a triangle (Gouraud shading, Panda's
+//! default): the middle of a bevel is one quad of the strip whose vertices carry
+//! the colors of the right and the left side, and the oracle shows it as a
+//! gradient across the button (`0.8` on the left, `0.639` on the right). An earlier
+//! version took the color of the last vertex of each triangle (flat shading) and
+//! drew the middle flat (P02, M-5).
 
 use bevy::prelude::*;
 
@@ -75,7 +82,8 @@ pub struct FrameGeom {
     /// Each tristrip as a list of vertex indices.
     pub strips: Vec<Vec<u32>>,
     pub flat_color: [f32; 4],
-    /// `SM_flat_last_vertex`: a triangle takes the color of its last vertex.
+    /// `SM_flat_last_vertex`: a triangle takes the color of its last vertex. No
+    /// generator sets it (Panda shades smoothly); the flag stays for a frame that needs it.
     pub flat_shaded: bool,
     /// The node carries `TransparencyAttrib::M_alpha` (color alpha is not 1).
     pub transparent: bool,
@@ -306,7 +314,7 @@ impl FrameStyle {
             uvs,
             strips: vec![(0..8).collect(), (8..14).collect()],
             flat_color: self.color,
-            flat_shaded: true,
+            flat_shaded: false,
             transparent: false,
             texture: None,
         }
@@ -406,7 +414,7 @@ impl FrameStyle {
             uvs,
             strips: vec![(0..8).collect(), (8..16).collect(), (16..24).collect()],
             flat_color: self.color,
-            flat_shaded: true,
+            flat_shaded: false,
             transparent: false,
             texture: None,
         }
@@ -505,6 +513,29 @@ mod tests {
         assert_eq!(g.num_faces(), 10);
         // 0.8 * 0.7 = 0.56, packed: 142 / 255
         assert!((g.colors.unwrap()[0][0] - 142.0 / 255.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn the_middle_of_a_bevel_shades_from_the_left_to_the_right_side() {
+        let mut style = FrameStyle {
+            ty: FrameType::BevelOut,
+            ..FrameStyle::default()
+        };
+        style.set_color(0.8, 0.8, 0.8, 1.0);
+        let g = style.generate([-0.2, 0.2, -0.12, 0.12]).unwrap();
+        let DrawGeometry::Triangles { vertices, .. } = g.batch().geometry else {
+            panic!("a bevel is made of triangles");
+        };
+        // a triangle of the middle keeps the colors of its vertices: 0.8 (204) on the
+        // left side and 0.639 (163) on the right side, as in the dump of the oracle
+        let mixed = vertices.as_chunks::<3>().0.iter().any(|tri| {
+            let reds: Vec<u32> = tri
+                .iter()
+                .map(|v| (v.color[0] * 255.0).round() as u32)
+                .collect();
+            reds.contains(&204) && reds.contains(&163)
+        });
+        assert!(mixed, "a triangle across the middle has two colors");
     }
 
     #[test]
