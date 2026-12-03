@@ -6,25 +6,48 @@
 //! another ball.
 //!
 //! Like [`super::call_shot`], the logic is a pure state machine
-//! ([`BallInHandMode`]) returning [`BallInHandEffect`]s for the scene layer.
-//!
-//! PREWORK(G14): needs G12: `BaseMode` / `Mode::ball_in_hand`, keymap
-//! registration (`escape` quit, `g`/`g-up` ball_in_hand, `mouse1-up` ->
-//! `"next"`), the task hookup and `change_mode(last_mode, {load_prev_cam:
-//! false})`; needs G11: `BallRender` nodes (`pos`, `shadow`, `sphere`),
-//! `set_render_state_as_object_state()` and
-//! `set_object_state_as_render_state(patch=True)`.
+//! ([`BallInHandLogic`]) returning [`BallInHandEffect`]s; [`BallInHandMode`] is
+//! the `BaseMode` around it (events, tasks, the scene, the camera, the game).
 //!
 //! Note: the Python mode never restricts the placement to the head string or
 //! the semicircle; only `BallInHandOptions::NONE` (do nothing) is checked. The
 //! port keeps that.
+//!
+//! # What differs from Python
+//!
+//! * **A placed ball is written to three places.** Python's `BallRender` holds
+//!   the ball of the system, so `set_object_state_as_render_state(patch=True)`
+//!   moves the ball in the game. The port's render holds a copy
+//!   (`objects/ball/render.rs`): the commit writes the position to the render's
+//!   copy, to the copy of the system the scene renders, and to the active system
+//!   of the multisystem.
+//! * `grab_selection_highlight_sequence` is a `Parallel()` that nothing ever
+//!   starts; it is not ported.
+//! * The mode leaves to the previous mode with `{load_prev_cam: False}` when
+//!   `g` is released. That is the default of `AimMode.enter` and of
+//!   `ViewMode.enter`, so no argument is sent.
+
+use std::any::Any;
+use std::sync::{Arc, Mutex};
 
 use pooltool::constants::is_on_table;
 use pooltool::error::{Error, Result};
 use pooltool::ptmath::norm3d;
 use pooltool::ruleset::datatypes::{BallInHandOptions, ShotConstraints};
 
-use super::call_shot::{BallInfo, OverlayMessage, TaskStatus};
+use super::call_shot::{
+    BallInfo, BallNodes, InstructionMessage, OverlayMessage, TaskStatus, add_highlight_animation,
+    add_transparent_ball, ball_nodes, change_to_last_mode, fixation_pos, game, move_fixation,
+    move_fixation_via_mouse, remove_highlight, remove_transparent_ball, scale_up, snapshot_balls,
+};
+use super::datatypes::{BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task};
+use crate::action::Action;
+use crate::mouse::MouseMode;
+use crate::panda::Ctx;
+use crate::panda::nodepath::NodePath;
+use crate::panda::task::{TaskOptions, TaskStatus as PandaTaskStatus};
+use crate::scene::SceneController;
+use crate::tasks;
 
 /// The keymap of the mode: `default_keymap` is `{quit: False, ball_in_hand:
 /// True, next: False}`.
@@ -114,9 +137,9 @@ pub struct BallInHandFrame<'a> {
     pub constraints: &'a ShotConstraints,
 }
 
-/// `BallInHandMode` without the scene graph.
+/// `BallInHandLogic` without the scene graph.
 #[derive(Debug, Clone, Default)]
-pub struct BallInHandMode {
+pub struct BallInHandLogic {
     /// `self.picking`.
     pub picking: Option<BallInHandPicking>,
     /// `self.grabbed_ball` (the ball id).
@@ -125,10 +148,10 @@ pub struct BallInHandMode {
     pub message_shown: bool,
 }
 
-impl BallInHandMode {
+impl BallInHandLogic {
     /// `__init__`.
     pub fn new() -> Self {
-        BallInHandMode::default()
+        BallInHandLogic::default()
     }
 
     /// `enter`: picks the first phase from `movable` and returns the message
@@ -349,5 +372,312 @@ impl BallInHandMode {
         }
 
         Ok((TaskStatus::Cont, out))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mode
+// ---------------------------------------------------------------------------
+
+/// `BallInHandMode.default_keymap`.
+pub const DEFAULT_KEYMAP: &[(Action, bool)] = &[
+    (Action::quit, false),
+    (Action::ball_in_hand, true),
+    (Action::next, false),
+];
+
+/// The name of the highlight animation task.
+pub const HIGHLIGHT_TASK: &str = "grab_selection_highlight_animation";
+
+/// The name of the task that clears the error message.
+pub const RESET_TASK: &str = "reset_instruction";
+
+/// The arguments of `BallInHandMode.exit(success=False)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BallInHandExit {
+    pub success: bool,
+}
+
+#[derive(Default)]
+struct BallInHandShared {
+    logic: BallInHandLogic,
+    /// `self.trans_ball`.
+    trans_ball: Option<NodePath>,
+}
+
+/// `BallInHandMode`.
+pub struct BallInHandMode {
+    base: ModeBase,
+    shared: Arc<Mutex<BallInHandShared>>,
+    message: InstructionMessage,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl BallInHandMode {
+    pub fn new(_ctx: &mut Ctx) -> Self {
+        Self {
+            base: ModeBase::new(Mode::ball_in_hand, DEFAULT_KEYMAP).expect("non-empty keymap"),
+            shared: Arc::default(),
+            message: InstructionMessage::default(),
+        }
+    }
+
+    /// The factory for `all_modes`.
+    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
+        Box::new(Self::new(ctx))
+    }
+
+    /// `self.picking`.
+    pub fn picking(&self) -> Option<BallInHandPicking> {
+        lock(&self.shared).logic.picking
+    }
+
+    /// `self.grabbed_ball` (the id).
+    pub fn grabbed_ball(&self) -> Option<String> {
+        lock(&self.shared).logic.grabbed_ball.clone()
+    }
+
+    /// `self.instruction_message`.
+    pub fn instruction_message(&self) -> &InstructionMessage {
+        &self.message
+    }
+
+    /// `self.trans_ball`.
+    pub fn trans_ball(&self) -> Option<NodePath> {
+        lock(&self.shared).trans_ball
+    }
+}
+
+/// The nodes of the grabbed ball (`KeyError`-free: the logic only has an id the
+/// scene knows).
+fn grabbed_nodes(ctx: &mut Ctx, shared: &Mutex<BallInHandShared>) -> BallNodes {
+    let id = lock(shared)
+        .logic
+        .grabbed_ball
+        .clone()
+        .unwrap_or_else(|| {
+            panic!("AttributeError: 'NoneType' object has no attribute 'get_node'")
+        });
+    ball_nodes(ctx, &id)
+}
+
+/// `try_placement`'s commit: `grabbed_ball.set_object_state_as_render_state(patch=True)`,
+/// and the same position in the copies of the ball the scene and the game keep.
+fn commit_placement(ctx: &mut Ctx, id: &str) {
+    ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+        scene
+            .system_mut()
+            .balls
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("KeyError: '{id}'"))
+            .set_object_state_as_render_state(ctx.world(), true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let rvw0 = scene.balls()[id].ball().state.rvw[0];
+        if let Some(ball) = scene.system_mut().system.balls.get_mut(id) {
+            ball.state.rvw[0] = rvw0;
+        }
+        if let Ok(system) = scene.multisystem.active_mut()
+            && let Some(ball) = system.balls.get_mut(id)
+        {
+            ball.state.rvw[0] = rvw0;
+        }
+    })
+    .expect("the scene is not registered");
+}
+
+/// Carries out the effects of the logic, in order.
+fn apply(
+    ctx: &mut Ctx,
+    shared: &Mutex<BallInHandShared>,
+    message: &InstructionMessage,
+    effects: Vec<BallInHandEffect>,
+) {
+    for effect in effects {
+        match effect {
+            BallInHandEffect::ShowMessage(m) => message.show(ctx, m),
+            BallInHandEffect::HideMessage => message.hide(ctx),
+            BallInHandEffect::CancelResetInstruction => {
+                if tasks::has(ctx, RESET_TASK) {
+                    tasks::remove(ctx, RESET_TASK);
+                }
+            }
+            BallInHandEffect::ResetInstructionAfter(delay) => {
+                let message = message.clone();
+                tasks::add_with(
+                    ctx,
+                    RESET_TASK,
+                    TaskOptions::delayed(delay),
+                    move |ctx, _task| {
+                        message.hide(ctx);
+                        PandaTaskStatus::Done
+                    },
+                );
+            }
+            BallInHandEffect::RemoveGrabSelectionHighlight(id) => {
+                remove_highlight(ctx, &id, HIGHLIGHT_TASK)
+            }
+            BallInHandEffect::AddGrabSelectionHighlight(id) => {
+                let nodes = ball_nodes(ctx, &id);
+                tasks::remove(ctx, &nodes.shadow_task);
+                add_highlight_animation(ctx, HIGHLIGHT_TASK, &nodes);
+                scale_up(ctx, nodes.pos);
+            }
+            BallInHandEffect::MoveFixation(pos) => move_fixation(ctx, pos),
+            BallInHandEffect::AddTransparentBall => {
+                let id = lock(shared)
+                    .logic
+                    .grabbed_ball
+                    .clone()
+                    .expect("AttributeError: grabbed ball");
+                let trans = add_transparent_ball(ctx, &id);
+                let old = lock(shared).trans_ball.replace(trans);
+                if let Some(old) = old {
+                    old.remove_node(ctx.world());
+                }
+            }
+            BallInHandEffect::RemoveTransparentBall => {
+                let mut trans = lock(shared).trans_ball.take();
+                remove_transparent_ball(ctx, &mut trans);
+            }
+            BallInHandEffect::MoveGrabbedBall { x, y } => {
+                let nodes = grabbed_nodes(ctx, shared);
+                let world = ctx.world();
+                nodes.pos.set_x(world, x as f32);
+                nodes.pos.set_y(world, y as f32);
+                nodes.shadow.set_x(world, x as f32);
+                nodes.shadow.set_y(world, y as f32);
+            }
+            BallInHandEffect::CommitPlacement(id) => commit_placement(ctx, &id),
+            BallInHandEffect::RestoreRenderState(id) => {
+                ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+                    scene.balls()[id.as_str()]
+                        .set_render_state_as_object_state(ctx.world())
+                        .unwrap_or_else(|e| panic!("{e}"))
+                })
+                .expect("the scene is not registered");
+            }
+            BallInHandEffect::ChangeModeToLast { .. } => change_to_last_mode(ctx),
+        }
+    }
+}
+
+/// `ball_in_hand_task`.
+fn ball_in_hand_task(
+    ctx: &mut Ctx,
+    shared: &Mutex<BallInHandShared>,
+    message: &InstructionMessage,
+    keymap: &KeymapHandle,
+) -> PandaTaskStatus {
+    let constraints = game(ctx).shot_constraints();
+    let mut km = BallInHandKeymap {
+        quit: keymap.get(Action::quit),
+        ball_in_hand: keymap
+            .index(Action::ball_in_hand)
+            .unwrap_or_else(|e| panic!("{e}")),
+        next: keymap.index(Action::next).unwrap_or_else(|e| panic!("{e}")),
+    };
+
+    // `cam.move_fixation_via_mouse()` comes after the two early returns.
+    let active = km.ball_in_hand && constraints.ball_in_hand != BallInHandOptions::NONE;
+    let (fixation, balls, grabbed_node_pos) = if active {
+        move_fixation_via_mouse(ctx);
+        let fixation = fixation_pos(ctx);
+        let balls = snapshot_balls(ctx);
+        // The node of the ball the frame works on: the one that is grabbed, or
+        // the one that becomes grabbed in this frame.
+        let (picking, grabbed) = {
+            let s = lock(shared);
+            (s.logic.picking, s.logic.grabbed_ball.clone())
+        };
+        let id = match picking {
+            Some(BallInHandPicking::Ball) => {
+                BallInHandLogic::find_closest_ball(&balls, &constraints, fixation)
+                    .map(|b| b.id.clone())
+            }
+            Some(BallInHandPicking::Placement) => grabbed,
+            None => None,
+        };
+        let pos = match id {
+            Some(id) => {
+                let nodes = ball_nodes(ctx, &id);
+                let p = nodes.pos.get_pos(ctx.world());
+                [f64::from(p.x), f64::from(p.y), f64::from(p.z)]
+            }
+            None => [0.0; 3],
+        };
+        (fixation, balls, pos)
+    } else {
+        ([0.0; 3], Vec::new(), [0.0; 3])
+    };
+
+    let result = lock(shared).logic.ball_in_hand_task(BallInHandFrame {
+        keymap: &mut km,
+        fixation,
+        balls: &balls,
+        grabbed_node_pos,
+        constraints: &constraints,
+    });
+    let (status, effects) = result.unwrap_or_else(|e| panic!("{e}"));
+
+    keymap.set(Action::next, km.next);
+    apply(ctx, shared, message, effects);
+    match status {
+        TaskStatus::Cont => PandaTaskStatus::Cont,
+        TaskStatus::Done => PandaTaskStatus::Done,
+    }
+}
+
+impl BaseMode for BallInHandMode {
+    fn base(&self) -> &ModeBase {
+        &self.base
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        ctx.global().mouse.mode(MouseMode::RELATIVE);
+
+        self.base
+            .register_keymap_event(ctx, "escape", Action::quit, true);
+        self.base
+            .register_keymap_event(ctx, "g", Action::ball_in_hand, true);
+        self.base
+            .register_keymap_event(ctx, "g-up", Action::ball_in_hand, false);
+        self.base
+            .register_keymap_event(ctx, "mouse1-up", Action::next, true);
+
+        let constraints = game(ctx).shot_constraints();
+        let ids: Vec<String> = snapshot_balls(ctx).into_iter().map(|b| b.id).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let first = lock(&self.shared)
+            .logic
+            .enter(&constraints, &ids)
+            .unwrap_or_else(|e| panic!("{e}"));
+        apply(ctx, &self.shared, &self.message, vec![first]);
+
+        let (shared, message, keymap) = (
+            Arc::clone(&self.shared),
+            self.message.clone(),
+            self.base.keymap(),
+        );
+        tasks::add(ctx, "ball_in_hand_task", move |ctx, _task| {
+            ball_in_hand_task(ctx, &shared, &message, &keymap)
+        });
+        let keymap = self.base.keymap();
+        add_shared_task(ctx, keymap);
+    }
+
+    fn exit(&mut self, ctx: &mut Ctx, args: ModeArgs) {
+        let success = args.take::<BallInHandExit>().is_some_and(|a| a.success);
+        tasks::remove(ctx, "ball_in_hand_task");
+        tasks::remove(ctx, "shared_task");
+
+        let effects = lock(&self.shared).logic.exit(success);
+        apply(ctx, &self.shared, &self.message, effects);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
 }

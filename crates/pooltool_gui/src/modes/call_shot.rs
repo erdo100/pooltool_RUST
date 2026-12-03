@@ -5,17 +5,53 @@
 //! to the fixation); the choice lands in `ShotConstraints::ball_call` and
 //! `pocket_call`.
 //!
-//! The selection logic is a pure state machine ([`CallShotMode`]): each frame
+//! The selection logic is a pure state machine ([`CallShotLogic`]): each frame
 //! the caller passes a [`CallShotFrame`] (keymap, fixation position, ball
 //! snapshots) and gets back the [`CallShotEffect`]s Python performed as side
-//! effects (text overlays, highlights, mode change). The scene graph, task
-//! manager and mode manager are G11/G12 territory and consume the effects.
+//! effects (text overlays, highlights, mode change). [`CallShotMode`] is the
+//! `BaseMode` around it: it registers the events and tasks, reads the scene,
+//! the camera and the game for the frame and carries out the effects.
 //!
-//! PREWORK(G14): needs G12: `BaseMode` / `Mode::call_shot`, keymap registration
-//! (`escape` quit, `c`/`c-up` call_shot, `mouse1-up` -> `"next"`), `tasks`
-//! hookup and `change_mode(last_mode)`; needs G11: `BallRender` nodes for the
-//! highlight animation and the transparent ball.
+//! This file also holds what the three modes of package G14 share: the game
+//! seam ([`GameAccess`], [`GameHandle`]), the instruction message
+//! ([`InstructionMessage`]), the highlight and ghost ball helpers and the
+//! snapshots of the scene.
+//!
+//! # What differs from Python
+//!
+//! * **`Global.game` is a seam.** `Global.game` is a `Box<dyn Ruleset>`, which
+//!   cannot be a slot of `Global`; the modes read and write it through the
+//!   trait [`GameAccess`], which G16 implements over its `with_game` and
+//!   registers as a [`GameHandle`] slot. Without a handle a mode panics like
+//!   `None.shot_constraints` raises.
+//! * **Replaced instruction messages are destroyed.** Python hides the old
+//!   `TextOverlay` and leaks it; the port destroys its nodes (nothing visible
+//!   changes). A message that is replaced by an identical one (call shot builds
+//!   a new "not required" overlay every frame) is left as it is.
+//! * **Python crashes are panics** (`AssertionError`, `AttributeError`,
+//!   `KeyError` of the tasks), as in the other modes.
 
+use std::any::Any;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use bevy::math::Vec3;
+
+use super::datatypes::{
+    BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task, change_mode, last_mode,
+};
+use crate::action::Action;
+use crate::camera::Camera;
+use crate::mouse::MouseMode;
+use crate::objects::ball::render::shadow_update_task;
+use crate::objects::datatypes::Render;
+use crate::panda::lerp::{self, Blend, Interval, IntervalId};
+use crate::panda::loader::load_model;
+use crate::panda::nodepath::{NodePath, Transparency};
+use crate::panda::task::TaskStatus as PandaTaskStatus;
+use crate::panda::Ctx;
+use crate::scene::SceneController;
+use crate::tasks;
+use crate::utils::gui::{TextOverlay, TextOverlayOptions};
 use pooltool::constants::{MotionState, is_on_table};
 use pooltool::error::{Error, Result};
 use pooltool::objects::table::components::Pocket;
@@ -153,9 +189,9 @@ pub struct CallShotFrame<'a> {
     pub player_name: &'a str,
 }
 
-/// `CallShotMode` without the scene graph.
+/// `CallShotLogic` without the scene graph.
 #[derive(Debug, Clone, Default)]
-pub struct CallShotMode {
+pub struct CallShotLogic {
     /// `self.picking` (`None` before `enter`).
     pub picking: Option<Picking>,
     /// `self.closest_ball` (the ball id).
@@ -168,10 +204,10 @@ pub struct CallShotMode {
     pub head_raise: f64,
 }
 
-impl CallShotMode {
+impl CallShotLogic {
     /// `__init__`.
     pub fn new() -> Self {
-        CallShotMode::default()
+        CallShotLogic::default()
     }
 
     /// `enter`: resets the selection and returns the first message. The caller
@@ -353,4 +389,619 @@ pub fn highlight_animation(t: f64) -> (f64, f64, f64) {
 
 fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+// ---------------------------------------------------------------------------
+// The seam to `Global.game`
+// ---------------------------------------------------------------------------
+
+/// What the modes of G14 use of `Global.game`.
+///
+/// G16 implements it over the ruleset it keeps (`with_game`) and registers it
+/// with `ctx.global().register(GameHandle(Arc::new(..)))`. The methods take
+/// `&self`: the implementation locks whatever it keeps.
+pub trait GameAccess: Send + Sync {
+    /// `Global.game.shot_constraints` (a copy).
+    fn shot_constraints(&self) -> ShotConstraints;
+
+    /// `Global.game.shot_constraints.ball_call = ball_id`.
+    fn set_ball_call(&self, ball_id: Option<String>);
+
+    /// `Global.game.shot_constraints.pocket_call = pocket_id`.
+    fn set_pocket_call(&self, pocket_id: Option<String>);
+
+    /// `Global.game.active_player.name`.
+    fn active_player_name(&self) -> String;
+
+    /// `Global.game.active_player.can_cue`.
+    fn active_player_can_cue(&self) -> Vec<String>;
+
+    /// `Global.game.log.add_msg(msg, sentiment=sentiment)`.
+    fn log_add_msg(&self, msg: &str, sentiment: &str);
+}
+
+/// The slot of `Global` that holds the game seam.
+#[derive(Clone)]
+pub struct GameHandle(pub Arc<dyn GameAccess>);
+
+/// `Global.game`. Panics without a registered [`GameHandle`] (Python:
+/// `AttributeError` on `None`).
+pub fn game(ctx: &mut Ctx) -> Arc<dyn GameAccess> {
+    ctx.global()
+        .get::<GameHandle>()
+        .map(|h| Arc::clone(&h.0))
+        .expect("Global.game has not been registered")
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn fail(e: impl std::fmt::Display) -> ! {
+    panic!("{e}")
+}
+
+// ---------------------------------------------------------------------------
+// The instruction message
+// ---------------------------------------------------------------------------
+
+/// `self.instruction_message`: the `TextOverlay` at the top of the screen, or
+/// none. Clones share the message (the delayed `reset_instruction` task of ball
+/// in hand holds one).
+#[derive(Clone, Default)]
+pub struct InstructionMessage(Arc<Mutex<Option<(TextOverlay, OverlayMessage)>>>);
+
+impl InstructionMessage {
+    /// Hides the current message (if any) and shows `message`:
+    /// `TextOverlay(title, frame_color, title_pos, text_fg, text_scale).show()`.
+    pub fn show(&self, ctx: &mut Ctx, message: OverlayMessage) {
+        let mut slot = lock(&self.0);
+        if let Some((_, current)) = slot.as_ref()
+            && *current == message
+        {
+            // Identical to what is on the screen.
+            return;
+        }
+        if let Some((overlay, _)) = slot.take() {
+            discard(ctx, overlay);
+        }
+        let world = ctx.world();
+        let overlay = TextOverlay::new(
+            world,
+            TextOverlayOptions {
+                title: message.title.to_string(),
+                frame_color: OverlayMessage::FRAME_COLOR.map(|v| v as f32),
+                title_pos: Vec3::new(
+                    OverlayMessage::TITLE_POS[0] as f32,
+                    OverlayMessage::TITLE_POS[1] as f32,
+                    OverlayMessage::TITLE_POS[2] as f32,
+                ),
+                text_fg: message.text_fg.map(|v| v as f32),
+                text_scale: OverlayMessage::TEXT_SCALE as f32,
+                ..Default::default()
+            },
+        );
+        overlay.show(world);
+        *slot = Some((overlay, message));
+    }
+
+    /// `instruction_message.hide()` (and, for ball in hand, `title.destroy()`);
+    /// the message is gone afterwards.
+    pub fn hide(&self, ctx: &mut Ctx) {
+        if let Some((overlay, _)) = lock(&self.0).take() {
+            discard(ctx, overlay);
+        }
+    }
+
+    /// The message on the screen.
+    pub fn current(&self) -> Option<OverlayMessage> {
+        lock(&self.0).as_ref().map(|(_, m)| *m)
+    }
+
+    /// The overlay on the screen.
+    pub fn overlay(&self) -> Option<TextOverlay> {
+        lock(&self.0).as_ref().map(|(o, _)| *o)
+    }
+}
+
+fn discard(ctx: &mut Ctx, overlay: TextOverlay) {
+    let world = ctx.world();
+    overlay.hide(world);
+    overlay.title_menu_backdrop.destroy(world);
+    overlay.title_menu.destroy(world);
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots of the scene and the camera
+// ---------------------------------------------------------------------------
+
+/// The nodes and numbers of a ball the highlights work on.
+#[derive(Debug, Clone)]
+pub struct BallNodes {
+    /// `get_node("pos")`.
+    pub pos: NodePath,
+    /// `get_node("shadow")`.
+    pub shadow: NodePath,
+    /// `get_node("sphere")`.
+    pub sphere: NodePath,
+    /// `ball.params.R`.
+    pub radius: f64,
+    /// `_shadow_task_name()`.
+    pub shadow_task: String,
+}
+
+/// The nodes of the scene ball `id` (`KeyError` when there is none).
+pub fn ball_nodes(ctx: &mut Ctx, id: &str) -> BallNodes {
+    let g = ctx.global();
+    let scene = g
+        .get::<SceneController>()
+        .expect("the scene is not registered");
+    let ball = scene
+        .balls()
+        .get(id)
+        .unwrap_or_else(|| fail(format!("KeyError: '{id}'")));
+    let nodes = ball.nodes();
+    BallNodes {
+        pos: nodes["pos"],
+        shadow: nodes["shadow"],
+        sphere: nodes["sphere"],
+        radius: ball.ball().params.R,
+        shadow_task: ball.shadow_task_name(),
+    }
+}
+
+/// `self.scene.balls` as the selection logic sees it (`_ball.state.rvw[0]`,
+/// `_ball.state.s`, `_ball.params.R`), in dict order.
+pub fn snapshot_balls(ctx: &mut Ctx) -> Vec<BallInfo> {
+    let g = ctx.global();
+    let scene = g
+        .get::<SceneController>()
+        .expect("the scene is not registered");
+    scene
+        .balls()
+        .values()
+        .map(|b| {
+            let ball = b.ball();
+            BallInfo {
+                id: ball.id.clone(),
+                pos: ball.state.rvw[0],
+                state: ball.state.s,
+                radius: ball.params.R,
+            }
+        })
+        .collect()
+}
+
+/// `self.scene.multisystem.active.table.pockets.values()`.
+pub fn snapshot_pockets(ctx: &mut Ctx) -> Vec<Pocket> {
+    let g = ctx.global();
+    let scene = g
+        .get::<SceneController>()
+        .expect("the scene is not registered");
+    scene
+        .multisystem
+        .active()
+        .unwrap_or_else(|e| fail(e))
+        .table
+        .pockets
+        .values()
+        .cloned()
+        .collect()
+}
+
+/// `cam.fixation.getPos()`.
+pub fn fixation_pos(ctx: &mut Ctx) -> [f64; 3] {
+    let fixation = ctx
+        .global()
+        .get::<Camera>()
+        .expect("the camera is not registered")
+        .fixation;
+    let p = fixation.get_pos(ctx.world());
+    [f64::from(p.x), f64::from(p.y), f64::from(p.z)]
+}
+
+/// `cam.move_fixation_via_mouse()`.
+pub fn move_fixation_via_mouse(ctx: &mut Ctx) {
+    ctx.slot_scope::<Camera, _>(|ctx, cam| {
+        cam.move_fixation_via_mouse(ctx).unwrap_or_else(|e| fail(e))
+    })
+    .expect("the camera is not registered");
+}
+
+/// `cam.move_fixation(pos)`.
+pub fn move_fixation(ctx: &mut Ctx, pos: [f64; 3]) {
+    ctx.slot_scope::<Camera, _>(|ctx, cam| {
+        cam.move_fixation(ctx.world(), pos)
+            .unwrap_or_else(|e| fail(e))
+    })
+    .expect("the camera is not registered");
+}
+
+/// `cam.rotate(theta=cam.theta + delta)`.
+fn rotate_theta(ctx: &mut Ctx, delta: f64) {
+    ctx.slot_scope::<Camera, _>(|ctx, cam| {
+        let theta = cam.theta(ctx.world()) + delta;
+        cam.rotate(ctx.world(), None, Some(theta))
+            .unwrap_or_else(|e| fail(e))
+    })
+    .expect("the camera is not registered");
+}
+
+/// The mode to go back to: `Global.mode_mgr.last_mode`. `change_mode(None)` is
+/// an `AssertionError` in Python.
+pub fn change_to_last_mode(ctx: &mut Ctx) {
+    let last = last_mode(ctx).expect("AssertionError: assert mode in Mode");
+    change_mode(ctx, last, ModeArgs::none(), ModeArgs::none());
+}
+
+// ---------------------------------------------------------------------------
+// Highlights and the ghost ball (shared by the three modes)
+// ---------------------------------------------------------------------------
+
+/// `node.setScale(node.getScale() * ball_highlight["ball_factor"])`.
+pub fn scale_up(ctx: &mut Ctx, pos: NodePath) {
+    let world = ctx.world();
+    let s = pos.get_scale(world) * BALL_HIGHLIGHT.ball_factor as f32;
+    pos.set_scale(world, s);
+}
+
+/// `node.setScale(node.getScale() / ball_highlight["ball_factor"])`.
+pub fn scale_down(ctx: &mut Ctx, pos: NodePath) {
+    let world = ctx.world();
+    let s = pos.get_scale(world) / BALL_HIGHLIGHT.ball_factor as f32;
+    pos.set_scale(world, s);
+}
+
+/// The highlight animation task (`*_highlight_animation`): the ball bobs and
+/// the shadow follows.
+pub fn add_highlight_animation(ctx: &mut Ctx, task_name: &str, nodes: &BallNodes) {
+    let (pos, shadow) = (nodes.pos, nodes.shadow);
+    tasks::add(ctx, task_name, move |ctx, task| {
+        let (height, alpha, scale) = highlight_animation(task.time);
+        let world = ctx.world();
+        pos.set_z(world, height as f32);
+        shadow.set_alpha_scale(world, alpha as f32);
+        shadow.set_scale_all(world, scale as f32);
+        PandaTaskStatus::Cont
+    });
+}
+
+/// `remove_ball_highlight()` / `remove_grab_selection_highlight()`: undo the
+/// scale and the shadow, put the ball back where its state is, stop the
+/// animation and start the shadow task again.
+pub fn remove_highlight(ctx: &mut Ctx, id: &str, task_name: &str) {
+    let nodes = ball_nodes(ctx, id);
+    scale_down(ctx, nodes.pos);
+    let world = ctx.world();
+    nodes.shadow.set_alpha_scale(world, 1.0);
+    nodes.shadow.set_scale_all(world, 1.0);
+    ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+        scene.balls()[id]
+            .set_render_state_as_object_state(ctx.world())
+            .unwrap_or_else(|e| fail(e))
+    })
+    .expect("the scene is not registered");
+    tasks::remove(ctx, task_name);
+
+    let (pos, shadow, r) = (nodes.pos, nodes.shadow, nodes.radius);
+    tasks::add(ctx, &nodes.shadow_task, move |ctx, _task| {
+        shadow_update_task(ctx.world(), pos, shadow, r)
+    });
+}
+
+/// `add_transparent_ball()`: a copy of the ball's model at 40 % alpha under
+/// the table node, where the ball is now.
+pub fn add_transparent_ball(ctx: &mut Ctx, id: &str) -> NodePath {
+    let path = {
+        let g = ctx.global();
+        let scene = g
+            .get::<SceneController>()
+            .expect("the scene is not registered");
+        scene.balls()[id].model_path().unwrap_or_else(|e| fail(e))
+    };
+    let nodes = ball_nodes(ctx, id);
+    let render = ctx.global().render;
+    let world = ctx.world();
+    let table = render.find(world, "scene").find(world, "table");
+    let trans = load_model(world, &path).unwrap_or_else(|e| fail(e));
+    trans.reparent_to(world, table);
+    trans.set_transparency(world, Transparency::Alpha);
+    trans.set_alpha_scale(world, 0.4);
+    let pos = nodes.pos.get_pos(world);
+    trans.set_pos(world, pos);
+    let hpr = nodes.sphere.get_hpr(world);
+    trans.set_hpr(world, hpr);
+    trans
+}
+
+/// `remove_transparent_ball()`.
+pub fn remove_transparent_ball(ctx: &mut Ctx, ball: &mut Option<NodePath>) {
+    if let Some(node) = ball.take() {
+        node.remove_node(ctx.world());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mode
+// ---------------------------------------------------------------------------
+
+/// `CallShotMode.default_keymap`.
+pub const DEFAULT_KEYMAP: &[(Action, bool)] = &[
+    (Action::quit, false),
+    (Action::call_shot, true),
+    (Action::next, false),
+];
+
+/// The name of the highlight animation task.
+pub const HIGHLIGHT_TASK: &str = "call_shot_ball_highlight_animation";
+
+#[derive(Default)]
+struct CallShotShared {
+    logic: CallShotLogic,
+    /// `self.trans_ball`.
+    trans_ball: Option<NodePath>,
+    /// `self.ball_highlight_sequence` (`None` is the empty `Parallel()`).
+    sequence: Option<IntervalId>,
+}
+
+/// `CallShotMode`.
+pub struct CallShotMode {
+    base: ModeBase,
+    shared: Arc<Mutex<CallShotShared>>,
+    message: InstructionMessage,
+}
+
+impl CallShotMode {
+    pub fn new(_ctx: &mut Ctx) -> Self {
+        Self {
+            base: ModeBase::new(Mode::call_shot, DEFAULT_KEYMAP).expect("non-empty keymap"),
+            shared: Arc::default(),
+            message: InstructionMessage::default(),
+        }
+    }
+
+    /// The factory for `all_modes`.
+    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
+        Box::new(Self::new(ctx))
+    }
+
+    /// `self.picking`.
+    pub fn picking(&self) -> Option<Picking> {
+        lock(&self.shared).logic.picking
+    }
+
+    /// `self.closest_ball` (the id).
+    pub fn closest_ball(&self) -> Option<String> {
+        lock(&self.shared).logic.closest_ball.clone()
+    }
+
+    /// `self.closest_pocket` (the id).
+    pub fn closest_pocket(&self) -> Option<String> {
+        lock(&self.shared).logic.closest_pocket.clone()
+    }
+
+    /// `self.instruction_message`.
+    pub fn instruction_message(&self) -> &InstructionMessage {
+        &self.message
+    }
+
+    /// `self.trans_ball`.
+    pub fn trans_ball(&self) -> Option<NodePath> {
+        lock(&self.shared).trans_ball
+    }
+}
+
+/// Carries out the effects of the logic, in order. The locks are not held
+/// while a mode change runs.
+fn apply(
+    ctx: &mut Ctx,
+    shared: &Mutex<CallShotShared>,
+    message: &InstructionMessage,
+    effects: Vec<CallShotEffect>,
+) {
+    for effect in effects {
+        match effect {
+            CallShotEffect::ShowMessage(m) => message.show(ctx, m),
+            CallShotEffect::HideMessage => message.hide(ctx),
+            CallShotEffect::RemoveBallHighlight(id) => remove_highlight(ctx, &id, HIGHLIGHT_TASK),
+            CallShotEffect::AddBallHighlight(id) => {
+                // add_transparent_ball(); trans_ball.hide()
+                let trans = add_transparent_ball(ctx, &id);
+                trans.hide(ctx.world());
+                let old = lock(shared).trans_ball.replace(trans);
+                if let Some(old) = old {
+                    old.remove_node(ctx.world());
+                }
+
+                let nodes = ball_nodes(ctx, &id);
+                tasks::remove(ctx, &nodes.shadow_task);
+                add_highlight_animation(ctx, HIGHLIGHT_TASK, &nodes);
+                scale_up(ctx, nodes.pos);
+            }
+            CallShotEffect::ShowTransBall => {
+                let trans = lock(shared).trans_ball;
+                // `self.trans_ball.show()`: `None` is an `AttributeError`.
+                trans
+                    .unwrap_or_else(|| {
+                        fail("AttributeError: 'NoneType' object has no attribute 'show'")
+                    })
+                    .show(ctx.world());
+            }
+            CallShotEffect::MoveBallHighlight { to_x, to_y } => {
+                let id = lock(shared)
+                    .logic
+                    .closest_ball
+                    .clone()
+                    .expect("closest ball");
+                let nodes = ball_nodes(ctx, &id);
+                move_ball_highlight(ctx, shared, &nodes, to_x, to_y);
+            }
+            CallShotEffect::LogNeutral(msg) => game(ctx).log_add_msg(&msg, "neutral"),
+            CallShotEffect::ChangeModeToLast => change_to_last_mode(ctx),
+        }
+    }
+}
+
+/// `move_ball_highlight()`: the highlighted ball and its shadow glide to the
+/// pocket in 0.07 s.
+fn move_ball_highlight(
+    ctx: &mut Ctx,
+    shared: &Mutex<CallShotShared>,
+    nodes: &BallNodes,
+    to_x: f64,
+    to_y: f64,
+) {
+    if let Some(old) = lock(shared).sequence.take() {
+        lerp::pause(ctx, old);
+        ctx.runtime().intervals.remove(old);
+    }
+    let world = ctx.world();
+    let mut children = Vec::new();
+    for node in [nodes.pos, nodes.shadow] {
+        let from_x = f64::from(node.get_x(world));
+        children.push(Interval::lerp_func(
+            move |ctx, v| node.set_x(ctx.world(), v as f32),
+            from_x,
+            to_x,
+            HIGHLIGHT_MOVE_DURATION,
+            Blend::EaseInOut,
+        ));
+        let from_y = f64::from(node.get_y(world));
+        children.push(Interval::lerp_func(
+            move |ctx, v| node.set_y(ctx.world(), v as f32),
+            from_y,
+            to_y,
+            HIGHLIGHT_MOVE_DURATION,
+            Blend::EaseInOut,
+        ));
+    }
+    let id = ctx.runtime().intervals.add(Interval::parallel(children));
+    lock(shared).sequence = Some(id);
+    lerp::start(ctx, id);
+}
+
+/// `call_shot_task`.
+fn call_shot_task(
+    ctx: &mut Ctx,
+    shared: &Mutex<CallShotShared>,
+    message: &InstructionMessage,
+    keymap: &KeymapHandle,
+) -> PandaTaskStatus {
+    let game = game(ctx);
+    let mut constraints = game.shot_constraints();
+    let before = (constraints.ball_call.clone(), constraints.pocket_call.clone());
+    let mut km = CallShotKeymap {
+        quit: keymap.get(Action::quit),
+        call_shot: keymap.index(Action::call_shot).unwrap_or_else(|e| fail(e)),
+        next: keymap.index(Action::next).unwrap_or_else(|e| fail(e)),
+    };
+
+    // `cam.move_fixation_via_mouse()` comes after the two early returns.
+    let selecting = km.call_shot && constraints.call_shot;
+    let (fixation, balls, pockets) = if selecting {
+        move_fixation_via_mouse(ctx);
+        (
+            fixation_pos(ctx),
+            snapshot_balls(ctx),
+            snapshot_pockets(ctx),
+        )
+    } else {
+        ([0.0; 3], Vec::new(), Vec::new())
+    };
+    let player_name = if selecting {
+        game.active_player_name()
+    } else {
+        String::new()
+    };
+
+    let result = lock(shared).logic.call_shot_task(CallShotFrame {
+        keymap: &mut km,
+        fixation,
+        balls: &balls,
+        pockets: &pockets,
+        constraints: &mut constraints,
+        player_name: &player_name,
+    });
+    let (status, effects) = result.unwrap_or_else(|e| fail(e));
+
+    keymap.set(Action::next, km.next);
+    if constraints.ball_call != before.0 {
+        game.set_ball_call(constraints.ball_call.clone());
+    }
+    if constraints.pocket_call != before.1 {
+        game.set_pocket_call(constraints.pocket_call.clone());
+    }
+
+    apply(ctx, shared, message, effects);
+    match status {
+        TaskStatus::Cont => PandaTaskStatus::Cont,
+        TaskStatus::Done => PandaTaskStatus::Done,
+    }
+}
+
+impl BaseMode for CallShotMode {
+    fn base(&self) -> &ModeBase {
+        &self.base
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        lock(&self.shared).sequence = None;
+
+        ctx.global().mouse.mode(MouseMode::RELATIVE);
+
+        let head_raise = lock(&self.shared).logic.head_raise;
+        rotate_theta(ctx, head_raise);
+
+        self.base
+            .register_keymap_event(ctx, "escape", Action::quit, true);
+        self.base
+            .register_keymap_event(ctx, "c", Action::call_shot, true);
+        self.base
+            .register_keymap_event(ctx, "c-up", Action::call_shot, false);
+        self.base
+            .register_keymap_event(ctx, "mouse1-up", Action::next, true);
+
+        let constraints = game(ctx).shot_constraints();
+        let first = lock(&self.shared).logic.enter(&constraints);
+        apply(ctx, &self.shared, &self.message, vec![first]);
+
+        let (shared, message, keymap) = (
+            Arc::clone(&self.shared),
+            self.message.clone(),
+            self.base.keymap(),
+        );
+        tasks::add(ctx, "call_shot_task", move |ctx, _task| {
+            call_shot_task(ctx, &shared, &message, &keymap)
+        });
+        let keymap = self.base.keymap();
+        add_shared_task(ctx, keymap);
+    }
+
+    fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        tasks::remove(ctx, "call_shot_task");
+        tasks::remove(ctx, "shared_task");
+
+        let effects = lock(&self.shared).logic.exit();
+        let (highlights, rest): (Vec<_>, Vec<_>) = effects
+            .into_iter()
+            .partition(|e| matches!(e, CallShotEffect::RemoveBallHighlight(_)));
+        apply(ctx, &self.shared, &self.message, highlights);
+
+        let mut trans = lock(&self.shared).trans_ball.take();
+        remove_transparent_ball(ctx, &mut trans);
+        if let Some(sequence) = lock(&self.shared).sequence.take() {
+            lerp::pause(ctx, sequence);
+            ctx.runtime().intervals.remove(sequence);
+        }
+
+        // Clean up instruction message if it exists
+        apply(ctx, &self.shared, &self.message, rest);
+
+        let head_raise = lock(&self.shared).logic.head_raise;
+        rotate_theta(ctx, -head_raise);
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
