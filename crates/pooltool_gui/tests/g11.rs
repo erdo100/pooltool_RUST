@@ -59,7 +59,7 @@ use pooltool_gui::panda::clock::{Clock, ClockMode};
 use pooltool_gui::panda::loader::LoaderPlugin;
 use pooltool_gui::panda::text::FontPool;
 use pooltool_gui::panda::{Ctx, PandaRuntime, PandaRuntimePlugin};
-use pooltool_gui::playback::{CueStroke, StrokeEntry};
+use pooltool_gui::playback::{CueStroke, HookId, StrokeEntry};
 use pooltool_gui::playback::{
     IntervalState, PlaybackState, ShotPlayback, ShotTree, TreeClock, to_ticks,
 };
@@ -428,6 +428,162 @@ fn unsimulated_system_gives_empty_histories() {
 }
 
 // ---------------------------------------------------------------------------
+// tests/ani/test_off_table.py, case by case
+// ---------------------------------------------------------------------------
+
+/// `fast`: clears the rail entirely and lands on the floor.
+fn fast() -> System {
+    fly_off(0.1, [-2.0, 0.3, 1.0], 0.2, [1.0, 2.0, 3.0])
+}
+
+/// `slow`: lands on the rail top and slides off its edge.
+fn slow() -> System {
+    fly_off(0.05, [-0.5, 0.0, 1.2], 0.05, [1.0, 2.0, 3.0])
+}
+
+/// `_render_history(shot)`: the history with the tail and the index where the tail starts.
+fn render_history(shot: &System) -> (BallHistory, usize) {
+    let ball = &shot.balls["cue"];
+    let crossing = off_table::crossing_event(shot, "cue").expect("a crossing");
+    let history = off_table::with_tail(
+        &continuize_ball(ball, 0.01).unwrap(),
+        &off_table::exit_state(crossing).unwrap(),
+        &ball.params,
+        &upstream_box(&shot.table),
+        0.01,
+    )
+    .unwrap();
+    let tail_start = history
+        .ts()
+        .iter()
+        .position(|t| *t >= crossing.time)
+        .unwrap();
+    (history, tail_start)
+}
+
+#[test]
+fn exit_state_is_the_airborne_state_at_the_crossing() {
+    let shot = fast();
+    let crossing = off_table::crossing_event(&shot, "cue").unwrap();
+    let exit = off_table::exit_state(crossing).unwrap();
+    let frozen = shot.balls["cue"].history.get(-1).unwrap();
+
+    assert_eq!(exit.t, crossing.time);
+    assert_eq!(exit.s, c::AIRBORNE);
+    assert_eq!(exit.rvw[0], frozen.rvw[0]);
+    assert!(exit.rvw[1][0] < 0.0);
+    assert_eq!(frozen.s, c::OFF_TABLE);
+    assert!(frozen.rvw[1].iter().all(|v| *v == 0.0));
+}
+
+#[test]
+fn tail_replaces_the_frozen_states() {
+    let shot = fast();
+    let continuized = continuize_ball(&shot.balls["cue"], 0.01).unwrap();
+    let (history, tail_start) = render_history(&shot);
+
+    assert!(continuized.ss().contains(&(c::OFF_TABLE as f64)));
+    assert!(!history.ss().contains(&(c::OFF_TABLE as f64)));
+    assert_eq!(
+        &history.rvws()[..tail_start],
+        &continuized.rvws()[..tail_start]
+    );
+    assert_eq!(&history.ts()[..tail_start], &continuized.ts()[..tail_start]);
+    assert!(history.ts().windows(2).all(|w| w[1] - w[0] > 0.0));
+}
+
+#[test]
+fn tail_moves_away_from_the_table_and_never_enters_it() {
+    for shot in [fast(), slow()] {
+        let r = shot.balls["cue"].params.R;
+        let box_ = upstream_box(&shot.table);
+        let (history, tail_start) = render_history(&shot);
+        let positions: Vec<[f64; 3]> = history.rvws()[tail_start..].iter().map(|s| s[0]).collect();
+
+        assert!(positions.windows(2).all(|w| w[1][0] - w[0][0] <= 0.0));
+        for [x, y, z] in positions {
+            let surface = if box_.contains(x, y) {
+                box_.top
+            } else {
+                box_.floor
+            };
+            assert!(z - r >= surface - 1e-9, "{x} {y} {z}");
+        }
+    }
+}
+
+#[test]
+fn fast_ball_clears_the_rail_and_bounces_on_the_floor() {
+    let shot = fast();
+    let r = shot.balls["cue"].params.R;
+    let (history, tail_start) = render_history(&shot);
+    let lowest = history.rvws()[tail_start..]
+        .iter()
+        .map(|s| s[0][2] - r)
+        .fold(f64::INFINITY, f64::min);
+
+    assert!((lowest - -0.708).abs() <= 1e-6 * 0.708, "{lowest}");
+    let last = history.rvws().last().unwrap()[0];
+    assert!(!upstream_box(&shot.table).contains(last[0], last[1]));
+}
+
+#[test]
+fn slow_ball_lands_on_the_rail_top_and_slides_off_it() {
+    let shot = slow();
+    let r = shot.balls["cue"].params.R;
+    let box_ = upstream_box(&shot.table);
+    let (history, tail_start) = render_history(&shot);
+    let positions: Vec<[f64; 3]> = history.rvws()[tail_start..].iter().map(|s| s[0]).collect();
+
+    let on_rail = positions
+        .iter()
+        .filter(|[x, y, z]| box_.contains(*x, *y) && (z - r - 0.047).abs() <= 1e-6 * 0.047)
+        .count();
+    assert!(on_rail > 1, "{on_rail}");
+
+    let [x, y, z] = *positions.last().unwrap();
+    assert!(!box_.contains(x, y));
+    assert!(z - r < 0.047);
+}
+
+#[test]
+fn resample_attaches_the_tail_and_the_crossing_time() {
+    let shot = fast();
+    let crossing = off_table::crossing_event(&shot, "cue").unwrap().time;
+
+    let mut render = SystemRender::from_system(&shot);
+    render
+        .resample_in(&upstream_box(&shot.table), 0.01)
+        .unwrap();
+    let ball_render = &render.balls["cue"];
+
+    assert_eq!(ball_render.left_table_at, Some(crossing));
+    let last = *ball_render.history.ts().last().unwrap();
+    assert!((last - (crossing + TAIL_DURATION)).abs() <= 1e-6 * (crossing + TAIL_DURATION));
+    assert_eq!(ball_render.quats.len(), ball_render.history.len());
+    assert_eq!(ball_render.shadow_zs.len(), ball_render.history.len());
+    assert!(!ball_render.history.ss().contains(&(c::OFF_TABLE as f64)));
+}
+
+#[test]
+fn resample_leaves_a_ball_on_the_table_alone() {
+    isolate();
+    let shot = simulate_copy(&System::example().unwrap(), &SimulateOptions::default()).unwrap();
+    let mut render = SystemRender::from_system(&shot);
+    render
+        .resample_in(&upstream_box(&shot.table), 0.01)
+        .unwrap();
+
+    for (ball_id, ball_render) in &render.balls {
+        assert_eq!(ball_render.left_table_at, None);
+        assert_eq!(
+            ball_render.history,
+            continuize_ball(&shot.balls[ball_id], 0.01).unwrap()
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Playback
 // ---------------------------------------------------------------------------
 
@@ -707,6 +863,349 @@ fn seeks_set_an_effect_and_destroy_does_not() {
     assert_eq!(pb.take_effect(), None);
     pb.destroy();
     assert_eq!(pb.take_effect(), None);
+}
+
+// ---------------------------------------------------------------------------
+// tests/ani/test_playback.py, case by case (the state table is `state_table`)
+// ---------------------------------------------------------------------------
+
+const DURATION: f64 = 1.0;
+
+/// The clock of the `advance` fixture: non-real-time, `DT` seconds per frame.
+fn frame_clock() -> Clock {
+    let mut clock = Clock::manual();
+    clock.set_mode(ClockMode::NonRealTime);
+    clock.set_dt(DT);
+    clock
+}
+
+/// `advance(frames)`: `clock.tick()` and the interval step, and `tick()` of the hooks
+/// when `fired` is given (`_run`).
+fn advance(pb: &mut ShotPlayback, clock: &mut Clock, frames: usize) {
+    for _ in 0..frames {
+        clock.tick();
+        pb.step_frame(clock.frame_time());
+    }
+}
+
+/// `_playback(loop)`: `ShotPlayback(Sequence(Wait(DURATION)), 0.0, 1.0, loop, {})`.
+fn plain_playback(loop_: bool) -> ShotPlayback {
+    ShotPlayback::new(ShotTree::new(0, 1000, 0.0), 0.0, 1.0, loop_, &[])
+}
+
+/// `pytest.approx(b)`: relative 1e-6, absolute 1e-12.
+fn approx(a: f64, b: f64) -> bool {
+    (a - b).abs() <= (1e-6 * b.abs()).max(1e-12)
+}
+
+#[test]
+fn starts_stopped_at_zero() {
+    let pb = plain_playback(false);
+    assert_eq!(pb.state(), PlaybackState::Stopped);
+    assert_eq!(pb.t(), 0.0);
+    assert_eq!(pb.duration(), DURATION);
+    assert!(!pb.finished());
+}
+
+#[test]
+fn play_advances_and_finishes() {
+    let mut clock = frame_clock();
+    let mut pb = plain_playback(false);
+    pb.play(clock.frame_time());
+    assert_eq!(pb.state(), PlaybackState::Playing);
+    advance(&mut pb, &mut clock, 5);
+    assert!(approx(pb.t(), 0.5), "{}", pb.t());
+    advance(&mut pb, &mut clock, 10);
+    assert!(pb.finished());
+    assert_eq!(pb.state(), PlaybackState::Finished);
+}
+
+#[test]
+fn looping_playback_never_finishes() {
+    let mut clock = frame_clock();
+    let mut pb = plain_playback(true);
+    pb.play(clock.frame_time());
+    advance(&mut pb, &mut clock, 25);
+    assert_eq!(pb.state(), PlaybackState::Playing);
+    assert!((0.0..DURATION).contains(&pb.t()), "{}", pb.t());
+}
+
+#[test]
+fn pause_freezes_time_and_resume_continues() {
+    let mut clock = frame_clock();
+    let mut pb = plain_playback(false);
+    pb.play(clock.frame_time());
+    advance(&mut pb, &mut clock, 3);
+    pb.pause();
+    let t = pb.t();
+    advance(&mut pb, &mut clock, 3);
+    assert_eq!(pb.t(), t);
+    pb.resume(clock.frame_time());
+    advance(&mut pb, &mut clock, 2);
+    assert!(approx(pb.t(), t + 2.0 * DT), "{}", pb.t());
+}
+
+const NOT_PLAYING: [PlaybackState; 3] = [
+    PlaybackState::Stopped,
+    PlaybackState::Paused,
+    PlaybackState::Finished,
+];
+
+#[test]
+fn seek_moves_time_when_not_playing() {
+    for start in NOT_PLAYING {
+        let mut clock = frame_clock();
+        let mut pb = bring_to(start, &mut clock, false);
+        pb.seek(clock.frame_time(), 0.5);
+        assert!(approx(pb.t(), 0.5), "{start:?}");
+        pb.step(clock.frame_time(), 0.2);
+        assert!(approx(pb.t(), 0.7), "{start:?}");
+    }
+}
+
+#[test]
+fn seek_clamps_to_tree() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Paused, &mut clock, false);
+    pb.seek(clock.frame_time(), -1.0);
+    assert_eq!(pb.t(), 0.0);
+    pb.seek(clock.frame_time(), 5.0);
+    assert_eq!(pb.t(), DURATION);
+}
+
+#[test]
+fn step_is_ignored_while_playing() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
+    let t = pb.t();
+    pb.step(clock.frame_time(), 0.5);
+    assert_eq!(pb.t(), t);
+}
+
+#[test]
+fn restart_moves_to_start() {
+    for start in [
+        PlaybackState::Playing,
+        PlaybackState::Paused,
+        PlaybackState::Finished,
+    ] {
+        let mut clock = frame_clock();
+        let mut pb = bring_to(start, &mut clock, false);
+        pb.restart(clock.frame_time());
+        assert_eq!(pb.t(), 0.0, "{start:?}");
+    }
+}
+
+#[test]
+fn play_from_stopped_starts_at_seeked_time() {
+    let mut clock = frame_clock();
+    let mut pb = plain_playback(false);
+    pb.seek(clock.frame_time(), 0.5);
+    pb.play(clock.frame_time());
+    advance(&mut pb, &mut clock, 1);
+    assert!(approx(pb.t(), 0.5 + DT), "{}", pb.t());
+}
+
+#[test]
+fn seek_right_after_play_is_honored() {
+    for start in [PlaybackState::Stopped, PlaybackState::Paused] {
+        let mut clock = frame_clock();
+        let mut pb = bring_to(start, &mut clock, false);
+        pb.play(clock.frame_time());
+        pb.seek(clock.frame_time(), 0.5);
+        advance(&mut pb, &mut clock, 1);
+        assert!(approx(pb.t(), 0.5 + DT), "{start:?}: {}", pb.t());
+    }
+}
+
+#[test]
+fn seek_while_playing_is_honored() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
+    pb.seek(clock.frame_time(), 0.5);
+    advance(&mut pb, &mut clock, 1);
+    assert!(approx(pb.t(), 0.5 + DT), "{}", pb.t());
+}
+
+#[test]
+fn restart_right_after_play_is_honored() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Paused, &mut clock, false);
+    pb.play(clock.frame_time());
+    pb.restart(clock.frame_time());
+    advance(&mut pb, &mut clock, 1);
+    assert!(approx(pb.t(), DT), "{}", pb.t());
+}
+
+#[test]
+fn play_after_finished_starts_over() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Finished, &mut clock, false);
+    pb.play(clock.frame_time());
+    advance(&mut pb, &mut clock, 1);
+    assert!(approx(pb.t(), DT), "{}", pb.t());
+}
+
+#[test]
+fn changing_loop_while_playing_keeps_time() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
+    let t = pb.t();
+    pb.set_loop(clock.frame_time(), true);
+    assert_eq!(pb.state(), PlaybackState::Playing);
+    assert!(approx(pb.t(), t), "{} vs {t}", pb.t());
+    advance(&mut pb, &mut clock, 20);
+    assert_eq!(pb.state(), PlaybackState::Playing);
+}
+
+#[test]
+fn destroy_returns_to_stopped() {
+    let mut clock = frame_clock();
+    let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
+    pb.destroy();
+    assert_eq!(pb.state(), PlaybackState::Stopped);
+}
+
+/// `_shot(speed, events)`: a stroke of 0.3 playback seconds, balls that move for 1.0, and
+/// a 0.5 buffer.
+fn shot(speed: f64, events: &[(usize, Vec<f64>)]) -> ShotPlayback {
+    let events: Vec<(usize, Vec<Event>)> = events
+        .iter()
+        .map(|(i, times)| (*i, times.iter().map(|t| null_event(*t, false)).collect()))
+        .collect();
+    let refs: Vec<(usize, &[Event])> = events.iter().map(|(i, e)| (*i, e.as_slice())).collect();
+    ShotPlayback::from_parts(ShotTree::new(300, 1300, 0.5), false, speed, &refs)
+}
+
+#[test]
+fn time_is_simulation_seconds_with_the_strike_at_zero() {
+    let pb = shot(2.0, &[]);
+    assert!(approx(pb.t(), -0.6));
+    assert!(approx(pb.start(), -0.6));
+    assert!(approx(pb.duration(), 3.0));
+    assert_eq!(pb.speed(), 2.0);
+}
+
+#[test]
+fn seek_round_trips_in_simulation_seconds() {
+    let mut pb = shot(2.0, &[]);
+    pb.seek(0.0, 0.0);
+    assert!(approx(pb.t(), 0.0));
+    pb.seek(0.0, 1.0);
+    assert!(approx(pb.t(), 1.0));
+    pb.step(0.0, -0.25);
+    assert!(approx(pb.t(), 0.75));
+    pb.seek(0.0, -5.0);
+    assert!(approx(pb.t(), pb.start()));
+    pb.seek(0.0, 50.0);
+    assert!(approx(pb.t(), pb.duration()));
+}
+
+#[test]
+fn restart_returns_to_the_start_of_the_stroke() {
+    let mut clock = frame_clock();
+    let mut pb = shot(2.0, &[]);
+    pb.play(clock.frame_time());
+    advance(&mut pb, &mut clock, 5);
+    pb.restart(clock.frame_time());
+    assert!(approx(pb.t(), pb.start()));
+}
+
+/// `_record(playback)`: every event, time and system index.
+fn record(pb: &mut ShotPlayback) -> HookId {
+    pb.add_hook(Box::new(|_| true))
+}
+
+/// `_run(playback, advance, frames)`: a frame, then `tick()` of the hooks; the events
+/// `(time, system)` that fired.
+fn run(pb: &mut ShotPlayback, clock: &mut Clock, frames: usize) -> Vec<(f64, usize)> {
+    let mut fired = Vec::new();
+    for _ in 0..frames {
+        advance(pb, clock, 1);
+        fired.extend(pb.tick().into_iter().map(|f| (f.event.time, f.index)));
+    }
+    fired
+}
+
+#[test]
+fn hooks_fire_once_per_event_in_time_order() {
+    let mut clock = frame_clock();
+    let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9]), (1, vec![0.5])]);
+    record(&mut pb);
+    pb.play(clock.frame_time());
+    let fired = run(&mut pb, &mut clock, 30);
+    assert!(pb.finished());
+    assert_eq!(fired, [(0.0, 0), (0.4, 0), (0.5, 1), (0.9, 0)]);
+}
+
+#[test]
+fn hooks_respect_the_filter() {
+    let mut clock = frame_clock();
+    let mut pb = shot(1.0, &[(0, vec![0.0, 0.4])]);
+    pb.add_hook(Box::new(|e| e.time > 0.1));
+    pb.play(clock.frame_time());
+    let fired = run(&mut pb, &mut clock, 30);
+    assert_eq!(fired, [(0.4, 0)]);
+}
+
+#[test]
+fn hooks_do_not_fire_on_seek_or_step() {
+    let mut clock = frame_clock();
+    let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9])]);
+    record(&mut pb);
+    pb.seek(clock.frame_time(), 0.5);
+    assert!(pb.tick().is_empty());
+    pb.step(clock.frame_time(), 0.3);
+    assert!(pb.tick().is_empty());
+    pb.play(clock.frame_time());
+    let fired = run(&mut pb, &mut clock, 30);
+    assert_eq!(fired, [(0.9, 0)]);
+}
+
+#[test]
+fn seek_while_playing_skips_the_passed_events() {
+    let mut clock = frame_clock();
+    let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9])]);
+    record(&mut pb);
+    pb.play(clock.frame_time());
+    let mut fired = run(&mut pb, &mut clock, 4);
+    pb.seek(clock.frame_time(), 0.8);
+    fired.extend(run(&mut pb, &mut clock, 30));
+    assert_eq!(fired, [(0.0, 0), (0.9, 0)]);
+}
+
+#[test]
+fn hooks_fire_again_on_each_loop() {
+    let mut clock = frame_clock();
+    let mut pb = shot(1.0, &[(0, vec![0.0, 0.9])]);
+    pb.set_loop(clock.frame_time(), true);
+    record(&mut pb);
+    pb.play(clock.frame_time());
+    let fired = run(&mut pb, &mut clock, 34);
+    assert_eq!(fired, [(0.0, 0), (0.9, 0), (0.0, 0), (0.9, 0)]);
+}
+
+#[test]
+fn hooks_scale_with_playback_speed() {
+    let mut clock = frame_clock();
+    let mut pb = shot(2.0, &[(0, vec![0.0, 0.4, 1.9])]);
+    record(&mut pb);
+    pb.play(clock.frame_time());
+    let mut fired = run(&mut pb, &mut clock, 6);
+    assert_eq!(
+        fired.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+        [0.0, 0.4]
+    );
+    fired.extend(run(&mut pb, &mut clock, 30));
+    assert_eq!(
+        fired.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+        [0.0, 0.4, 1.9]
+    );
+}
+
+#[test]
+fn null_events_are_events() {
+    assert_eq!(null_event(0.0, false).event_type, EventType::NONE);
 }
 
 // ---------------------------------------------------------------------------
