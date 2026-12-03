@@ -42,7 +42,13 @@ use pooltool::objects::table::components::LinearCushionSegment;
 use pooltool::ptmath::utils::unit_vector;
 use pooltool::system::datatypes::System;
 
-use crate::panda::NodePath;
+use crate::objects::datatypes::{Render, RenderError};
+use crate::panda::collide::{CollisionHandlerQueue, CollisionTraverser, set_ctrav};
+use crate::panda::task::TaskStatus;
+use crate::panda::{Ctx, NodePath};
+use crate::scene::SceneController;
+use crate::system::render::SystemRender;
+use crate::tasks;
 
 /// Prefix of the name of a cushion collision plane (`cushion_cplane_<id>`).
 pub const CUSHION_NODE_PREFIX: &str = "cushion_cplane_";
@@ -271,12 +277,19 @@ pub fn ball_min_theta(block: &BallBlock, nodes: &CueAvoidNodes) -> Result<f64> {
 /// At every step of `AimMode.aim_task` (and `ViewMode.view_task`) the mode
 /// compares the cue elevation with [`CueAvoid::min_theta`] and raises it when it
 /// is lower.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// The module singleton `cue_avoid` is a slot of [`Global`]: [`CueAvoid::install`]
+/// registers it, [`min_theta`] reads it, the free function [`init_collisions`]
+/// (`cue_avoid.init_collisions()`) rebuilds the collision setup of the scene, and
+/// [`collision_task`] is the task `cue_avoid.collision_task`.
+#[derive(Debug, Clone)]
 pub struct CueAvoid {
     /// `self.min_theta`, degrees; `0` at the start.
     pub min_theta: f64,
     /// `self.avoid_nodes`, set by [`CueAvoid::init_collisions`].
     pub avoid_nodes: Option<CueAvoidNodePaths>,
+    /// `self.collision_handler`, set by [`CueAvoid::init_collisions`].
+    pub collision_handler: Option<CollisionHandlerQueue>,
 }
 
 impl Default for CueAvoid {
@@ -291,23 +304,73 @@ impl CueAvoid {
         CueAvoid {
             min_theta: 0.0,
             avoid_nodes: None,
+            collision_handler: None,
+        }
+    }
+
+    /// Registers the singleton `cue_avoid` in `Global` (once; the instance outlives
+    /// scenes, like the module global does).
+    pub fn install(ctx: &mut Ctx) {
+        let mut global = ctx.global();
+        if global.get::<CueAvoid>().is_none() {
+            global.register(CueAvoid::new());
         }
     }
 
     /// `CueAvoid.init_collisions`: sets up the cue's collision segment, the ball
     /// capsules and the focus ball, and declares the frequently used nodes.
     ///
-    /// PREWORK(G13): needs G10 and G11: `visual.cue.init_collision_handling`,
-    /// `ball.init_collision(cue)`, `visual.cue.init_focus`, the node lookups and
-    /// the `CollisionTraverser`; nothing of it exists before they are merged. The
-    /// early return of `settings.gameplay.cue_collision == false` stays the first
-    /// line when it is written.
-    pub fn init_collisions(&mut self) {
-        // PREWORK(G13): needs G10, G11: see the doc comment.
+    /// Python reads the module globals `settings`, `visual` and `multisystem`; here
+    /// they are `scene.settings`, `scene` and `scene.multisystem`. Callers that hold
+    /// the scene slot out (inside `ctx.slot_scope::<SceneController, _>`) call this
+    /// method with their `scene`; everyone else calls [`init_collisions`].
+    ///
+    /// Errors: whatever the renders raise (`RenderError`), `AssertionError` for a
+    /// multisystem without an active system.
+    pub fn init_collisions(
+        &mut self,
+        ctx: &mut Ctx,
+        scene: &mut SceneController,
+    ) -> std::result::Result<(), RenderError> {
+        if !scene.settings.gameplay.cue_collision {
+            return Ok(());
+        }
+        let settings = scene.settings.clone();
+
+        // Global.base.cTrav = CollisionTraverser()
+        set_ctrav(ctx, CollisionTraverser::new());
+        let handler = CollisionHandlerQueue::new();
+        self.collision_handler = Some(handler.clone());
+
+        let cue = scene.multisystem.active().map_err(RenderError::Core)?.cue.clone();
+        let SystemRender { balls, cue: cue_render, .. } = scene.system_mut();
+        cue_render.init_collision_handling(ctx.world(), &handler, &settings)?;
+        for ball in balls.values_mut() {
+            ball.init_collision(ctx.world(), &cue)?;
+        }
+
+        // The stick needs a focus ball
+        if !cue_render.has_focus {
+            let ball = balls.get(&cue.cue_ball_id).ok_or_else(|| {
+                RenderError::Core(Error::Key(format!("'{}'", cue.cue_ball_id)))
+            })?;
+            cue_render.init_focus(ctx.world(), ball)?;
+        }
+
+        // Declare frequently used nodes
+        let render = ctx.global().render;
+        self.avoid_nodes = Some(CueAvoidNodePaths {
+            scene: render.find(ctx.world(), "scene"),
+            cue_collision_node: cue_render.get_node("cue_cseg")?,
+            cue_stick_model: cue_render.get_node("cue_stick_model")?,
+            cue_stick: cue_render.get_node("cue_stick")?,
+            cue_stick_focus: cue_render.get_node("cue_stick_focus")?,
+        });
+        Ok(())
     }
 
-    /// `CueAvoid.collision_task`: lays the cue's collision segment flat and sets
-    /// `min_theta` to the largest angle any entry of the handler queue asks for.
+    /// `CueAvoid.collision_task` on a list of entries: lays the cue's collision
+    /// segment flat and sets `min_theta` to the largest angle any entry asks for.
     ///
     /// `entries` are the entries of `collision_handler.entries` (the queue of the
     /// last traversal; G10's `panda::collide` fills it, sort 30 in the frame,
@@ -335,6 +398,30 @@ impl CueAvoid {
 
         self.min_theta = max_min_theta;
         Ok(())
+    }
+
+    /// The entries of `collision_handler.entries` as [`CollisionEntry`] values, the
+    /// points and normals in the space of the node `scene` (Python asks each entry for
+    /// `getSurfacePoint(scene)` and `get_surface_normal(scene)` when it processes it).
+    pub fn handler_entries(&self, world: &World) -> Result<Vec<CollisionEntry>> {
+        let paths = self.avoid_nodes.ok_or_else(|| {
+            Error::Attribute("'CueAvoid' object has no attribute 'avoid_nodes'".to_owned())
+        })?;
+        let handler = self.collision_handler.as_ref().ok_or_else(|| {
+            Error::Attribute("'CueAvoid' object has no attribute 'collision_handler'".to_owned())
+        })?;
+        Ok(handler
+            .entries()
+            .iter()
+            .map(|entry| CollisionEntry {
+                into_node_name: entry.into_node_name(world),
+                surface_point: entry.get_surface_point(world, paths.scene).map(widen),
+                surface_normal: entry
+                    .get_surface_normal(world, paths.scene)
+                    .map(widen)
+                    .unwrap_or([0.0; 3]),
+            })
+            .collect())
     }
 
     /// `CueAvoid.process_collision(entry)`.
@@ -444,6 +531,58 @@ impl CueAvoid {
             None => Err(Error::Assertion(String::new())),
         }
     }
+}
+
+/// The name of the task `tasks.add(cue_avoid.collision_task, "collision_task")`.
+pub const COLLISION_TASK: &str = "collision_task";
+
+/// `cue_avoid.min_theta` (`0` while the singleton has not been installed: Python's
+/// `CueAvoid()` starts at `0`).
+pub fn min_theta(ctx: &mut Ctx) -> f64 {
+    ctx.global()
+        .get::<CueAvoid>()
+        .map_or(0.0, |avoid| avoid.min_theta)
+}
+
+/// `cue_avoid.init_collisions()` for callers that do not hold the scene: takes the
+/// singleton and the scene out of `Global` for the call.
+///
+/// Panics (like Python raises) when the scene render fails.
+pub fn init_collisions(ctx: &mut Ctx) {
+    CueAvoid::install(ctx);
+    ctx.slot_scope::<CueAvoid, _>(|ctx, avoid| {
+        ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+            avoid
+                .init_collisions(ctx, scene)
+                .unwrap_or_else(|e| panic!("{e}"));
+        })
+        .expect("the scene (`visual`) has not been registered");
+    });
+}
+
+/// `tasks.add(cue_avoid.collision_task, "collision_task")`.
+pub fn add_collision_task(ctx: &mut Ctx) {
+    tasks::add(ctx, COLLISION_TASK, |ctx, _task| collision_task(ctx));
+}
+
+/// `cue_avoid.collision_task(task)`: one run of the task (always `task.cont`).
+pub fn collision_task(ctx: &mut Ctx) -> TaskStatus {
+    ctx.slot_scope::<CueAvoid, _>(|ctx, avoid| {
+        ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+            let entries = avoid
+                .handler_entries(ctx.world())
+                .unwrap_or_else(|e| panic!("{e}"));
+            let system = scene
+                .multisystem
+                .active()
+                .unwrap_or_else(|e| panic!("{e}"));
+            avoid
+                .collision_task(ctx.world(), &entries, system)
+                .unwrap_or_else(|e| panic!("{e}"));
+        })
+        .expect("the scene (`visual`) has not been registered");
+    });
+    TaskStatus::Cont
 }
 
 #[cfg(test)]

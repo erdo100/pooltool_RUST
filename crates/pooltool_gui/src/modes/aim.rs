@@ -1,31 +1,65 @@
 //! Port of pooltool/ani/modes/aim.py
 //!
-//! Aim mode. This file holds the part of `AimMode` that needs neither the mode
-//! machinery (G12: `BaseMode`, `ModeManager`) nor the scene (G11: `SceneController`,
-//! the cue render): the default keymap, the key registrations, and the arithmetic
-//! of `rotate`, `cue_avoidance`, `fix_cue_stick_to_camera`, `aim_apply_power`,
-//! `aim_elevate_cue` and `apply_english` as pure functions over plain numbers.
-//! The mode itself (`AimMode`, `enter`, `exit`, `aim_task`) wires them to the
-//! nodes once G11 and G12 are merged.
+//! Aim mode: [`AimMode`] with `enter`, `exit` and the task `aim_task`, and the pieces
+//! it shares with the view mode: the arithmetic of `rotate`, `cue_avoidance`,
+//! `fix_cue_stick_to_camera`, `aim_apply_power`, `aim_elevate_cue` and `apply_english`
+//! as pure functions over plain numbers (what the unit tests and `view.rs` use), and
+//! the glue the three modes of this package use on the scene, the camera, the HUD
+//! and the game ([`with_scene`], [`with_cam`], [`update_hud`], [`can_shoot`]).
 //!
-//! PREWORK(G13): needs G11, G12: `AimMode` (struct with `magnet_theta` and
-//! `magnet_threshold`, `enter`, `exit`, `aim_task`, `rotate`, `cue_avoidance`,
-//! `fix_cue_stick_to_camera`, `aim_apply_power`, `aim_elevate_cue`,
-//! `apply_english`, `_update_hud`) against `BaseMode`/`ModeManager` and
-//! `SceneController`. The pure functions below are what each of those methods
-//! computes; `view.rs` shares the three input steps (Python repeats the code line
-//! for line).
+//! # What differs from Python
+//!
+//! * **`magnet_theta`** is an attribute of the mode that its tasks change. The tasks are
+//!   closures that outlive the call that made them, so the attribute lives in a shared
+//!   [`AimState`] ([`AimMode::state`]); `magnet_threshold` is the constant
+//!   [`MAGNET_THRESHOLD`].
+//! * **The cue object is shared in Python** (`scene.cue` and the system's `Cue` are the
+//!   same object); here the cue render holds a copy ([`sync_cue_render`] puts the
+//!   multisystem's cue into it before the render's state is written to the nodes,
+//!   [`store_render_state`] reads the render's state back into the multisystem's cue).
+//! * **`Global.game.shot_constraints.can_shoot()`**: the game cannot sit in a slot of
+//!   `Global` (`Box<dyn Ruleset>` is not `Send + Sync`); its owner (G16, `animate.rs`)
+//!   installs a function with [`set_can_shoot_access`], like `hud::set_game_access`.
+//! * **The scene is a slot** (`visual`): everything that changes a mode happens after
+//!   the scene slot is given back, because the mode that is entered needs it
+//!   ([`TaskAction`]).
+//! * **`change_mode(Mode.view, enter_kwargs={"move_active": True})`**: `ViewMode.enter`
+//!   takes [`AimEnter`] (its `load_prev_cam`: everybody who returns to the view mode
+//!   sends that type), so `move_active` is applied to the keymap of the view mode
+//!   after the change (`enter` does nothing else with it, and the task that reads it
+//!   runs after this one).
+
+use std::any::Any;
+use std::cell::Cell;
+use std::fmt::Display;
+use std::sync::{Arc, Mutex};
 
 use pooltool::compat::python::{float_div, float_mod};
-use pooltool::error::Result;
+use pooltool::error::{Error, Result};
+use pooltool::objects::cue::datatypes::CueState;
 use pooltool::physics::utils::tip_contact_offset;
 use pooltool::ptmath::utils::norm2d;
 
+use super::datatypes::{
+    AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task, change_mode,
+    get_keymap, with_mgr,
+};
 use crate::action::Action;
+use crate::camera::Camera;
+use crate::collision;
 use crate::constants::{
     ELEVATE_SENSITIVITY, ENGLISH_SENSITIVITY, MAX_ELEVATE, MAX_ENGLISH, MAX_STROKE_SPEED,
     MIN_CAMERA, MIN_STROKE_SPEED, POWER_SENSITIVITY,
 };
+use crate::hud::Hud;
+use crate::mouse::MouseMode;
+use crate::objects::cue::render::StrokeRecording;
+use crate::objects::datatypes::Render;
+use crate::panda::Ctx;
+use crate::panda::task::TaskStatus;
+use crate::scene::SceneController;
+use crate::system::render::SystemRender;
+use crate::tasks;
 
 /// `AimMode.magnet_threshold` (and `ViewMode.magnet_threshold`): if the cue angle
 /// is within this many degrees of `cue_avoid.min_theta`, it sticks to `min_theta`.
@@ -252,6 +286,487 @@ pub fn english_follow_up(magnet_theta: bool, min_theta: f64, focus_r: f64) -> Op
     } else {
         None
     }
+}
+
+
+// ---------------------------------------------------------------------------------
+// Glue shared by the aim, view and stroke modes
+// ---------------------------------------------------------------------------------
+
+/// Python lets an exception end the task; so does a panic here (the harness of the
+/// tests turns it into the failure of the test).
+pub(crate) fn ok<T, E: Display>(result: std::result::Result<T, E>) -> T {
+    result.unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The scene (`visual`) with the slot given out for the call.
+///
+/// Anything that changes the mode (`change_mode`) must happen after this returns:
+/// the mode that is entered works on the scene slot too.
+pub(crate) fn with_scene<R>(
+    ctx: &mut Ctx,
+    f: impl FnOnce(&mut Ctx, &mut SceneController) -> R,
+) -> R {
+    ctx.slot_scope::<SceneController, _>(f)
+        .expect("the scene (`visual`) has not been registered")
+}
+
+/// The camera (`cam`) with the slot given out for the call.
+pub(crate) fn with_cam<R>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx, &mut Camera) -> R) -> R {
+    ctx.slot_scope::<Camera, _>(f)
+        .expect("the camera (`cam`) has not been registered")
+}
+
+/// `self.scene.multisystem.active.cue.set_state(...)`.
+pub(crate) fn set_cue_state(scene: &mut SceneController, state: CueState) {
+    ok(scene.multisystem.active_mut()).cue.set_state(state);
+}
+
+/// Puts the cue of the active system into the cue render. Python's render shares the
+/// `Cue` object with the system, so everything that was `set_state` on the system is
+/// there when the render writes its nodes.
+pub(crate) fn sync_cue_render(scene: &mut SceneController) {
+    let cue = ok(scene.multisystem.active()).cue.clone();
+    scene.system_mut().cue.set_cue(&cue);
+}
+
+/// `self.scene.cue.set_render_state_as_object_state()` after the cue of the system
+/// was changed: the nodes follow the cue's `phi`, `theta`, `a` and `b`.
+pub(crate) fn render_state_as_object_state(ctx: &mut Ctx, scene: &mut SceneController) {
+    sync_cue_render(scene);
+    ok(scene.system().cue.set_render_state_as_object_state(ctx.world()));
+}
+
+/// `self.scene.cue.set_object_state_as_render_state(skip_V0)`: the nodes' state is
+/// written into the cue of the active system.
+pub(crate) fn store_render_state(ctx: &mut Ctx, scene: &mut SceneController, skip_v0: bool) {
+    sync_cue_render(scene);
+    ok(scene
+        .system_mut()
+        .cue
+        .set_object_state_as_render_state(ctx.world(), skip_v0));
+    let cue = scene.system().cue.cue().clone();
+    ok(scene.multisystem.active_mut()).cue = cue;
+}
+
+/// `_update_hud()`: `hud.update_cue(system_cue, cue_ball)` for the active system.
+pub(crate) fn update_hud(ctx: &mut Ctx, scene: &SceneController) {
+    let system = ok(scene.multisystem.active());
+    let id = &system.cue.cue_ball_id;
+    let ball = system
+        .balls
+        .get(id)
+        .unwrap_or_else(|| panic!("KeyError: '{id}'"));
+    if let Some(result) =
+        ctx.slot_scope::<Hud, _>(|ctx, hud| hud.update_cue(ctx, &system.cue, Some(ball)))
+    {
+        ok(result);
+    }
+}
+
+/// How the modes ask `Global.game.shot_constraints.can_shoot()`: `None` while no
+/// game is attached.
+pub type CanShootAccess = fn() -> Option<bool>;
+
+thread_local! {
+    static CAN_SHOOT: Cell<Option<CanShootAccess>> = const { Cell::new(None) };
+}
+
+/// Installs the accessor of `Global.game.shot_constraints.can_shoot()` for this thread
+/// (the one that runs the GUI). The game (`Box<dyn Ruleset>`) cannot sit in a slot,
+/// so its owner, `animate.rs`, installs this next to `hud::set_game_access`.
+pub fn set_can_shoot_access(access: CanShootAccess) {
+    CAN_SHOOT.with(|a| a.set(Some(access)));
+}
+
+/// `Global.game.shot_constraints.can_shoot()`. Python raises `AttributeError` for
+/// `None.shot_constraints` when there is no game.
+pub fn can_shoot() -> Result<bool> {
+    CAN_SHOOT
+        .with(|a| a.get())
+        .and_then(|access| access())
+        .ok_or_else(|| {
+            Error::Attribute("'NoneType' object has no attribute 'shot_constraints'".to_string())
+        })
+}
+
+fn can_shoot_or_panic() -> bool {
+    ok(can_shoot())
+}
+
+// ---------------------------------------------------------------------------------
+// AimMode
+// ---------------------------------------------------------------------------------
+
+/// What the tasks of the aim mode share with the mode: `self.magnet_theta` (the cue
+/// sticks to `cue_avoid.min_theta`; true at the start).
+#[derive(Debug, Clone)]
+pub struct AimState(Arc<Mutex<bool>>);
+
+impl AimState {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(true)))
+    }
+
+    /// `self.magnet_theta`.
+    pub fn magnet_theta(&self) -> bool {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// `self.magnet_theta = value`.
+    pub fn set_magnet_theta(&self, value: bool) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = value;
+    }
+}
+
+/// `AimMode`.
+pub struct AimMode {
+    base: ModeBase,
+    state: AimState,
+}
+
+impl AimMode {
+    /// `AimMode(scene)`: `magnet_theta = True`, `magnet_threshold = 0.2`.
+    pub fn new(_ctx: &mut Ctx) -> Self {
+        Self {
+            base: ModeBase::new(Mode::aim, DEFAULT_KEYMAP).expect("non-empty keymap"),
+            state: AimState::new(),
+        }
+    }
+
+    /// The factory for `all_modes`.
+    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
+        Box::new(Self::new(ctx))
+    }
+
+    /// `self.magnet_theta` and its setter.
+    pub fn state(&self) -> &AimState {
+        &self.state
+    }
+}
+
+impl BaseMode for AimMode {
+    fn base(&self) -> &ModeBase {
+        &self.base
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, args: ModeArgs) {
+        let AimEnter { load_prev_cam } = args.take::<AimEnter>().unwrap_or_default();
+        ctx.global().mouse.mode(MouseMode::RELATIVE);
+
+        let cue_collision = with_scene(ctx, |ctx, scene| {
+            let cue_ball_id = ok(scene.multisystem.active()).cue.cue_ball_id.clone();
+            if !scene.cue().has_focus {
+                let SystemRender { balls, cue, .. } = scene.system_mut();
+                let ball = balls
+                    .get(&cue_ball_id)
+                    .unwrap_or_else(|| panic!("KeyError: '{cue_ball_id}'"));
+                ok(cue.init_focus(ctx.world(), ball));
+            } else {
+                ok(scene.cue().match_ball_position(ctx.world()));
+            }
+
+            ok(scene.cue().show(ctx.world()));
+            ok(scene.cue().get_node("cue_stick")).set_x(ctx.world(), 0.0);
+
+            // Fixate the camera onto the cueing ball
+            let ball = scene
+                .balls()
+                .get(&cue_ball_id)
+                .unwrap_or_else(|| panic!("KeyError: '{cue_ball_id}'"));
+            let pos = ok(ball.get_node("pos")).get_pos(ctx.world());
+            with_cam(ctx, |ctx, cam| {
+                ok(cam.move_fixation(
+                    ctx.world(),
+                    [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)],
+                ));
+                if load_prev_cam {
+                    ok(cam.load_saved_state(ctx.world(), Mode::aim.value(), false));
+                }
+            });
+            scene.settings.gameplay.cue_collision
+        });
+
+        for (event, action, value) in KEY_EVENTS {
+            self.base
+                .register_keymap_event(ctx, event, *action, *value);
+        }
+
+        if cue_collision {
+            collision::add_collision_task(ctx);
+        }
+
+        let keymap = self.base.keymap();
+        let state = self.state.clone();
+        tasks::add(ctx, "aim_task", move |ctx, _task| {
+            aim_task(ctx, &keymap, &state)
+        });
+        add_shared_task(ctx, self.base.keymap());
+    }
+
+    fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        tasks::remove(ctx, "aim_task");
+        tasks::remove(ctx, "shared_task");
+
+        // `if settings.gameplay.cue_collision`: the task only exists with the setting.
+        tasks::remove(ctx, collision::COLLISION_TASK);
+
+        with_cam(ctx, |ctx, cam| {
+            ok(cam.store_state(ctx.world(), Mode::aim.value(), true));
+        });
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// `AimMode.aim_task`.
+fn aim_task(ctx: &mut Ctx, keymap: &KeymapHandle, state: &AimState) -> TaskStatus {
+    if keymap.get(Action::view) {
+        change_mode(ctx, Mode::view, ModeArgs::none(), ModeArgs::none());
+        // `enter_kwargs={"move_active": True}`: see the module docs.
+        get_keymap(ctx).set(Action::move_, true);
+        return TaskStatus::Done;
+    } else if keymap.get(Action::stroke) {
+        change_mode(ctx, Mode::stroke, ModeArgs::none(), ModeArgs::none());
+    } else if keymap.get(Action::pick_ball) {
+        change_mode(ctx, Mode::pick_ball, ModeArgs::none(), ModeArgs::none());
+    } else if keymap.get(Action::call_shot) {
+        change_mode(ctx, Mode::call_shot, ModeArgs::none(), ModeArgs::none());
+    } else if keymap.get(Action::ball_in_hand) {
+        change_mode(ctx, Mode::ball_in_hand, ModeArgs::none(), ModeArgs::none());
+    } else if keymap.get(Action::zoom) {
+        with_cam(ctx, |ctx, cam| ok(cam.zoom_via_mouse(ctx)));
+    } else if keymap.get(Action::adjust_head) {
+        with_cam(ctx, |ctx, cam| ok(cam.rotate_via_mouse(ctx, false, true)));
+        cue_avoidance(ctx, state);
+    } else if keymap.get(Action::elevation) {
+        aim_elevate_cue(ctx, state);
+    } else if keymap.get(Action::english) {
+        apply_english(ctx, state);
+    } else if keymap.get(Action::power) {
+        aim_apply_power(ctx);
+    } else if keymap.get(Action::exec_shot) {
+        keymap.set(Action::exec_shot, false);
+        if can_shoot_or_panic() {
+            with_mgr(ctx, |m| m.mode_stroked_from = Some(Mode::aim));
+            with_scene(ctx, |ctx, scene| {
+                store_render_state(ctx, scene, true);
+                scene.record_stroke(StrokeRecording::default());
+                ok(ok(scene.multisystem.active_mut()).strike(CueState::default()));
+            });
+            change_mode(ctx, Mode::calculate, ModeArgs::none(), ModeArgs::none());
+        }
+    } else if keymap.get(Action::prev_shot) {
+        keymap.set(Action::prev_shot, false);
+        let switched = with_scene(ctx, |ctx, scene| {
+            if scene.multisystem.len() > 1 {
+                let index = scene
+                    .multisystem
+                    .active_index
+                    .expect("TypeError: unsupported operand type(s) for -: 'NoneType' and 'int'");
+                ok(scene.switch_to_shot(ctx, index - 1));
+                update_hud(ctx, scene);
+                true
+            } else {
+                false
+            }
+        });
+        if switched {
+            change_mode(ctx, Mode::shot, ModeArgs::none(), ModeArgs::none());
+            return TaskStatus::Done;
+        }
+    } else {
+        rotate(ctx, keymap, state);
+    }
+
+    TaskStatus::Cont
+}
+
+/// `AimMode.rotate`.
+fn rotate(ctx: &mut Ctx, keymap: &KeymapHandle, state: &AimState) {
+    let fine_control = keymap.get(Action::fine_control);
+    let step = keyboard_rotation(fine_control);
+    with_cam(ctx, |ctx, cam| {
+        if keymap.get(Action::rotate_cue_left) {
+            let phi = cam.phi(ctx.world()) + step;
+            ok(cam.rotate(ctx.world(), Some(phi), None));
+        } else if keymap.get(Action::rotate_cue_right) {
+            let phi = cam.phi(ctx.world()) - step;
+            ok(cam.rotate(ctx.world(), Some(phi), None));
+        } else {
+            ok(cam.rotate_via_mouse(ctx, fine_control, false));
+        }
+    });
+    fix_cue_stick_to_camera(ctx);
+    cue_avoidance(ctx, state);
+}
+
+/// `AimMode.cue_avoidance`.
+fn cue_avoidance(ctx: &mut Ctx, state: &AimState) {
+    let min_theta = collision::min_theta(ctx);
+    let magnet_theta = state.magnet_theta();
+    with_scene(ctx, |ctx, scene| {
+        with_cam(ctx, |ctx, cam| {
+            let render_theta = ok(scene.system().cue.get_render_state(ctx.world())).theta;
+            let step =
+                cue_avoidance_step(render_theta, min_theta, magnet_theta, cam.theta(ctx.world()));
+
+            if let Some(theta) = step.set_cue_theta {
+                set_cue_state(
+                    scene,
+                    CueState {
+                        theta: Some(theta),
+                        ..Default::default()
+                    },
+                );
+                render_state_as_object_state(ctx, scene);
+                update_hud(ctx, scene);
+            }
+
+            if let Some(theta) = step.rotate_camera_theta {
+                ok(cam.rotate(ctx.world(), None, Some(theta)));
+            }
+        });
+    });
+}
+
+/// `AimMode.fix_cue_stick_to_camera`.
+fn fix_cue_stick_to_camera(ctx: &mut Ctx) {
+    let fixation_h = with_cam(ctx, |ctx, cam| f64::from(cam.fixation.get_h(ctx.world())));
+    let phi = ok(phi_from_fixation(fixation_h));
+    with_scene(ctx, |ctx, scene| {
+        set_cue_state(
+            scene,
+            CueState {
+                phi: Some(phi),
+                ..Default::default()
+            },
+        );
+        render_state_as_object_state(ctx, scene);
+    });
+}
+
+/// `AimMode.aim_apply_power`.
+fn aim_apply_power(ctx: &mut Ctx) {
+    with_scene(ctx, |ctx, scene| {
+        let dy = ctx
+            .global()
+            .mouse
+            .with_touch(|mouse| f64::from(mouse.get_dy()));
+        let v0 = power_step(ok(scene.multisystem.active()).cue.V0, dy);
+        set_cue_state(
+            scene,
+            CueState {
+                V0: Some(v0),
+                ..Default::default()
+            },
+        );
+        update_hud(ctx, scene);
+    });
+}
+
+/// `AimMode.aim_elevate_cue`.
+fn aim_elevate_cue(ctx: &mut Ctx, state: &AimState) {
+    let min_theta = collision::min_theta(ctx);
+    with_scene(ctx, |ctx, scene| {
+        let cue = ok(scene.cue().get_node("cue_stick_focus"));
+        let dy = ctx
+            .global()
+            .mouse
+            .with_touch(|mouse| f64::from(mouse.get_dy()));
+
+        let old_elevation = -f64::from(cue.get_r(ctx.world()));
+        let step = elevate_step(old_elevation, dy, min_theta);
+        // user set theta to minimum value, resume cushion tracking, or the user
+        // modified theta, so it no longer tracks the cushion
+        state.set_magnet_theta(step.magnet_theta);
+        let new_elevation = step.new_elevation;
+
+        cue.set_r(ctx.world(), (-new_elevation) as f32);
+
+        with_cam(ctx, |ctx, cam| {
+            if cam.theta(ctx.world()) < (new_elevation + MIN_CAMERA) {
+                ok(cam.rotate(ctx.world(), None, Some(new_elevation + MIN_CAMERA)));
+            }
+        });
+
+        set_cue_state(
+            scene,
+            CueState {
+                theta: Some(new_elevation),
+                ..Default::default()
+            },
+        );
+        update_hud(ctx, scene);
+    });
+}
+
+/// `AimMode.apply_english`.
+fn apply_english(ctx: &mut Ctx, state: &AimState) {
+    let min_theta = collision::min_theta(ctx);
+    let magnet_theta = state.magnet_theta();
+    with_scene(ctx, |ctx, scene| {
+        let (dx, dy) = ctx
+            .global()
+            .mouse
+            .with_touch(|mouse| (f64::from(mouse.get_dx()), f64::from(mouse.get_dy())));
+
+        let cue = ok(scene.cue().get_node("cue_stick"));
+        let cue_focus = ok(scene.cue().get_node("cue_stick_focus"));
+
+        let system_cue = &ok(scene.multisystem.active()).cue;
+        let tip_radius = system_cue.specs.tip_radius;
+        let ball_radius = scene
+            .balls()
+            .get(&system_cue.cue_ball_id)
+            .unwrap_or_else(|| panic!("KeyError: '{}'", system_cue.cue_ball_id))
+            .ball()
+            .params
+            .R;
+
+        let world = ctx.world();
+        let step = ok(english_step(
+            f64::from(cue.get_y(world)),
+            f64::from(cue.get_z(world)),
+            dx,
+            dy,
+            ball_radius,
+            tip_radius,
+        ));
+        cue.set_y(world, step.new_y as f32);
+        cue.set_z(world, step.new_z as f32);
+
+        // if application of english increases min_theta beyond current elevation,
+        // increase elevation
+        if let Some(r) = english_follow_up(
+            magnet_theta,
+            min_theta,
+            f64::from(cue_focus.get_r(ctx.world())),
+        ) {
+            cue_focus.set_r(ctx.world(), r as f32);
+        }
+
+        let new_theta = -f64::from(cue_focus.get_r(ctx.world())) + MIN_CAMERA;
+        with_cam(ctx, |ctx, cam| {
+            if cam.theta(ctx.world()) < new_theta {
+                ok(cam.rotate(ctx.world(), None, Some(new_theta)));
+            }
+        });
+
+        let theta = -f64::from(cue_focus.get_r(ctx.world()));
+        set_cue_state(
+            scene,
+            CueState {
+                a: Some(step.contact_point_offset[0]),
+                b: Some(step.contact_point_offset[1]),
+                theta: Some(theta),
+                ..Default::default()
+            },
+        );
+        update_hud(ctx, scene);
+    });
 }
 
 #[cfg(test)]
