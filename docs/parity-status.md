@@ -120,8 +120,8 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 | P02 | look-parity fix: menus (frame bevels, widget tasks, scissors on geometry and mouse regions) | `tests/p02.rs` | 3 | none |
 | P05 | leftovers: Panda's non-real-time clock arithmetic, widget tasks at start-up, the chain `simulation` without a thread for the three delayed traces | `tests/p05.rs` | 5 | `g11/playback.json` (2 x 2600 frame times) |
 | P09 | a window the system will not resize (maximized): no ask-and-answer loop, sizes in step, mouse and aspect2d follow (deviations D14, D15) | `tests/p09.rs` | 5 | none |
-| P11 | the window keeps its aspect ratio while the border is dragged: `WM_SIZING` subclass on Windows, `contentAspectRatio` on macOS, pooltool's snap after the drag elsewhere (deviation D17) | `tests/p11.rs` | 1 | none |
 | P10 | readable menus: a check mark box, a normal dropdown (popup below or above, keys, wheel, Escape), a bolder font in fields (deviation D16; look-parity M-2 to M-5 are documented deviations) | `tests/p10.rs` | 4 | none |
+| P11 | the window keeps its aspect ratio while the border is dragged: `WM_SIZING` subclass on Windows, `contentAspectRatio` on macOS, pooltool's snap after the drag elsewhere (deviation D17) | `tests/p11.rs` | 1 | none |
 
 The unit tests inside `crates/pooltool_gui/src` add 128 tests.
 
