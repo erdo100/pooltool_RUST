@@ -12,6 +12,8 @@ use super::datatypes::{BaseMode, Mode, ModeArgs, ModeBase, Overlay};
 use crate::action::Action;
 use crate::mouse::MouseMode;
 use crate::panda::Ctx;
+use crate::panda::gui2d::{OnscreenText, OnscreenTextOptions, TextStyle};
+use crate::utils::gui::custom_onscreen_text;
 
 /// `GameOverMode.default_keymap`.
 pub const DEFAULT_KEYMAP: &[(Action, bool)] = &[(Action::quit, false)];
@@ -92,6 +94,8 @@ pub struct GameOverMode {
     pub game_over_menu: Option<Overlay>,
     /// `self.text`: the shown texts (`del` in `exit`).
     pub text: Vec<StatText>,
+    /// The onscreen texts built from `text`.
+    pub texts: Vec<OnscreenText>,
 }
 
 impl GameOverMode {
@@ -100,6 +104,7 @@ impl GameOverMode {
             base: ModeBase::new(Mode::game_over, DEFAULT_KEYMAP).expect("non-empty keymap"),
             game_over_menu: None,
             text: Vec::new(),
+            texts: Vec::new(),
         }
     }
 
@@ -118,9 +123,24 @@ impl GameOverMode {
         overlay.show(ctx);
         self.game_over_menu = Some(overlay);
 
-        // PREWORK(G12): needs G05 (`utils::gui::custom_onscreen_text`): one text
-        // per entry of `layout.texts` with style 1, fg (1, 1, 1, 1), shadow
-        // (0, 0, 0, 0.5), at `pos` and `scale`.
+        // One text per entry of `layout.texts` with style 1, fg (1, 1, 1, 1),
+        // shadow (0, 0, 0, 0.5), at `pos` and `scale`.
+        for entry in &layout.texts {
+            let text = custom_onscreen_text(
+                ctx.world(),
+                None,
+                OnscreenTextOptions {
+                    text: entry.text.clone(),
+                    style: TextStyle::Plain,
+                    fg: Some([1.0, 1.0, 1.0, 1.0]),
+                    shadow: Some([0.0, 0.0, 0.0, 0.5]),
+                    pos: (entry.pos[0], entry.pos[1]),
+                    scale: Some((entry.scale, entry.scale)),
+                    ..Default::default()
+                },
+            );
+            self.texts.push(text);
+        }
         self.text = layout.texts;
     }
 }
@@ -142,7 +162,9 @@ impl BaseMode for GameOverMode {
         if let Some(mut menu) = self.game_over_menu.take() {
             menu.hide(ctx);
         }
-        // PREWORK(G12): needs G05: `text.hide()` for every text.
+        for text in self.texts.drain(..) {
+            text.np.hide(ctx.world());
+        }
         self.text.clear();
     }
 

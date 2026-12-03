@@ -5,8 +5,8 @@
 //! starts a game (`enter-game`), the mouse wheel scrolls the menu by one page.
 //!
 //! The menus themselves are package G07. Everything the mode needs from them is
-//! the trait [`MenuBackend`]; [`PreworkMenuBackend`] stands in until G07 is
-//! merged.
+//! the trait [`MenuBackend`]; [`RegistryMenuBackend`] forwards to the registry
+//! of G07.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -15,8 +15,11 @@ use bevy::app::AppExit;
 
 use super::datatypes::{BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task};
 use crate::action::Action;
+use crate::menu::_datatypes::MenuElement;
+use crate::menu::MenuRegistry;
 use crate::mouse::MouseMode;
 use crate::panda::Ctx;
+use crate::panda::directgui::scroll::slider_get_page_size;
 use crate::panda::messenger;
 use crate::panda::task::TaskStatus;
 use crate::tasks;
@@ -31,10 +34,6 @@ pub const DEFAULT_KEYMAP: &[(Action, bool)] = &[
 ];
 
 /// What the menu mode uses of `MenuRegistry` and the menu elements.
-///
-/// PREWORK(G12): needs G07 (`menu::MenuRegistry`, `MenuInput`): the real agent
-/// implements this trait over the registry (a one-to-one forwarding) and makes
-/// it the default of [`MenuMode::factory`].
 pub trait MenuBackend: Send + Sync {
     /// `MenuRegistry.get_current_menu()`: the name of the current menu.
     fn current_menu(&self, ctx: &mut Ctx) -> Option<String>;
@@ -55,23 +54,51 @@ pub trait MenuBackend: Send + Sync {
     fn scroll_pages(&self, ctx: &mut Ctx, pages: i32);
 }
 
-/// The stand-in for the menus of G07: no menu exists.
-pub struct PreworkMenuBackend;
+/// The backend over the menu registry of G07 (a one-to-one forwarding).
+pub struct RegistryMenuBackend;
 
-impl MenuBackend for PreworkMenuBackend {
-    fn current_menu(&self, _ctx: &mut Ctx) -> Option<String> {
-        None
+impl MenuBackend for RegistryMenuBackend {
+    fn current_menu(&self, ctx: &mut Ctx) -> Option<String> {
+        MenuRegistry::get_current_menu(ctx.world()).map(|m| m.name().to_string())
     }
 
-    fn show_menu(&self, _ctx: &mut Ctx, _name: &str) {}
-
-    fn hide_all(&self, _ctx: &mut Ctx) {}
-
-    fn unfocus_input(&self, _ctx: &mut Ctx) -> bool {
-        false
+    fn show_menu(&self, ctx: &mut Ctx, name: &str) {
+        MenuRegistry::show_menu(ctx, name).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    fn scroll_pages(&self, _ctx: &mut Ctx, _pages: i32) {}
+    fn hide_all(&self, ctx: &mut Ctx) {
+        MenuRegistry::hide_all(ctx);
+    }
+
+    fn unfocus_input(&self, ctx: &mut Ctx) -> bool {
+        let world = ctx.world();
+        let Some(menu) = MenuRegistry::get_current_menu(world) else {
+            return false;
+        };
+        let input = menu.base().elements.elements.iter().find_map(|e| match e {
+            MenuElement::Input(input) if input.has_focus() => Some(input.clone()),
+            _ => None,
+        });
+        match input {
+            Some(input) => {
+                input.direct_entry.set_entry_focus(world, false);
+                input.reset_value(world);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn scroll_pages(&self, ctx: &mut Ctx, pages: i32) {
+        let world = ctx.world();
+        let Some(menu) = MenuRegistry::get_current_menu(world) else {
+            return;
+        };
+        let scroll_bar = menu.base().area.vertical_scroll(world);
+        let page_size = slider_get_page_size(world, scroll_bar.0);
+        let value = scroll_bar.get_scroll_value(world);
+        scroll_bar.set_scroll_value(world, value + pages as f32 * page_size);
+    }
 }
 
 /// `MenuMode`.
@@ -89,9 +116,8 @@ impl MenuMode {
     }
 
     /// The factory for `all_modes`.
-    /// PREWORK(G12): needs G07: pass the registry backend instead of the stand-in.
     pub fn factory(_ctx: &mut Ctx) -> Box<dyn BaseMode> {
-        Box::new(Self::new(Arc::new(PreworkMenuBackend)))
+        Box::new(Self::new(Arc::new(RegistryMenuBackend)))
     }
 }
 

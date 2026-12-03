@@ -41,9 +41,14 @@ use pooltool::str_enum;
 
 use crate::action::Action;
 use crate::panda::Ctx;
+use crate::panda::directgui::option_menu::{WITHIN, WITHOUT};
+use crate::panda::directgui::widget::{Command, Widget, WidgetOptions};
 use crate::panda::messenger;
 use crate::panda::task::TaskStatus;
+use crate::panda::text::assembler::Alignment;
 use crate::tasks;
+use crate::utils::gui::{TextOverlay, TextOverlayOptions};
+use bevy::math::Vec3;
 
 str_enum! {
     /// `Mode`: the modes of the game (`auto()` values: the lower-case names).
@@ -514,39 +519,49 @@ pub fn slot_button_specs(
     specs
 }
 
-/// `autils.TextOverlay` as the modes use it.
-///
-/// PREWORK(G12): needs G05 (`utils::gui::TextOverlay`, branch `pkg/G05` has
-/// `TextOverlay::new(world, TextOverlayOptions)`, `add_button`, `show`, `hide`):
-/// until it is merged this keeps only the arguments and the visible flag, so
-/// that the mode logic is complete and testable. The real agent replaces the
-/// bodies of the methods below and nothing else.
+/// `autils.TextOverlay` as the modes use it: the real overlay of G05 plus the
+/// slot buttons of `cam_load` and `cam_save`.
 #[derive(Debug, Clone)]
 pub struct Overlay {
     pub title: String,
     pub frame_color: [f32; 4],
     pub title_pos: [f32; 3],
+    overlay: TextOverlay,
     visible: bool,
     buttons: Vec<SlotButtonSpec>,
+    widgets: Vec<Widget>,
 }
 
 impl Overlay {
     /// `TextOverlay(title=..., frame_color=..., title_pos=...)`, hidden.
-    pub fn new(_ctx: &mut Ctx, title: &str, frame_color: [f32; 4], title_pos: [f32; 3]) -> Self {
+    pub fn new(ctx: &mut Ctx, title: &str, frame_color: [f32; 4], title_pos: [f32; 3]) -> Self {
+        let overlay = TextOverlay::new(
+            ctx.world(),
+            TextOverlayOptions {
+                title: title.to_string(),
+                frame_color,
+                title_pos: Vec3::from(title_pos),
+                ..Default::default()
+            },
+        );
         Self {
             title: title.to_string(),
             frame_color,
             title_pos,
+            overlay,
             visible: false,
             buttons: Vec::new(),
+            widgets: Vec::new(),
         }
     }
 
-    pub fn show(&mut self, _ctx: &mut Ctx) {
+    pub fn show(&mut self, ctx: &mut Ctx) {
+        self.overlay.show(ctx.world());
         self.visible = true;
     }
 
-    pub fn hide(&mut self, _ctx: &mut Ctx) {
+    pub fn hide(&mut self, ctx: &mut Ctx) {
+        self.overlay.hide(ctx.world());
         self.visible = false;
     }
 
@@ -554,23 +569,70 @@ impl Overlay {
         self.visible
     }
 
-    /// The camera slot buttons: `add_button(..)`, `setPos`, and the bindings
+    /// The real overlay (backdrop, title menu, title).
+    pub fn text_overlay(&self) -> &TextOverlay {
+        &self.overlay
+    }
+
+    /// The widgets of the slot buttons, in slot order.
+    pub fn button_widgets(&self) -> &[Widget] {
+        &self.widgets
+    }
+
+    /// The camera slot buttons: `add_button(text=(slot, slot, verb, slot),
+    /// command=lambda: None, scale=0.1, text_scale=0.6, frameSize=..,
+    /// frameColor=..)`, `setPos((x, 0, 0.25))`, and the bindings
     /// `button.bind(DGG.WITHIN, update_selection, extraArgs=[slot])` and
-    /// `DGG.WITHOUT` (-> `None`). `selection` is what those bindings write.
-    /// PREWORK(G12): needs G05: build the buttons and bind the events; the
-    /// bindings set `*selection` to `Some(slot)` and `None`.
+    /// `DGG.WITHOUT` (-> `None`); `selection` is what those bindings write.
+    ///
+    /// `TextOverlay.add_button` places the button at the next free place of the
+    /// overlay and the caller moves it with `setPos` at once; only the final
+    /// place is visible, so the button is built here in place.
     pub fn add_slot_buttons(
         &mut self,
-        _ctx: &mut Ctx,
+        ctx: &mut Ctx,
         specs: Vec<SlotButtonSpec>,
-        _selection: Arc<Mutex<Option<u32>>>,
+        selection: Arc<Mutex<Option<u32>>>,
     ) {
+        for spec in &specs {
+            let mut o = WidgetOptions::button();
+            o.text = Some(spec.text.iter().map(|s| Some(s.clone())).collect());
+            let noop: Command = Arc::new(|_, _| {});
+            o.command = Some(noop);
+            o.text_options.align = Some(Alignment::Center);
+            o.text_options.scale = Some((0.6, 0.6));
+            o.scale = Some(Vec3::splat(0.1));
+            o.frame_size = Some([-1.2, 1.2, -1.2, 1.2]);
+            o.frame_color = vec![spec.frame_color];
+            o.parent = Some(self.overlay.title_menu.0);
+            let button = Widget::new_button(ctx.world(), o);
+            button.set_pos(ctx.world(), Vec3::new(spec.x, 0.0, 0.25));
+
+            let slot = spec.slot;
+            let within = Arc::clone(&selection);
+            button.bind(
+                ctx.world(),
+                WITHIN,
+                Box::new(move |_, _| *lock_selection(&within) = Some(slot)),
+            );
+            let without = Arc::clone(&selection);
+            button.bind(
+                ctx.world(),
+                WITHOUT,
+                Box::new(move |_, _| *lock_selection(&without) = None),
+            );
+            self.widgets.push(button);
+        }
         self.buttons = specs;
     }
 
     pub fn buttons(&self) -> &[SlotButtonSpec] {
         &self.buttons
     }
+}
+
+fn lock_selection(m: &Mutex<Option<u32>>) -> std::sync::MutexGuard<'_, Option<u32>> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 #[cfg(test)]

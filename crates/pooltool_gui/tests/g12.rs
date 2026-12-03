@@ -695,23 +695,92 @@ fn game_over_builds_and_removes_its_screen() {
 // Needs the missing inputs
 // ---------------------------------------------------------------------------
 
-#[test]
-#[ignore = "prework: needs G07"]
-fn menu_mode_over_the_menu_registry() {
-    // MenuMode::factory over the real registry: main menu shown on enter,
-    // `n` in a focused entry starts the game (Q-GU15, trace menu_n_in_entry),
-    // escape quits (trace menu_escape_quit).
-    todo!("G07: replace PreworkMenuBackend");
+fn real_menu_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        bevy::asset::AssetPlugin::default(),
+        PandaRuntimePlugin,
+    ));
+    app.init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>();
+    app.init_resource::<pooltool_gui::panda::text::FontPool>();
+    app.insert_resource(TestLog(Log::default()));
+    with_ctx(&mut app, |ctx| {
+        ctx.global().register(ModeManager::new(vec![
+            (Mode::aim, aim_factory as ModeFactory),
+            (Mode::menu, MenuMode::factory),
+        ]));
+        init_modes(ctx);
+    });
+    app
 }
 
 #[test]
-#[ignore = "prework: needs G05"]
+fn menu_mode_over_the_menu_registry() {
+    // MenuMode::factory over the real registry: main menu shown on enter, the
+    // wheel scrolls the area by a page, escape quits (trace menu_escape_quit),
+    // `n` starts the game (Q-GU15, trace menu_n_in_entry).
+    use pooltool_gui::menu::MenuRegistry;
+    let mut app = real_menu_app();
+    with_ctx(&mut app, |ctx| {
+        tasks::register_event(ctx, "enter-game", |ctx, _| note(ctx, "enter-game"));
+        update_event_baseline(ctx);
+    });
+    change(&mut app, Mode::menu);
+    let name = MenuRegistry::get_current_menu(app.world()).map(|m| m.name());
+    assert_eq!(name, Some("main_menu"));
+
+    // Exit hides every menu.
+    change(&mut app, Mode::aim);
+    assert!(MenuRegistry::get_current_menu(app.world()).is_none());
+
+    // Back in the menu mode, `n` sends enter-game and ends the menu task.
+    change(&mut app, Mode::menu);
+    press(&mut app, "n");
+    app.update();
+    app.update();
+    let log = app.world().resource::<TestLog>().0.clone();
+    assert!(log.lock().unwrap().contains(&"enter-game".to_string()));
+    assert!(!with_ctx(&mut app, |c| tasks::has(c, "menu_task")));
+
+    // Escape with nothing focused quits the application.
+    change(&mut app, Mode::aim);
+    change(&mut app, Mode::menu);
+    assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+    press(&mut app, "escape");
+    app.update();
+    app.update();
+    assert!(!app.world().resource::<Messages<AppExit>>().is_empty());
+}
+
+#[test]
 fn slot_buttons_and_overlays_are_real_widgets() {
-    // The nine buttons of cam_save/cam_load with their WITHIN/WITHOUT bindings
-    // (trace cam_slots: the pointer over a button at the key release picks the
-    // slot), the "Click to continue..." overlay of purgatory (ui2d entries of
-    // the trace purgatory), the game over title and texts.
-    todo!("G05: replace the Overlay shim of modes/datatypes.rs");
+    // The nine buttons of cam_save/cam_load with their WITHIN/WITHOUT bindings:
+    // the pointer over a button picks the slot, leaving it clears the pick.
+    use pooltool_gui::panda::directgui::item;
+    use pooltool_gui::panda::directgui::option_menu::{WITHIN, WITHOUT};
+    use pooltool_gui::panda::messenger;
+    let mut app = real_menu_app();
+    let selection = Arc::new(Mutex::new(None));
+    let overlay = with_ctx(&mut app, |ctx| {
+        let mut overlay =
+            pooltool_gui::modes::datatypes::Overlay::new(ctx, "t", [0.0, 0.0, 0.0, 0.2], [0.0; 3]);
+        let specs = pooltool_gui::modes::datatypes::slot_button_specs(|s| s == 2, "load", "empty");
+        overlay.add_slot_buttons(ctx, specs, Arc::clone(&selection));
+        overlay.show(ctx);
+        overlay
+    });
+    assert!(overlay.is_visible());
+    assert_eq!(overlay.button_widgets().len(), 9);
+    let third = overlay.button_widgets()[2];
+    let within = item::item(app.world(), third.0).event(WITHIN);
+    let without = item::item(app.world(), third.0).event(WITHOUT);
+    with_ctx(&mut app, |ctx| messenger::send(ctx, &within, &[]));
+    assert_eq!(*selection.lock().unwrap(), Some(3));
+    with_ctx(&mut app, |ctx| messenger::send(ctx, &without, &[]));
+    assert_eq!(*selection.lock().unwrap(), None);
 }
 
 #[test]
