@@ -17,8 +17,8 @@
 //! * **`view_only` is read when the mode is entered** (Python reads the attribute every
 //!   frame; the viewer sets it before the mode starts and nothing changes it later).
 //! * **`Global.game` is a shim**: [`ShotGame`] in the slot [`GameSlot`]. A `Ruleset` is
-//!   not `Send + Sync`, so the game package (G16) registers an adapter.
-//!   PREWORK(G16): needs G16: register the adapter around `Global.game`.
+//!   not `Send + Sync`, so `animate` registers an adapter (`animate::GameAdapter`)
+//!   around `Global.game`.
 //! * **`cue_avoid.init_collisions()` is [`crate::collision::init_collisions_in`]**: the
 //!   scene is out of its slot inside the mode, so the function that takes only the
 //!   `CueAvoid` singleton out of `Global` is the one called here.
@@ -345,11 +345,12 @@ pub fn keymap_events(view_only: bool) -> Vec<(&'static str, Action, bool)> {
 }
 
 // ---------------------------------------------------------------------------
-// Shims for the packages that are not merged
+// The game of the shot mode
 // ---------------------------------------------------------------------------
 
 /// What the shot mode asks of `Global.game`: `process_and_advance(shot)` and
-/// `shot_info.game_over`. PREWORK(G16): needs G16: the adapter around the ruleset.
+/// `shot_info.game_over`. The game registers `animate::GameAdapter` in [`GameSlot`];
+/// the tests register a double.
 pub trait ShotGame: Send + Sync {
     /// `Global.game.process_and_advance(shot)`.
     fn process_and_advance(&mut self, shot: &mut System) -> CoreResult<()>;

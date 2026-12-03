@@ -15,7 +15,9 @@
 //! * **`run_simulation` ends in the frame after the thread finished**, not on the thread,
 //!   so `tasks.has("run_simulation")` flips one frame later than in Python, where the
 //!   thread removes the task at once. The real duration depends on the machine anyway
-//!   (`sim_delay_frames` in the traces).
+//!   (`sim_delay_frames` in the traces: a replay registers an
+//!   [`InlineSimulationChain`](crate::tasks::InlineSimulationChain), the chain without a
+//!   thread, and holds it back for that many frames).
 //! * **The simulation panics** (`expect`) where Python raises out of the task.
 
 use std::any::Any;

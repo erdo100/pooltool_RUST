@@ -17,7 +17,8 @@
 //! `extraArgs` and `appendTask` do not exist: the closure captures its
 //! arguments, and it always gets the `task`.
 
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use crate::panda::Ctx;
 use crate::panda::messenger::EventParam;
@@ -73,6 +74,25 @@ where
     ctx.runtime().messenger.accept(sequence, Box::new(func));
 }
 
+/// The slot of `Global` that turns the task chain `"simulation"` into Panda's chain
+/// without a thread (`Global.task_mgr.setupTaskChain("simulation", numThreads=0)`, what
+/// the oracle of the traces does). The game never registers it; a replay of a trace does.
+///
+/// The work then runs in the first poll of the task, on the main thread, after every task
+/// of the default chain of that frame (a chain without a thread is polled after the
+/// default chain), so the frame in which `run_simulation` ends does not depend on how
+/// fast the machine is. While `held` is `true` the task is polled and does nothing: the
+/// traces with `sim_delay_frames` hold `run_simulation` back for that many frames.
+#[derive(Debug, Clone, Default)]
+pub struct InlineSimulationChain {
+    /// Whether the work is held back.
+    pub held: Arc<AtomicBool>,
+}
+
+/// The sort of the polls of a chain without a thread: after every task of the default
+/// chain (the highest of them is `igLoop` at 50).
+const SORT_INLINE_CHAIN: i32 = 1000;
+
 /// The task chain `"simulation"`: runs `work` on a thread of its own and calls
 /// `done` with its result, on the main thread, in the first frame after it
 /// finished. A task named `name` exists from the call until then (what
@@ -86,6 +106,28 @@ where
     D: FnOnce(&mut Ctx, T) + Send + Sync + 'static,
 {
     if has(ctx, name) {
+        return;
+    }
+    let inline = ctx
+        .global()
+        .get::<InlineSimulationChain>()
+        .map(|chain| Arc::clone(&chain.held));
+    if let Some(held) = inline {
+        let job = Mutex::new(Some((work, done)));
+        ctx.runtime().task_mgr.add(
+            name,
+            TaskOptions::sorted(SORT_INLINE_CHAIN),
+            Box::new(move |ctx, _task| {
+                if held.load(Ordering::SeqCst) {
+                    return TaskStatus::Cont;
+                }
+                let taken = job.lock().expect("simulation job").take();
+                if let Some((work, done)) = taken {
+                    done(ctx, work());
+                }
+                TaskStatus::Done
+            }),
+        );
         return;
     }
     let (tx, rx) = mpsc::channel();
