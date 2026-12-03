@@ -32,15 +32,20 @@ fn spec(id: &str) -> ScreenSpec {
 }
 
 /// CONTRACT.md 10.3 lists 3D-1..6, 3D-7, 3D-8, 3D-9a..e, C-1..C-12 as the screens
-/// that need no game: the tool renders exactly these now.
+/// that need no game: the tool renders exactly these now, and the six screens of the
+/// stored cameras with `graphics.shadows = true` (3D-10..15, P04).
 #[test]
 fn every_scene_and_carom_screen_of_the_index_is_renderable_without_the_game() {
     let screens = index();
     let ids: Vec<&str> = screens.iter().map(|s| s["id"].as_str().unwrap()).collect();
     let kind_count = |k: ScreenKind| ids.iter().filter(|id| spec(id).kind() == k).count();
-    assert_eq!(kind_count(ScreenKind::Scene3D), 13, "3D-1..8 and 3D-9a..e");
+    assert_eq!(
+        kind_count(ScreenKind::Scene3D),
+        13 + 6,
+        "3D-1..8, 3D-9a..e and the six shadow screens 3D-10..15"
+    );
     assert_eq!(kind_count(ScreenKind::Carom), 12);
-    assert_eq!(ids.len(), 13 + 12 + kind_count(ScreenKind::NeedsGame));
+    assert_eq!(ids.len(), 13 + 6 + 12 + kind_count(ScreenKind::NeedsGame));
 }
 
 #[test]

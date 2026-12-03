@@ -24,6 +24,8 @@ use bevy::prelude::*;
 
 use super::{NodePath, to_bevy};
 use crate::simplepbr::GpuLight;
+use crate::simplepbr::lights::{SHADOW_DARK, SHADOW_MAP, shadow_matrix};
+use crate::simplepbr::shadows::{ShadowMap, ShadowSettings};
 
 /// The four light classes of `panda3d.core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,6 +370,10 @@ pub fn effective_lights(world: &World, node: NodePath) -> EffectiveLights {
 /// One light node as the simplepbr shader reads it: in Bevy's world frame, with
 /// the direction of a spotlight or directional light along the node's `+y`.
 /// `None` for ambient lights, which only add to `p3d_LightModel.ambient`.
+///
+/// A caster spotlight that has a shadow map ([`ShadowMap`], present while
+/// `enable_shadows` is on) carries the slot of the map and its
+/// `shadowViewMatrix`.
 pub fn gpu_light(world: &World, light: NodePath) -> Option<GpuLight> {
     let panda = world.get::<PandaLight>(light.entity()?)?;
     let net = light.net_mat(world);
@@ -377,13 +383,36 @@ pub fn gpu_light(world: &World, light: NodePath) -> Option<GpuLight> {
     match panda.kind {
         LightKind::Ambient => None,
         LightKind::Point => Some(GpuLight::point(to_bevy(position), color, panda.attenuation)),
-        LightKind::Spot => Some(GpuLight::spot(
-            to_bevy(position),
-            to_bevy(forward),
-            color,
-            panda.attenuation,
-            panda.spot_cos_cutoff(),
-        )),
+        LightKind::Spot => {
+            let mut gpu = GpuLight::spot(
+                to_bevy(position),
+                to_bevy(forward),
+                color,
+                panda.attenuation,
+                panda.spot_cos_cutoff(),
+            );
+            let slot = world.get::<ShadowMap>(light.entity()?).map(|m| m.slot);
+            if let (Some(slot), Some(settings)) = (slot, world.get_resource::<ShadowSettings>())
+                && settings.enable_shadows
+            {
+                let tan_half = Vec2::new(
+                    (panda.lens.fov[0].to_radians() / 2.0).tan(),
+                    (panda.lens.fov[1].to_radians() / 2.0).tan(),
+                );
+                gpu.shadow = Vec4::new(SHADOW_MAP, slot as f32, settings.shadow_bias, 0.0);
+                gpu.shadow_lens = Vec4::new(panda.lens.near, panda.lens.far, 0.0, 0.0);
+                gpu.shadow_matrix = shadow_matrix(
+                    to_bevy(position),
+                    to_bevy(rotation * Vec3::X),
+                    to_bevy(rotation * Vec3::Z),
+                    to_bevy(forward),
+                    tan_half,
+                    panda.lens.near,
+                    panda.lens.far,
+                );
+            }
+            Some(gpu)
+        }
         LightKind::Directional => Some(GpuLight::directional(to_bevy(forward), color)),
     }
 }
@@ -400,14 +429,39 @@ pub fn ambient_sum(world: &World, lights: &EffectiveLights) -> Vec3 {
 }
 
 /// The `LightRig` (ambient term and shader lights) of a set of lights.
+///
+/// With `enable_shadows` on, `simplepbr.frag` looks up
+/// `p3d_LightSource[i].shadowMap` for every light. The caster spotlights have
+/// their maps. For the others Panda3D binds none, and what the lookup then gives
+/// was measured on the reference machine (`oracle/gen_screenshots.py` 3D-10 to
+/// 3D-15, the shader's factor forced to 1 slot by slot): the four point lights
+/// contribute nothing to the table, the balls and the cue, whose lights hold no
+/// caster, in five of the six stored cameras; the directional light is lit. That
+/// is [`SHADOW_DARK`] for a point light of a rig without a caster. The room and
+/// the floor (rigs with casters) keep their point lights here, as they do in the
+/// oracle in five of the six cameras. The cause (Panda keeps what the previous
+/// draw bound) depends on the draw order, so the rule is the common case only:
+/// see [`crate::simplepbr::shadows`], "Residuals".
 pub fn light_rig(world: &World, lights: &EffectiveLights) -> crate::simplepbr::LightRig {
+    let mut gpu: Vec<GpuLight> = lights
+        .on
+        .iter()
+        .filter_map(|e| gpu_light(world, NodePath::from_entity(*e)))
+        .collect();
+    let enabled = world
+        .get_resource::<ShadowSettings>()
+        .is_some_and(|s| s.enable_shadows);
+    if enabled && !gpu.iter().any(|l| l.shadow.x == SHADOW_MAP) {
+        for light in &mut gpu {
+            // A point light: positional, no spot cone.
+            if light.position.w == 1.0 && light.attenuation.w < 0.0 {
+                light.shadow.x = SHADOW_DARK;
+            }
+        }
+    }
     crate::simplepbr::LightRig {
         ambient: ambient_sum(world, lights),
-        lights: lights
-            .on
-            .iter()
-            .filter_map(|e| gpu_light(world, NodePath::from_entity(*e)))
-            .collect(),
+        lights: gpu,
     }
 }
 
@@ -421,6 +475,7 @@ pub fn light_direction(world: &World, light: NodePath) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::simplepbr::lights::SHADOW_NONE;
 
     fn scene() -> (World, NodePath) {
         let mut world = World::new();
@@ -520,5 +575,76 @@ mod tests {
                 .abs_diff_eq(Vec3::new(0.0, -1.0, 0.0), 1e-6)
         );
         assert!((g.attenuation.w - 30f32.to_radians().cos()).abs() < 1e-6);
+    }
+
+    fn rig_world(enable: bool) -> (World, NodePath) {
+        let (mut w, render) = scene();
+        w.insert_resource(ShadowSettings {
+            enable_shadows: enable,
+            ..Default::default()
+        });
+        (w, render)
+    }
+
+    fn rig_of(w: &World, lights: &[NodePath]) -> crate::simplepbr::LightRig {
+        light_rig(
+            w,
+            &EffectiveLights {
+                on: lights.iter().map(|l| l.entity().unwrap()).collect(),
+            },
+        )
+    }
+
+    #[test]
+    fn shadow_terms_follow_the_setting_and_the_casters() {
+        let (mut w, render) = rig_world(true);
+        let point = attach_light(render, &mut w, "p", PandaLight::point());
+        let dir = attach_light(render, &mut w, "d", PandaLight::directional());
+        let mut caster = PandaLight::spotlight();
+        caster.set_shadow_caster(512, 512);
+        let spot = attach_light(render, &mut w, "s", caster);
+        // Table, balls and cue: no caster in the set: the point light is dark, the
+        // directional light is not.
+        let rig = rig_of(&w, &[point, dir]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_DARK);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
+        // A caster that has no map yet (its camera is made in `PostUpdate`) does
+        // not count.
+        let rig = rig_of(&w, &[spot, point]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_NONE);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_DARK);
+        // Room and floor: with a caster the point light is lit as without shadows,
+        // and the caster is looked up in its slot.
+        w.entity_mut(spot.entity().unwrap()).insert(ShadowMap {
+            slot: 3,
+            image: Handle::default(),
+            camera: Entity::PLACEHOLDER,
+        });
+        let rig = rig_of(&w, &[spot, point]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_MAP);
+        assert_eq!(rig.lights[0].shadow.y, 3.0);
+        assert_eq!(rig.lights[0].shadow.z, 0.005);
+        assert_eq!(
+            rig.lights[0].shadow_lens.truncate().truncate(),
+            Vec2::new(1.0, 100000.0)
+        );
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
+    }
+
+    #[test]
+    fn nothing_is_shadowed_with_the_setting_off() {
+        let (mut w, render) = rig_world(false);
+        let point = attach_light(render, &mut w, "p", PandaLight::point());
+        assert_eq!(rig_of(&w, &[point]).lights[0].shadow, Vec4::ZERO);
+        let mut caster = PandaLight::spotlight();
+        caster.set_shadow_caster(512, 512);
+        let spot = attach_light(render, &mut w, "s", caster);
+        w.entity_mut(spot.entity().unwrap()).insert(ShadowMap {
+            slot: 0,
+            image: Handle::default(),
+            camera: Entity::PLACEHOLDER,
+        });
+        let rig = rig_of(&w, &[spot]);
+        assert_eq!(rig.lights[0].shadow, Vec4::ZERO);
     }
 }

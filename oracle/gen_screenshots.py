@@ -107,6 +107,7 @@ def screen_list() -> list[dict]:
             "(scaled for tables other than the 7 ft pocket table)"
             + ("" if table_on else ", graphics.table = false (the carom table has no Python model)"),
             "scenes", game_type=game_type, table_name=table_name, table_on=table_on)
+    shadow_rows(add)
     add("M-1", "main menu", "game")
     add("M-2", "game setup menu", "game")
     add("M-3", "settings menu", "game")
@@ -133,10 +134,25 @@ def screen_list() -> list[dict]:
     return rows
 
 
+def shadow_rows(add) -> None:
+    """P04: the screens with ``graphics.shadows = true`` (the Environment Shadows checkbox)."""
+    for sid, name in (
+        ("3D-10", "7_foot_offcenter"),
+        ("3D-11", "7_foot_overhead"),
+        ("3D-12", "7_foot_corner_pocket_zoom"),
+        ("3D-13", "7_foot_overhead_zoom"),
+        ("3D-14", "7_foot_side_pocket_zoom"),
+        ("3D-15", "rack"),
+    ):
+        add(sid, f"as 3D-{CAMERA_NAMES_3D.index(name) + 1} with shadows = true", "shadows",
+            camera_name=name)
+
+
 GROUP_SETTINGS = {
     "scenes": {},
     "pbr": {"graphics.physical_based_rendering": True},
     "noshader": {"graphics.shader": False},
+    "shadows": {"graphics.shadows": True},
     "game": {},
     "viewer": {},
 }
@@ -1021,7 +1037,8 @@ def worker(group: str, result: Path, ids: list[str]) -> None:
         ctx.settings_reset(GROUP_SETTINGS[group])
         from pooltool.ani.globals import Global  # noqa: F401
 
-        {"scenes": run_scenes, "pbr": run_scenes, "noshader": run_scenes, "game": run_game,
+        {"scenes": run_scenes, "pbr": run_scenes, "noshader": run_scenes, "shadows": run_scenes,
+         "game": run_game,
          "viewer": run_viewer}[group](ctx, ids)
         import pooltool
 

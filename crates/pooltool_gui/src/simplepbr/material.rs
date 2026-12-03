@@ -2,7 +2,7 @@
 //! `simplepbr.frag` (see `shaders/pbr.wesl`) and the data it reads.
 
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey, MeshPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup, CompareFunction, Face, RenderPipelineDescriptor, ShaderType,
@@ -17,6 +17,8 @@ pub const PBR_SHADER: &str = "embedded://pooltool_gui/simplepbr/shaders/pbr.wesl
 
 const FLAG_ALPHA_MASK: u32 = 1;
 const FLAG_SHADER_OFF: u32 = 2;
+const FLAG_SHADOWS: u32 = 4;
+const FLAG_NO_DEPTH_WRITE: u32 = 8;
 
 /// What panda3d-gltf puts into Panda3D's `Material`, `TextureAttrib` and
 /// `ColorScaleAttrib` for one glTF material, plus the lights of the node it
@@ -61,6 +63,24 @@ pub struct SimplePbrMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub emission_texture: Option<Handle<Image>>,
+    /// `enable_shadows`: the shadow maps below are bound and looked up.
+    pub shadows: bool,
+    /// `global_shadow_bias`.
+    pub shadow_bias: f32,
+    /// The shadow maps of the caster spotlights, by slot (`Rgba16Float`, depth
+    /// as `r + g`, see [`super::shadows`]). Read with `textureLoad`.
+    #[texture(7, filterable = false)]
+    pub shadow_map_0: Option<Handle<Image>>,
+    #[texture(8, filterable = false)]
+    pub shadow_map_1: Option<Handle<Image>>,
+    #[texture(9, filterable = false)]
+    pub shadow_map_2: Option<Handle<Image>>,
+    #[texture(10, filterable = false)]
+    pub shadow_map_3: Option<Handle<Image>>,
+    #[texture(11, filterable = false)]
+    pub shadow_map_4: Option<Handle<Image>>,
+    #[texture(12, filterable = false)]
+    pub shadow_map_5: Option<Handle<Image>>,
 }
 
 impl Default for SimplePbrMaterial {
@@ -80,6 +100,14 @@ impl Default for SimplePbrMaterial {
             base_color_texture: None,
             metal_roughness_texture: None,
             emission_texture: None,
+            shadows: false,
+            shadow_bias: 0.0,
+            shadow_map_0: None,
+            shadow_map_1: None,
+            shadow_map_2: None,
+            shadow_map_3: None,
+            shadow_map_4: None,
+            shadow_map_5: None,
         }
     }
 }
@@ -106,12 +134,18 @@ impl From<&SimplePbrMaterial> for SimplePbrUniform {
         if m.shader_off {
             flags |= FLAG_SHADER_OFF;
         }
+        if m.shadows {
+            flags |= FLAG_SHADOWS;
+        }
+        if !m.depth_write {
+            flags |= FLAG_NO_DEPTH_WRITE;
+        }
         Self {
             base_color: m.base_color.to_vec4(),
             emission: m.emission.to_vec4(),
             ambient: m.rig.ambient.extend(1.0),
             color_scale: m.color_scale.to_vec4(),
-            params: Vec4::new(m.roughness, m.metallic, cutoff, 0.0),
+            params: Vec4::new(m.roughness, m.metallic, cutoff, m.shadow_bias),
             flags,
             num_lights: m.rig.len() as u32,
             lights: m.rig.gpu_array(),
@@ -161,6 +195,17 @@ impl Material for SimplePbrMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         descriptor.primitive.cull_mode = key.bind_group_data.cull_mode;
+        // The shadow cameras (see `super::shadows`) ask for the temporal shadow
+        // filtering method, which nothing else here reads: their pass writes the
+        // light's depth instead of a color.
+        let method = key
+            .mesh_key
+            .intersection(MeshPipelineKey::SHADOW_FILTER_METHOD_RESERVED_BITS);
+        if method == MeshPipelineKey::SHADOW_FILTER_METHOD_HARDWARE_2X2
+            && let Some(fragment) = descriptor.fragment.as_mut()
+        {
+            fragment.shader_defs.push("SHADOW_PASS".into());
+        }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             // Panda3D writes depth for blended geometry too (the transparent
             // bin only changes the draw order); Bevy would not.

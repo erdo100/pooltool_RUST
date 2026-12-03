@@ -3,7 +3,8 @@
 //
 // pooltool runs every object through this shader (`simplepbr.init(...)` in
 // `pooltool/ani/animate.py`), with these settings: no normal maps, no
-// occlusion maps, emission maps on, no fog, no shadow maps, and an empty
+// occlusion maps, emission maps on, no fog, shadow maps only with
+// `graphics.shadows` (`ENABLE_SHADOWS`; off by default), and an empty
 // environment map (so the image based lighting terms are exactly zero and are
 // not ported). Everything else is the same formula in the same order.
 //
@@ -24,6 +25,12 @@ const F0: vec3<f32> = vec3<f32>(0.04);
 // Flag bits of `SimplePbrMaterial::flags`.
 const FLAG_ALPHA_MASK: u32 = 1u;
 const FLAG_SHADER_OFF: u32 = 2u;
+const FLAG_SHADOWS: u32 = 4u;
+const FLAG_NO_DEPTH_WRITE: u32 = 8u;
+
+// `shadow.x` of a light.
+const SHADOW_MAP: f32 = 1.0;
+const SHADOW_DARK: f32 = 2.0;
 
 struct Light {
     // xyz: position (point and spot lights) or direction towards the light
@@ -36,6 +43,13 @@ struct Light {
     attenuation: vec4<f32>,
     // xyz: direction the spotlight points along.
     spot_direction: vec4<f32>,
+    // x: 0 not shadowed, 1 shadow map, 2 lookup gives 0 (see `light_rig`); y: slot
+    // of the shadow map; z: `global_shadow_bias`.
+    shadow: vec4<f32>,
+    // x, y: near and far plane of the light's lens.
+    shadow_lens: vec4<f32>,
+    // `p3d_LightSource[i].shadowViewMatrix`: world to (u, v, depth) * w.
+    shadow_matrix: mat4x4<f32>,
 }
 
 struct Material {
@@ -47,7 +61,8 @@ struct Material {
     ambient: vec4<f32>,
     // `p3d_ColorScale`
     color_scale: vec4<f32>,
-    // x: `p3d_Material.roughness`, y: `p3d_Material.metallic`, z: alpha cutoff
+    // x: `p3d_Material.roughness`, y: `p3d_Material.metallic`, z: alpha cutoff,
+    // w: `global_shadow_bias`
     params: vec4<f32>,
     flags: u32,
     num_lights: u32,
@@ -61,6 +76,14 @@ struct Material {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var metal_roughness_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var emission_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var emission_sampler: sampler;
+// The shadow maps of the caster spotlights: the distance in front of the light
+// as `r + g` (two half floats), see `shadow_pass`.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var shadow_map_0: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var shadow_map_1: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var shadow_map_2: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var shadow_map_3: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var shadow_map_4: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var shadow_map_5: texture_2d<f32>;
 
 struct FunctionParameters {
     n_dot_l: f32,
@@ -111,6 +134,78 @@ fn diffuse_function() -> f32 {
     return 1.0 / PI;
 }
 
+// The depth Panda3D's lens writes for a distance `z` in front of the light.
+fn shadow_depth(z: f32, near: f32, far: f32) -> f32 {
+    return far / (far - near) * (1.0 - near / z);
+}
+
+// One texel of a shadow map, as depth. Outside the map the border color is
+// white: depth 1.
+fn shadow_texel(slot: u32, p: vec2<i32>, near: f32, far: f32) -> f32 {
+    var size: vec2<i32>;
+    switch slot {
+        case 0u: { size = vec2<i32>(textureDimensions(shadow_map_0)); }
+        case 1u: { size = vec2<i32>(textureDimensions(shadow_map_1)); }
+        case 2u: { size = vec2<i32>(textureDimensions(shadow_map_2)); }
+        case 3u: { size = vec2<i32>(textureDimensions(shadow_map_3)); }
+        case 4u: { size = vec2<i32>(textureDimensions(shadow_map_4)); }
+        default: { size = vec2<i32>(textureDimensions(shadow_map_5)); }
+    }
+    if p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y {
+        return 1.0;
+    }
+    var texel: vec4<f32>;
+    switch slot {
+        case 0u: { texel = textureLoad(shadow_map_0, p, 0); }
+        case 1u: { texel = textureLoad(shadow_map_1, p, 0); }
+        case 2u: { texel = textureLoad(shadow_map_2, p, 0); }
+        case 3u: { texel = textureLoad(shadow_map_3, p, 0); }
+        case 4u: { texel = textureLoad(shadow_map_4, p, 0); }
+        default: { texel = textureLoad(shadow_map_5, p, 0); }
+    }
+    return shadow_depth(texel.r + texel.g, near, far);
+}
+
+fn shadow_size(slot: u32) -> vec2<f32> {
+    switch slot {
+        case 0u: { return vec2<f32>(textureDimensions(shadow_map_0)); }
+        case 1u: { return vec2<f32>(textureDimensions(shadow_map_1)); }
+        case 2u: { return vec2<f32>(textureDimensions(shadow_map_2)); }
+        case 3u: { return vec2<f32>(textureDimensions(shadow_map_3)); }
+        case 4u: { return vec2<f32>(textureDimensions(shadow_map_4)); }
+        default: { return vec2<f32>(textureDimensions(shadow_map_5)); }
+    }
+}
+
+// `shadow_caster_contrib` of simplepbr.frag: the light-space coordinates of the
+// fragment, `light_space_coords.z -= global_shadow_bias`, and a lookup in a
+// `sampler2DShadow`, which compares the reference depth (clamped to [0, 1]) with
+// the four nearest texels (`ref <= texel`) and blends the results bilinearly.
+fn shadow_caster_contrib(light: Light, world_position: vec3<f32>) -> f32 {
+    let kind = light.shadow.x;
+    if kind == SHADOW_DARK {
+        return 0.0;
+    }
+    if kind != SHADOW_MAP {
+        return 1.0;
+    }
+    let slot = u32(light.shadow.y);
+    let shadow_pos = light.shadow_matrix * vec4<f32>(world_position, 1.0);
+    var coords = shadow_pos.xyz / shadow_pos.w;
+    coords.z = clamp(coords.z - light.shadow.z, 0.0, 1.0);
+    let near = light.shadow_lens.x;
+    let far = light.shadow_lens.y;
+    let size = shadow_size(slot);
+    let t = coords.xy * size - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(t));
+    let f = t - floor(t);
+    let s00 = select(0.0, 1.0, coords.z <= shadow_texel(slot, base, near, far));
+    let s10 = select(0.0, 1.0, coords.z <= shadow_texel(slot, base + vec2<i32>(1, 0), near, far));
+    let s01 = select(0.0, 1.0, coords.z <= shadow_texel(slot, base + vec2<i32>(0, 1), near, far));
+    let s11 = select(0.0, 1.0, coords.z <= shadow_texel(slot, base + vec2<i32>(1, 1), near, far));
+    return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+}
+
 // `render.set_shader_off()` (`graphics.shader = false`): Panda3D's own default
 // shader of the core profile draws every object with its base color texture
 // (sRGB decoded by the hardware) times the vertex color (white: the models have
@@ -125,8 +220,35 @@ fn fragment_shader_off(in: VertexOutput) -> vec4<f32> {
     return color;
 }
 
+// `shadow.vert`/`shadow.frag` of simplepbr, as the pass of a shadow camera (see
+// `shadows.rs`). Panda writes the depth of its lens; the camera here has an
+// infinite reverse-z projection, where the depth of a fragment is `near / z`, so
+// the pass writes the distance `z` in front of the light (split over two half
+// floats) and the lookup turns it into Panda's depth with the light's near and
+// far plane. Models with depth writes off (the balls' blob shadows) do not cast,
+// as in Panda, where the node's state applies to the shadow camera as well.
+@if(SHADOW_PASS)
+fn shadow_pass(in: VertexOutput) -> vec4<f32> {
+    if (material.flags & FLAG_NO_DEPTH_WRITE) != 0u {
+        discard;
+    }
+    let base_color = material.base_color * material.color_scale
+        * textureSample(base_color_texture, base_color_sampler, in.uv);
+    if (material.flags & FLAG_ALPHA_MASK) != 0u && base_color.a < material.params.z {
+        discard;
+    }
+    let near = view.clip_from_view[3][2];
+    let z = near / in.position.z;
+    let hi = unpack2x16float(pack2x16float(vec2<f32>(z, 0.0))).x;
+    return vec4<f32>(hi, z - hi, 0.0, 1.0);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+@if(SHADOW_PASS)
+    {
+        return shadow_pass(in);
+    }
     if (material.flags & FLAG_SHADER_OFF) != 0u {
         return fragment_shader_off(in);
     }
@@ -175,8 +297,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         if spotcutoff > SPOTSMOOTH {
             shadow_spot = smoothstep(spotcutoff - SPOTSMOOTH, spotcutoff + SPOTSMOOTH, spotcos);
         }
-        // No shadow maps (pooltool's default `shadows = False`).
-        let shadow = shadow_spot * attenuation_factor;
+        // `ENABLE_SHADOWS` (`graphics.shadows`, off by default).
+        var shadow_caster = 1.0;
+        if (material.flags & FLAG_SHADOWS) != 0u {
+            shadow_caster = shadow_caster_contrib(light, in.world_position.xyz);
+        }
+        let shadow = shadow_spot * shadow_caster * attenuation_factor;
 
         var func_params: FunctionParameters;
         func_params.n_dot_l = clamp(dot(n, l), 0.0, 1.0);

@@ -241,6 +241,8 @@ pub struct GraphicsSpec {
     pub lights: bool,
     pub max_lights: u32,
     pub physical_based_rendering: bool,
+    /// `graphics.shadows` (P04): the screens rendered with shadow maps.
+    pub shadows: bool,
 }
 
 /// One ball of the oracle's scene (`scene.balls.<id>` of an index entry): the exact
