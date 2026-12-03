@@ -1387,6 +1387,21 @@ mod game {
                             continue;
                         }
                         Op::Capture => {
+                            if std::env::var_os("LOOK_PARITY_DEBUG").is_some() {
+                                let mut q = world.query::<(
+                                    &Camera,
+                                    Option<&Name>,
+                                    Option<&Msaa>,
+                                    Has<bevy::camera::Hdr>,
+                                    Option<&bevy::camera::RenderTarget>,
+                                )>();
+                                for (c, n, m, hdr, t) in q.iter(world) {
+                                    eprintln!(
+                                        "look_parity debug: camera {:?} order {} active {} hdr {hdr} msaa {m:?} target {t:?} clear {:?}",
+                                        n, c.order, c.is_active, c.clear_color
+                                    );
+                                }
+                            }
                             let mut ctx = Ctx::new(world);
                             let dt = std::env::var("LOOK_PARITY_FROZEN_DT")
                                 .ok()

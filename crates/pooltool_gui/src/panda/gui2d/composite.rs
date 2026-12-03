@@ -21,7 +21,10 @@
 //! Drawing "over" is associative, so the layer on its own and then on the scene is
 //! what Panda computes draw by draw.
 
+use bevy::core_pipeline::fullscreen_material::fullscreen_material_system;
 use bevy::core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d};
+
+use crate::simplepbr::tonemap::SimplePbrTonemap;
 use bevy::ecs::error::BevyError;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -70,7 +73,13 @@ impl Plugin for CompositePlugin {
             .insert_resource(CompositeShader(shader))
             .add_systems(RenderStartup, init_pipeline)
             .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
-            .add_systems(Core3d, composite_system.in_set(Core3dSystems::PostProcess));
+            .add_systems(
+                Core3d,
+                composite_system
+                    .in_set(Core3dSystems::PostProcess)
+                    // on the camera of the scene, after the tonemapping of simplepbr
+                    .after(fullscreen_material_system::<SimplePbrTonemap>),
+            );
     }
 }
 
