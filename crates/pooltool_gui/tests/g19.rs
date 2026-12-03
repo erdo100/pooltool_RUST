@@ -7,7 +7,8 @@ use pooltool_gui::parity::{ScreenKind, ScreenSpec};
 use serde_json::Value;
 
 fn index() -> Vec<Value> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gui/screens/index.json");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/gui/screens/index.json");
     let text = std::fs::read_to_string(&path).expect("index.json (fixtures/gui/screens)");
     let root: Value = serde_json::from_str(&text).unwrap();
     root["screens"].as_array().unwrap().clone()
@@ -54,11 +55,21 @@ fn scene_entries_carry_what_the_renderer_needs() {
         for key in ["cam_hpr", "cam_pos", "fixation_hpr", "fixation_pos"] {
             assert_eq!(s["camera"][key].as_array().unwrap().len(), 3, "{id} {key}");
         }
-        for key in ["room", "floor", "table", "shader", "lights", "physical_based_rendering"] {
+        for key in [
+            "room",
+            "floor",
+            "table",
+            "shader",
+            "lights",
+            "physical_based_rendering",
+        ] {
             assert!(s["settings"]["graphics"][key].is_boolean(), "{id} {key}");
         }
         assert!(s["seed"].is_u64(), "{id}");
-        assert!(s["game_type"].is_string() && s["table_name"].is_string(), "{id}");
+        assert!(
+            s["game_type"].is_string() && s["table_name"].is_string(),
+            "{id}"
+        );
     }
 }
 

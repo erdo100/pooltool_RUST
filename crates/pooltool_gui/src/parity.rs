@@ -155,7 +155,8 @@ pub fn compare(oracle: &RgbImage, rust: &RgbImage) -> Result<ImageMetrics, Parit
             let y0 = ty as u32 * TILE_SIZE;
             let tw = TILE_SIZE.min(w - x0);
             let th = TILE_SIZE.min(h - y0);
-            let mean = tile_sum[ty * tiles_x + tx] as f64 / (u64::from(tw) * u64::from(th) * 3) as f64;
+            let mean =
+                tile_sum[ty * tiles_x + tx] as f64 / (u64::from(tw) * u64::from(th) * 3) as f64;
             if mean > worst_tile_mean {
                 worst_tile_mean = mean;
                 worst_tile_origin = (x0, y0);
@@ -203,8 +204,7 @@ pub fn side_by_side(oracle: &RgbImage, rust: &RgbImage) -> Result<RgbImage, Pari
     Ok(out)
 }
 
-/// A port image next to nothing (no oracle PNG): the port image alone, so the
-/// report still links something to look at.
+/// Reads a PNG as 8-bit RGB (the oracle's PNGs and the port's).
 pub fn read_rgb(path: &Path) -> Result<RgbImage, ParityError> {
     image::open(path)
         .map(|i| i.to_rgb8())
@@ -363,7 +363,9 @@ pub fn render_report(results: &[ScreenResult], on_reference_machine: bool) -> St
         out,
         "`Image` class: mean abs diff <= {MEAN_ABS_DIFF_MAX}, p99 of the per-pixel max channel diff <= {P99_MAX_CHANNEL_DIFF_MAX}, no {TILE_SIZE}x{TILE_SIZE} tile with mean > {TILE_MEAN_MAX}.\n"
     );
-    out.push_str("| screen | result | mean | p99 | worst tile | images |\n|---|---|---|---|---|---|\n");
+    out.push_str(
+        "| screen | result | mean | p99 | worst tile | images |\n|---|---|---|---|---|---|\n",
+    );
     for r in results {
         let images = match (&r.side_by_side, &r.port_png) {
             (Some(s), _) => format!("[side by side]({s})"),
@@ -389,16 +391,30 @@ pub fn render_report(results: &[ScreenResult], on_reference_machine: bool) -> St
                 );
             }
             Outcome::RenderedOnly => {
-                let _ = writeln!(out, "| {} | rendered, no counterpart | | | | {images} |", r.id);
+                let _ = writeln!(
+                    out,
+                    "| {} | rendered, no counterpart | | | | {images} |",
+                    r.id
+                );
             }
             Outcome::OracleMissing => {
                 let _ = writeln!(out, "| {} | oracle PNG missing | | | | {images} |", r.id);
             }
             Outcome::Pending(why) => {
-                let _ = writeln!(out, "| {} | pending: {} | | | | |", r.id, why.replace('|', "/"));
+                let _ = writeln!(
+                    out,
+                    "| {} | pending: {} | | | | |",
+                    r.id,
+                    why.replace('|', "/")
+                );
             }
             Outcome::Failed(why) => {
-                let _ = writeln!(out, "| {} | failed: {} | | | | |", r.id, why.replace('|', "/"));
+                let _ = writeln!(
+                    out,
+                    "| {} | failed: {} | | | | |",
+                    r.id,
+                    why.replace('|', "/")
+                );
             }
         }
     }

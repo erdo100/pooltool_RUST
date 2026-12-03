@@ -46,8 +46,8 @@ use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::objects::table::render::TableRender;
 use pooltool_gui::panda::{Ctx, NodePath, PandaRuntimePlugin};
 use pooltool_gui::parity::{
-    CameraSpec, GraphicsSpec, Outcome, SCREEN_SIZE, ScreenKind, ScreenResult, ScreenSpec,
-    compare, diff_image, read_rgb, render_report, side_by_side,
+    CameraSpec, GraphicsSpec, Outcome, SCREEN_SIZE, ScreenKind, ScreenResult, ScreenSpec, compare,
+    diff_image, read_rgb, render_report, side_by_side,
 };
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
 use pooltool_gui::settings::{GraphicsConfig, Settings as GuiSettings};
@@ -98,7 +98,9 @@ fn parse() -> Result<Args, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--index" => out.index = args.next().ok_or("--index needs a path")?.into(),
-            "--oracle-dir" => out.oracle_dir = args.next().ok_or("--oracle-dir needs a path")?.into(),
+            "--oracle-dir" => {
+                out.oracle_dir = args.next().ok_or("--oracle-dir needs a path")?.into()
+            }
             "--out" => out.out = args.next().ok_or("--out needs a path")?.into(),
             "--only" => {
                 while let Some(next) = args.peek() {
@@ -136,7 +138,8 @@ fn floats<const N: usize>(v: &Value) -> Option<[f32; N]> {
 
 fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let root: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let screens = root["screens"]
         .as_array()
         .ok_or("index.json has no `screens` list")?;
@@ -185,7 +188,9 @@ fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
 // ---------------------------------------------------------------------------
 
 fn write_png(path: &Path, image: &image::RgbImage) -> Result<(), String> {
-    image.save(path).map_err(|e| format!("{}: {e}", path.display()))
+    image
+        .save(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
@@ -230,7 +235,8 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
         return result;
     }
     let Some(png) = &spec.png else {
-        result.outcome = Outcome::Failed("the index names no oracle PNG for a Python screen".into());
+        result.outcome =
+            Outcome::Failed("the index names no oracle PNG for a Python screen".into());
         return result;
     };
     let oracle_path = args.oracle_dir.join(png);
@@ -270,7 +276,11 @@ fn driver(args: Args) -> i32 {
         .iter()
         .filter(|s| args.only.is_empty() || args.only.contains(&s.id))
         .collect();
-    if let Some(unknown) = args.only.iter().find(|id| !specs.iter().any(|s| &s.id == *id)) {
+    if let Some(unknown) = args
+        .only
+        .iter()
+        .find(|id| !specs.iter().any(|s| &s.id == *id))
+    {
         eprintln!("look_parity: no screen {unknown:?} in the index");
         return 2;
     }
