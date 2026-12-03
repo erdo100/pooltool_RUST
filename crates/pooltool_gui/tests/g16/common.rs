@@ -15,7 +15,7 @@ use pooltool::game::datatypes::GameType;
 use pooltool::objects::cue::datatypes::CueState;
 use pooltool::objects::table::collection::TableName;
 use pooltool::system::System;
-use pooltool_gui::animate::{Game, Interface, ShowBaseConfig, detach_ruleset};
+use pooltool_gui::animate::{Game, Interface, ShotViewer, ShowBaseConfig, detach_ruleset};
 use pooltool_gui::globals::Global;
 use pooltool_gui::modes::datatypes::{
     Mode, ModeArgs, change_mode, current_mode, last_mode, update_event_baseline,
@@ -79,6 +79,7 @@ pub fn loader_app() -> App {
 /// A headless app on a clock that goes `dt` seconds per frame, and the lock.
 pub struct Rig {
     pub app: App,
+    dt: f64,
     _guard: MutexGuard<'static, ()>,
 }
 
@@ -101,7 +102,22 @@ impl Rig {
             clock.set_mode(ClockMode::NonRealTime);
             clock.set_dt(dt);
         }
-        Rig { app, _guard: guard }
+        Rig {
+            app,
+            dt,
+            _guard: guard,
+        }
+    }
+
+    /// The clock goes `dt` seconds per frame again. The interface asks for a limited
+    /// clock (`setMode(MLimited)`); the conftest and the trace generator keep the clock
+    /// at non-real time instead ("pooltool's own calls are recorded, not applied").
+    pub fn pin_clock(&mut self) {
+        let dt = self.dt;
+        let mut rt = self.app.world_mut().resource_mut::<PandaRuntime>();
+        let clock = rt.task_mgr.clock_mut();
+        clock.set_mode(ClockMode::NonRealTime);
+        clock.set_dt(dt);
     }
 
     pub fn ctx(&mut self) -> Ctx<'_> {
@@ -112,12 +128,21 @@ impl Rig {
     /// `interface` fixture of the conftest).
     pub fn interface(&mut self, config: ShowBaseConfig) -> Interface {
         let interface = Interface::new(&mut self.ctx(), config).unwrap();
+        self.pin_clock();
         update_event_baseline(&mut self.ctx());
         interface
     }
 
     pub fn game(&mut self) -> Game {
-        Game::new(&mut self.ctx(), ShowBaseConfig::default()).unwrap()
+        let game = Game::new(&mut self.ctx(), ShowBaseConfig::default()).unwrap();
+        self.pin_clock();
+        game
+    }
+
+    pub fn viewer(&mut self) -> ShotViewer {
+        let viewer = ShotViewer::new(&mut self.ctx(), None).unwrap();
+        self.pin_clock();
+        viewer
     }
 
     pub fn frames(&mut self, n: usize) {

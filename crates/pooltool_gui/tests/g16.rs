@@ -23,8 +23,7 @@ use pooltool::objects::table::collection::TableName;
 use pooltool::system::MultiSystem;
 use pooltool_gui::action::Action;
 use pooltool_gui::animate::{
-    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, FrameStepper, Game, Interface, ShotViewer,
-    ShowBaseConfig, attach_ruleset, attach_system, create_system_from, detach_ruleset,
+    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, FrameStepper, Game, Interface, ShowBaseConfig, attach_ruleset, attach_system, create_system_from, detach_ruleset,
     frame_count, has_game, with_game, with_multisystem,
 };
 use pooltool_gui::camera::Camera;
@@ -405,7 +404,7 @@ fn escape_in_the_menu_quits_the_program() {
 #[test]
 fn shot_viewer_listens_for_stop_and_stop_exits() {
     let mut rig = Rig::new(1.0 / 45.0);
-    ShotViewer::new(&mut rig.ctx(), None).unwrap();
+    rig.viewer();
     assert!(rig.accepts("stop"));
     assert!(rig.accepts("close-scene"));
     assert!(rig.app.should_exit().is_none());
@@ -421,7 +420,7 @@ fn shot_viewer_listens_for_stop_and_stop_exits() {
 #[test]
 fn shot_viewer_show_fills_the_multisystem_and_loops_the_first_shot() {
     let mut rig = Rig::new(1.0 / 45.0);
-    let mut viewer = ShotViewer::new(&mut rig.ctx(), None).unwrap();
+    let mut viewer = rig.viewer();
     let shots = MultiSystem::from_systems(vec![
         simulated_example(1.5),
         simulated_example(3.0),
@@ -469,7 +468,7 @@ fn shot_viewer_show_fills_the_multisystem_and_loops_the_first_shot() {
 #[test]
 fn shot_viewer_keys_that_are_not_bound_in_view_only_do_nothing() {
     let mut rig = Rig::new(1.0 / 45.0);
-    let mut viewer = ShotViewer::new(&mut rig.ctx(), None).unwrap();
+    let mut viewer = rig.viewer();
     viewer
         .show(
             &mut rig.ctx(),
