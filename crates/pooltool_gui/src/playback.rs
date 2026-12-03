@@ -51,6 +51,7 @@
 use pooltool::events::datatypes::Event;
 
 use crate::objects::ball::render::{BallSample, BallSequence};
+use crate::objects::cue::render::StrokeSequence;
 
 /// The ticks per second of a `CMetaInterval`.
 const TICKS_PER_SECOND: f64 = 1000.0;
@@ -109,15 +110,13 @@ pub struct FiredHook {
 // ---------------------------------------------------------------------------
 
 /// What the stroke of one cue leaves on its nodes at one instant.
-///
-/// PREWORK(G11): needs G10: `CueRender.get_stroke_sequence` is a Panda interval
-/// (`LerpPosInterval`s of the cue stick, then `ShowInterval`/`HideInterval`); G10's
-/// sequence replaces this placeholder (a type that implements [`StrokeTrack`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StrokeSample {
-    /// Whether `cue_stick` is shown (`ShowInterval` has run and `HideInterval` has not).
+    /// Whether `cue_stick` is shown: `ShowInterval` has run and `HideInterval` has not,
+    /// which is the case from the start of the stroke up to, not including, its end.
     pub shown: bool,
-    /// The position of `cue_stick` the stroke's lerps leave, if one has run.
+    /// The position of `cue_stick` the stroke's lerps leave. `None` for a stroke of no
+    /// lerps (a shot taken without stroking), which never moves the stick.
     pub pos: Option<[f32; 3]>,
 }
 
@@ -125,13 +124,47 @@ pub struct StrokeSample {
 /// cue.get_stroke_sequence(stroke), HideInterval(cue_stick))`, delayed by `Wait` so that
 /// all strikes land together).
 ///
-/// PREWORK(G11): needs G10: implemented by G10's stroke sequence; until then the tree
-/// is built without strokes ([`ShotTree::new`] and an empty list).
+/// A pure function of the time: `fixtures/g11/stroke_tracks.json` has what Panda leaves
+/// on the nodes after `setT` from the initial, the paused and the finished state, going
+/// forward and backward, and all of it is this function (the reverse steps of the
+/// intervals restore the nodes of before the stroke).
 pub trait StrokeTrack: std::fmt::Debug + Send + Sync {
     /// `get_duration()` in ticks (without the delay).
     fn duration_ticks(&self) -> i64;
-    /// The nodes' state after `setT(ticks / 1000)` of the stroke (the delay excluded).
+    /// The nodes' state after `setT(ticks / 1000)` of the stroke (the delay excluded). A
+    /// negative `ticks` is the time before the stroke begins.
     fn sample(&self, ticks: i64) -> StrokeSample;
+}
+
+/// The stroke of [`crate::objects::cue::render::CueRender::get_stroke_sequence`] with the
+/// `Show` and `Hide` intervals around it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CueStroke {
+    /// The lerps of the stick.
+    pub sequence: StrokeSequence,
+    /// The position of `cue_stick` when the stroke was built: where the first lerp starts
+    /// (the intervals have no start value) and what the stick goes back to before the
+    /// stroke.
+    pub start: [f32; 3],
+}
+
+impl StrokeTrack for CueStroke {
+    fn duration_ticks(&self) -> i64 {
+        to_ticks(self.sequence.duration())
+    }
+
+    fn sample(&self, ticks: i64) -> StrokeSample {
+        let duration = self.duration_ticks();
+        let shown = (0..duration).contains(&ticks);
+        let pos = if self.sequence.is_empty() {
+            None
+        } else if ticks < 0 {
+            Some(self.start)
+        } else {
+            self.sequence.sample(from_ticks(ticks), self.start)
+        };
+        StrokeSample { shown, pos }
+    }
 }
 
 /// The motion of one ball in the tree.
@@ -243,7 +276,7 @@ impl ShotTree {
             .iter()
             .map(|entry| {
                 let delay = hold - entry.track.duration_ticks();
-                (entry, entry.track.sample((ticks - delay).max(0)))
+                (entry, entry.track.sample(ticks - delay))
             })
             .collect()
     }

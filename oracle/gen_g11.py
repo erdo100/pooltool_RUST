@@ -417,10 +417,94 @@ def interval_effects(out: Path) -> None:
     )
 
 
+def stroke_tracks(out: Path) -> None:
+    """The stroke part of the shot tree: ``Parallel(Sequence(Wait(hold - d), Sequence(Show, strokes, Hide)))``.
+
+    ``scene.build_shot_animation`` hides every cue stick, then builds one stroke per system. The table holds, for
+    random strokes and random ``setT`` scripts (from the initial, the paused and the finished state, and after
+    ``clearToInitial``), whether each stick is hidden and where it is after each ``setT``.
+    """
+    from direct.interval.IntervalGlobal import Parallel, Sequence, Wait
+    from direct.interval.LerpInterval import LerpPosInterval
+    from panda3d.core import NodePath
+    from panda3d.direct import HideInterval, ShowInterval
+
+    rng = c.rng_for("g11/stroke_tracks")
+    cases = []
+    for k in range(60):
+        n_strokes = int(rng.integers(1, 4))
+        strokes = []
+        for _ in range(n_strokes):
+            n = int(rng.integers(0, 9))
+            durations = [float(x) for x in rng.choice([0.0004, 0.0136, 0.0333333, 0.0777, 0.1234, 0.25, 0.4], size=n)]
+            xs = [0.0] + [float(x) for x in rng.uniform(-0.05, 0.3, size=n)]
+            strokes.append({"durations": durations, "xs": xs, "y": float(rng.uniform(-0.1, 0.0)), "z": float(rng.uniform(0, 0.03))})
+        nodes = [NodePath(f"stick{i}") for i in range(n_strokes)]
+        seqs = []
+        for node, s in zip(nodes, strokes, strict=True):
+            node.set_pos(s["xs"][0], s["y"], s["z"])
+            node.hide()
+            lerps = [
+                LerpPosInterval(node, s["durations"][i], (s["xs"][i + 1], s["y"], s["z"]))
+                for i in range(len(s["durations"]))
+            ]
+            seqs.append(Sequence(ShowInterval(node), Sequence(*lerps), HideInterval(node)))
+        hold = max(s.get_duration() for s in seqs)
+        tree = Parallel(*(Sequence(Wait(hold - s.get_duration()), s) for s in seqs))
+        for mode in ("initial", "paused", "final", "cleared"):
+            for node, s in zip(nodes, strokes, strict=True):
+                node.set_pos(s["xs"][0], s["y"], s["z"])
+                node.hide()
+            tree.clearToInitial()
+            if mode == "paused":
+                tree.start()
+                tree.pause()
+            elif mode in ("final", "cleared"):
+                tree.finish()
+                if mode == "cleared":
+                    tree.clearToInitial()
+            for node, s in zip(nodes, strokes, strict=True):
+                node.set_pos(s["xs"][0], s["y"], s["z"])
+                node.hide()
+            dur = tree.get_duration()
+            times = [0.0, dur, dur / 2] + [float(x) for x in rng.uniform(0, dur, size=8)]
+            times += [float(hold - s.get_duration()) + float(x) for s in seqs for x in (0.0, 0.001, 0.002)]
+            times = [min(max(x, 0.0), dur) for x in times]
+            times += [times[-1], 0.0, dur, 0.0]
+            samples = []
+            for t in times:
+                tree.set_t(t)
+                samples.append(
+                    {
+                        "t": t,
+                        "hidden": [bool(node.is_hidden()) for node in nodes],
+                        "x": [float(node.get_x()) for node in nodes],
+                    }
+                )
+            cases.append(
+                {
+                    "in": {"case": k, "mode": mode, "strokes": strokes, "durations": [float(s.get_duration()) for s in seqs],
+                           "hold": float(hold)},
+                    "out": {"duration": float(dur), "samples": samples},
+                }
+            )
+    c.write_table(
+        out / SUB / "stroke_tracks.json",
+        {
+            "function": "Parallel(Sequence(Wait, Sequence(ShowInterval, LerpPosIntervals, HideInterval)))",
+            "note": "hidden and x of each stick after each set_t, from four starting states",
+            "n_cases": len(cases),
+            "n_errors": 0,
+        },
+        [c.to_data(x) for x in cases],
+    )
+
+
 def generate(out: Path) -> None:
     off_table(out)
     playback(out)
     interval_effects(out)
+    stroke_tracks(out)
 
 
 if __name__ == "__main__":
@@ -428,4 +512,10 @@ if __name__ == "__main__":
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=c.FIXTURES_DIR)
-    generate(ap.parse_args().out)
+    ap.add_argument("--only", nargs="*", help="generate only these tables (function names)")
+    args = ap.parse_args()
+    if args.only:
+        for name in args.only:
+            globals()[name](args.out)
+    else:
+        generate(args.out)
