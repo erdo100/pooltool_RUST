@@ -17,6 +17,9 @@
 //! depth first (children by their `sort`, then by attachment order), derives the
 //! inherited state of every draw entity (bin, transparency, color scale and
 //! color, texture) and sorts the entities by `(bin, draw order, traversal index)`.
+//! `aspect2d` is a `PGTop` in Panda and puts everything below it into `unsorted`
+//! (P07: the HUD is drawn over the translucent backdrop of an overlay, which sits
+//! directly under `render2d`).
 //! The position in that order becomes the `depth_bias` of the material, which is
 //! how Bevy orders blended meshes at equal depth.
 //!
@@ -256,13 +259,15 @@ pub fn load_texture(world: &mut World, path: &Path) -> Result<Texture> {
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
+    // Panda's default `texture-minfilter` is `linear`: plain bilinear minification,
+    // no mipmaps (the crosshairs of the HUD are drawn at a third of their size and keep
+    // their crisp dark lines).
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Nearest,
         ..default()
     });
-    crate::mipmaps::generate_mipmaps(&mut image);
     let handle = world
         .get_resource_mut::<Assets<Image>>()
         .map(|mut a| a.add(image))
@@ -663,6 +668,9 @@ pub fn sync_gui2d(world: &mut World) {
     let Some(root) = render2d.entity() else {
         return;
     };
+    let aspect2d = world
+        .get_resource::<Global>()
+        .and_then(|g| g.aspect2d.entity());
     if !world.contains_resource::<Assets<StandardMaterial>>() {
         return;
     }
@@ -683,6 +691,12 @@ pub fn sync_gui2d(world: &mut World) {
     )];
     while let Some((entity, parent_state)) = stack.pop() {
         let mut state = parent_state;
+        if Some(entity) == aspect2d {
+            // `aspect2d` is a `PGTop`, which draws everything below it in the `unsorted` bin
+            // (traversal order, no depth test): over what sits directly under `render2d`
+            // in `opaque` or `transparent`, such as the translucent backdrop of an overlay.
+            state.bin = Some(("unsorted".to_string(), 0));
+        }
         if let Some(attribs) = world.get::<NodeAttribs>(entity) {
             if attribs.bin.is_some() {
                 state.bin = attribs.bin.clone();
@@ -950,10 +964,11 @@ pub fn spawn_gui_camera(mut commands: Commands) {
     ));
 }
 
-/// The size of the image of the layer.
+/// The size of the image of the layer, and the image.
 #[derive(Resource, Default)]
 struct LayerImage {
     size: UVec2,
+    handle: Option<Handle<Image>>,
 }
 
 /// Keeps the image of the layer as large as the target of the composite camera.
@@ -980,6 +995,7 @@ fn sync_layer_image(
         None,
     ));
     state.size = size;
+    state.handle = Some(image.clone());
     if let Ok((entity, mut layer_camera)) = layer.single_mut() {
         layer_camera.is_active = true;
         commands
@@ -989,6 +1005,58 @@ fn sync_layer_image(
     commands
         .entity(composite_entity)
         .insert(composite::Gui2dComposite { layer: image });
+}
+
+/// Puts the composite pass on the camera that holds the scene.
+///
+/// Bevy keeps one main texture per target, format and multisampling. The cameras of the
+/// scene are `Hdr` with 4 samples, the camera of the 2D layer is not, so the layer
+/// camera's main texture is its own and empty: its composite would see no scene, and
+/// the hardware would blend its result onto the window in linear light (P07: the
+/// translucent backdrop of an overlay darkened the scene to 0.6 in linear light, where
+/// Panda gives 0.6 of the numbers; the 2D layer itself is blended in numbers). So the
+/// pass runs on the last camera of the scene that draws into the same target, after its
+/// tonemapping, where it sees the scene; only a window without a scene (the menus)
+/// keeps it on the layer camera.
+fn route_composite(
+    mut commands: Commands,
+    layer: Res<LayerImage>,
+    layer_camera: Query<(Entity, &Camera, Option<&bevy::camera::RenderTarget>), With<Gui2dCamera>>,
+    cameras: Query<
+        (Entity, &Camera, Option<&bevy::camera::RenderTarget>),
+        (
+            With<Camera3d>,
+            Without<Gui2dCamera>,
+            Without<Gui2dLayerCamera>,
+        ),
+    >,
+    carrying: Query<Entity, With<composite::Gui2dComposite>>,
+) {
+    let (Some(handle), Ok((layer_entity, _, layer_target))) =
+        (layer.handle.clone(), layer_camera.single())
+    else {
+        return;
+    };
+    let target_of = |t: Option<&bevy::camera::RenderTarget>| format!("{t:?}");
+    let layer_target = target_of(layer_target);
+    let scene = cameras
+        .iter()
+        .filter(|(_, camera, target)| camera.is_active && target_of(*target) == layer_target)
+        .max_by_key(|(_, camera, _)| camera.order)
+        .map(|(entity, _, _)| entity);
+    let chosen = scene.unwrap_or(layer_entity);
+    for entity in &carrying {
+        if entity != chosen {
+            commands
+                .entity(entity)
+                .remove::<composite::Gui2dComposite>();
+        }
+    }
+    if !carrying.contains(chosen) {
+        commands
+            .entity(chosen)
+            .insert(composite::Gui2dComposite { layer: handle });
+    }
 }
 
 /// The 2D layer: the camera, the font pool and the per-frame styling and
@@ -1004,7 +1072,7 @@ impl Plugin for Gui2dPlugin {
             .init_resource::<LayerImage>()
             .add_plugins(composite::CompositePlugin)
             .add_systems(Startup, spawn_gui_camera)
-            .add_systems(PostUpdate, sync_layer_image)
+            .add_systems(PostUpdate, (sync_layer_image, route_composite).chain())
             .add_systems(
                 PostUpdate,
                 (

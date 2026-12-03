@@ -907,6 +907,12 @@ def run_game(ctx: Ctx, ids: list[str]) -> None:
         cam.rotate(phi=aim_at(target))
         active.cue.set_state(V0=V0)
         ctx.settle(3)
+        # the cue as the aim mode left it when the key is pressed: what the strike uses
+        # (theta and the others follow the camera and the balls, so the port plays the
+        # same shot only with these)
+        c = active.cue
+        taken[-1]["cue"] = {"phi": float(c.phi), "theta": float(c.theta), "a": float(c.a),
+                            "b": float(c.b), "V0": float(c.V0)}
         modes[Mode.aim].keymap[Action.exec_shot] = True
         steps = 0
         while Global.mode_mgr.mode != Mode.shot:
@@ -922,6 +928,10 @@ def run_game(ctx: Ctx, ids: list[str]) -> None:
         assert Global.mode_mgr.mode == Mode.aim, Global.mode_mgr.mode
 
     taken: list[dict] = []
+    # The system the shots start from. The earlier screens of this run (ball in hand, the
+    # overlays) have moved balls on the way, so it is not the rack of H-1; the port starts
+    # its game from this and plays the recorded shots.
+    before_shots = dump_system(multisystem.active)
     take_shot(["1"], [6.0, 4.0, 8.0])
     take_shot(["2", "3", "5", "6", "7", "8", "9"], [2.0, 3.0, 4.0])
     ctx.settle(2)
@@ -935,7 +945,8 @@ def run_game(ctx: Ctx, ids: list[str]) -> None:
                              "keymap[exec_shot] = True; wait for the simulation; shot mode: "
                              "keymap[aim] = True (key `a`)",
                              "log fades finished; 2 frames"],
-         **scene_extra("aim", shots_taken=2, shots=taken, log=log_texts))
+         **scene_extra("aim", shots_taken=2, shots=taken, log=log_texts,
+                       scene_before_shots=before_shots))
 
     if "O-5" in want:
         from collections import Counter
@@ -951,7 +962,8 @@ def run_game(ctx: Ctx, ids: list[str]) -> None:
                                  "shot_info.game_over = True, winner = Player 1; "
                                  "score Player 1: 3, Player 2: 1",
                                  "change_mode(game_over); 3 frames"],
-             **scene_extra("game_over", shots_taken=2,
+             **scene_extra("game_over", shots_taken=2, shots=taken,
+                           scene_before_shots=before_shots,
                            score={p.name: int(Global.game.score[p.name])
                                   for p in Global.game.players}))
 
