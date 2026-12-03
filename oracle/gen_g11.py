@@ -1,6 +1,6 @@
 """Reference data of work package G11 (scene, playback, off-table tail, system render) -> fixtures/g11/.
 
-Three tables, produced by the upstream code at the pinned commit and by Panda3D 1.11:
+Five tables, produced by the upstream code at the pinned commit and by Panda3D 1.11:
 
 * ``g11/off_table.json``: the render-only tail of a ball that left the table.
   - ``tails`` (``in`` = the arguments of the numba function ``_tail``): ``out`` is ``rvws`` and ``ss``.
@@ -21,6 +21,16 @@ Three tables, produced by the upstream code at the pinned commit and by Panda3D 
   ``tick``).
 * ``g11/interval_effects.json``: what ``clearToInitial`` and ``pause`` do to the nodes an interval
   drives (decides what ``ShotPlayback.destroy`` means for the nodes).
+* ``g11/stroke_tracks.json``: the stroke part of the shot tree, ``Parallel(Sequence(Wait(hold - d), Sequence(
+  ShowInterval, LerpPosIntervals, HideInterval)))``: whether each stick is hidden and its x after every ``setT``,
+  from the initial, the paused, the finished and the cleared state.
+* ``g11/scene.json`` and ``g11/scene_systems/*.msgpack``: ``SceneController`` in the offscreen ``Interface``:
+  scripted scenes (``record_stroke``, ``build_shot_animation``, ``seek``, ``play``/``pause``/``resume``/``stop``/
+  ``restart``/``step``/``loop``, ``advance`` frames of 0.1 s, ``switch_to_shot``, ``switch_rendered_system``,
+  parallel mode, ``change_speed``, ``rebuild_animation``, ``set_alpha``) on the systems saved next to it, and after
+  every step the playback (``t`` rounded to 1e-9: the clock's frame time carries noise), the active system and, for
+  each rendered ball, its position, quaternion, alpha, hidden flags and shadow, and for each cue the stick and focus
+  nodes.
 
     .\\oracle\\run.ps1 oracle\\gen_g11.py                 -> fixtures/g11/
     .\\oracle\\run.ps1 oracle\\gen_g11.py --out some\\dir  -> some\\dir/g11/
@@ -710,7 +720,8 @@ def scene(out: Path) -> None:
             "playback": None
             if pb is None
             else {
-                "t": float(pb.t),
+                # the clock's frame time is a sum of real elapsed seconds: 1e-15 of noise per run
+                "t": round(float(pb.t), 9),
                 "state": pb.state.value,
                 "duration": float(pb.duration),
                 "start": float(pb.start),
