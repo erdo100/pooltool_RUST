@@ -243,6 +243,26 @@ pub struct GraphicsSpec {
     pub physical_based_rendering: bool,
 }
 
+/// One ball of the oracle's scene (`scene.balls.<id>` of an index entry): the exact
+/// system the oracle photographed, so the port does not depend on which numbered
+/// ball its own rack puts where (D7: Python's rack depends on string hashing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneBallSpec {
+    pub id: String,
+    pub rvw: [[f64; 3]; 3],
+    pub s: i64,
+    pub radius: f64,
+    pub ballset: Option<String>,
+    pub orientation_pos: [f64; 4],
+    pub orientation_sphere: [f64; 4],
+}
+
+/// The `scene` of an index entry: the balls of the oracle's system.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SceneSpec {
+    pub balls: Vec<SceneBallSpec>,
+}
+
 /// One entry of `fixtures/gui/screens/index.json`, the part the tool needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenSpec {
@@ -260,6 +280,8 @@ pub struct ScreenSpec {
     pub seed: Option<u32>,
     pub graphics: Option<GraphicsSpec>,
     pub camera: Option<CameraSpec>,
+    /// The oracle's system of a scene entry (ball ids, positions, orientations).
+    pub scene: Option<SceneSpec>,
     /// `mode` of a game entry (`"aim"`, `"menu"`), `None` for scenes.
     pub mode: Option<String>,
 }
@@ -531,6 +553,7 @@ mod tests {
             seed: None,
             graphics: None,
             camera: None,
+            scene: None,
             mode: None,
         };
         assert_eq!(spec("C-1").carom_indices(), Some((0, 0)));

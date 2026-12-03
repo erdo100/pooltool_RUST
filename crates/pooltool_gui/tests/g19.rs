@@ -26,6 +26,7 @@ fn spec(id: &str) -> ScreenSpec {
         seed: None,
         graphics: None,
         camera: None,
+        scene: None,
         mode: None,
     }
 }
@@ -70,6 +71,32 @@ fn scene_entries_carry_what_the_renderer_needs() {
             s["game_type"].is_string() && s["table_name"].is_string(),
             "{id}"
         );
+    }
+}
+
+/// The oracle records the exact system of every scene screen (ball ids, positions,
+/// orientations, ballset): the tool renders that system, so the comparison does not
+/// measure which numbered ball the port's rack (sorted order, D7) puts where.
+#[test]
+fn scene_entries_record_the_oracles_system() {
+    for s in index() {
+        let id = s["id"].as_str().unwrap();
+        if spec(id).kind() != ScreenKind::Scene3D {
+            continue;
+        }
+        let balls = s["scene"]["balls"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no scene"));
+        assert!(!balls.is_empty(), "{id}");
+        for (bid, b) in balls {
+            assert_eq!(b["rvw"].as_array().unwrap().len(), 3, "{id} ball {bid}");
+            assert!(b["R"].is_f64(), "{id} ball {bid}");
+            for key in ["pos", "sphere"] {
+                let q = &b["initial_orientation"][key];
+                assert_eq!(q.as_array().unwrap().len(), 4, "{id} ball {bid} {key}");
+            }
+        }
+        assert!(s["scene"]["cue"]["cue_ball_id"].is_string(), "{id}");
     }
 }
 
