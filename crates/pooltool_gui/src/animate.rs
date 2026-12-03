@@ -746,7 +746,7 @@ pub fn build_app(config: ShowBaseConfig) -> App {
         crate::simplepbr::SimplePbrPlugin,
     ))
     .insert_resource(SimplePbrSettings::default())
-        .insert_resource(ConfigResource(config));
+    .insert_resource(ConfigResource(config));
     app
 }
 
