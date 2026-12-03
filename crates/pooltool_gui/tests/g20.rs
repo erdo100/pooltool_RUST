@@ -391,8 +391,8 @@ fn get_graphics_texture_replaces_the_old_texture() {
 }
 
 /// "Nor the cue, so the playback starts at the strike": no mesh under `cue_stick`
-/// is drawn (Bevy kept drawing the cylinder of the model under a hidden stick,
-/// see `hide_cue_for_good`).
+/// is drawn (Bevy kept drawing the cylinder of the model under a hidden stick until
+/// `NodePath::hide` brought the subtree up to date, P01).
 #[test]
 fn the_cue_is_not_drawn() {
     let _guard = lock();
