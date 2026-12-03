@@ -151,6 +151,7 @@ impl Widget {
                 align: Some(Alignment::Left),
                 font,
                 fg: t.fg,
+                shadow: t.shadow,
                 scale: Some((1.0, 1.0)),
                 may_change: true,
                 ..Default::default()

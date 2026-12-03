@@ -16,7 +16,16 @@ use pooltool_gui::panda::text::assembler::Alignment;
 use pooltool_gui::panda::text::{FontId, FontPool, TextNodeData};
 use pooltool_gui::panda::{NodePath, PandaRuntimePlugin};
 
+/// The app of the tests that compare the menus with the real pooltool: its menus are built
+/// with the look of Python's widgets (`PythonMenuLook`, deviation D16 of CONTRACT.md).
 pub fn gui_app() -> App {
+    let mut app = readable_gui_app();
+    app.insert_resource(pooltool_gui::menu::_datatypes::PythonMenuLook);
+    app
+}
+
+/// The app with the readable menus of D16 (what the program builds).
+pub fn readable_gui_app() -> App {
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -823,9 +832,8 @@ fn menu_main_menu_hover_new_game() {
 #[test]
 fn menu_game_setup_popup_open() {
     let _guard = default_settings();
-    let mut app = gui_app();
+    let mut app = readable_gui_app();
     let world = app.world_mut();
-    let a2d = world.resource::<Global>().aspect2d;
     show(world, "game_setup");
     boop(world);
     boop(world);
@@ -840,16 +848,30 @@ fn menu_game_setup_popup_open() {
     dd.dropdown.show_popup_menu(world);
     boop(world);
     boop(world);
-    let (area, backdrop) = roots(world);
-    let fx = fixture("menu_game_setup_popup_open");
-    report(compare_roots(
-        world,
-        &[area, backdrop],
-        &fx,
-        a2d,
-        "popup_open",
-        FULL,
-    ));
+    // Deviation D16 (P10, readable menus): the popup of the dropdown is no longer laid
+    // over the button as in Python (fixture `menu_game_setup_popup_open`); it opens
+    // directly below the box, aligned to its left edge and at least as wide.
+    let render2d = world.resource::<Global>().render2d;
+    let popup = dd.dropdown.popup_menu(world);
+    assert!(!popup.is_hidden(world));
+    let bb = dd.dropdown.get_bounds(world, 0);
+    let pb = Widget(popup).get_bounds(world, 0);
+    let at = |world: &World, np: pooltool_gui::panda::NodePath, x: f32, z: f32| {
+        render2d.get_relative_point(world, np, Vec3::new(x, 0.0, z))
+    };
+    let box_bottom_left = at(world, dd.dropdown.0, bb[0], bb[2]);
+    let box_right = at(world, dd.dropdown.0, bb[1], bb[2]).x;
+    let popup_top_left = at(world, popup, pb[0], pb[3]);
+    let popup_right = at(world, popup, pb[1], pb[3]).x;
+    assert!((popup_top_left.x - box_bottom_left.x).abs() < 1e-3);
+    // directly below the box, or directly above it when there is no room below
+    let box_top_left = at(world, dd.dropdown.0, bb[0], bb[3]);
+    let popup_bottom_left = at(world, popup, pb[0], pb[2]);
+    assert!(
+        (popup_top_left.z - box_bottom_left.z).abs() < 1e-3
+            || (popup_bottom_left.z - box_top_left.z).abs() < 1e-3
+    );
+    assert!(popup_right >= box_right - 1e-3);
 }
 
 // ---------------------------------------------------------------------------

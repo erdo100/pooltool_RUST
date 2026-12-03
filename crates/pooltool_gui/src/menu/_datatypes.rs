@@ -33,7 +33,7 @@ use crate::panda::NodePath;
 use crate::panda::directgui::check_button::{BoxPlacement, CheckButtonOptions};
 use crate::panda::directgui::entry::EntryOptions;
 use crate::panda::directgui::mouse::PgMouse;
-use crate::panda::directgui::option_menu::{ENTER, EXIT, OptionMenuOptions};
+use crate::panda::directgui::option_menu::{ENTER, EXIT, OptionMenuOptions, Readable};
 use crate::panda::directgui::scroll::ScrolledFrameOptions;
 use crate::panda::directgui::widget::{
     Command, GuiImage, Relief, TextOptions, Widget, WidgetOptions, widget_mut,
@@ -67,6 +67,15 @@ pub const INFO_SCALE: f64 = 0.025;
 pub const INFO_TEXT_SCALE: f64 = 0.05;
 pub const TITLE_FONT: &str = "LABTSECW";
 pub const BUTTON_FONT: &str = "LABTSECW";
+/// P10 (CONTRACT.md D16): the font of the values in dropdowns and input fields. It is
+/// wider than `LABTSECW` and, with [`FIELD_SHADOW`], drawn one pixel heavier.
+pub const FIELD_FONT: &str = "LABTSECS";
+/// P10: the dark color of the values in fields, the text of the field's faux bold
+/// (the text shadow of 1 pixel) and the labels of the rows.
+pub const FIELD_TEXT_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub const FIELD_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// P10: the fill of a dropdown box and an input field.
+pub const FIELD_FILL: [f32; 4] = [0.98, 0.98, 0.98, 1.0];
 /// The text of the message above an entry before an error replaced it.
 pub const INPUT_MESSAGE: &str = "Enter to confirm. Esc to cancel.";
 
@@ -96,6 +105,27 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn font_named(world: &mut World, font: &str) -> FontId {
     load_font(world, Some(font)).unwrap_or_else(|e| raise(&e))
+}
+
+/// P10: insert this resource to build the elements of the menus with the look of
+/// Python's DirectCheckButton, DirectOptionMenu and DirectEntry (the tests that compare
+/// the menus with the fixtures of the real pooltool do). Without it the readable look
+/// of CONTRACT.md D16 is built.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct PythonMenuLook;
+
+fn readable_menus(world: &World) -> bool {
+    !world.contains_resource::<PythonMenuLook>()
+}
+
+/// P10: the font of field values with the pixels per unit of the menu fonts.
+fn field_font(world: &mut World) -> FontId {
+    let font = font_named(world, FIELD_FONT);
+    let mut pool = world.resource_mut::<FontPool>();
+    if pool.get(font).get_num_pages() == 0 {
+        pool.get_mut(font).set_pixels_per_unit(90.0);
+    }
+    font
 }
 
 /// Whether the node still exists (`not np.is_empty()` of a removed node).
@@ -190,6 +220,22 @@ fn menu_label(world: &mut World, text: &str, scale: f64, font: Option<FontId>) -
     o.relief = Relief::None;
     o.text_options = TextOptions {
         fg: Some(TEXT_COLOR),
+        align: Some(Alignment::Left),
+        font,
+        ..Default::default()
+    };
+    Widget::new_label(world, o)
+}
+
+/// P10: the name of a row of a dropdown, checkbox or input: black with a 1 pixel
+/// shadow, so it reads better on the grey menu (same size and place as before).
+fn row_label(world: &mut World, text: &str, scale: f64, font: Option<FontId>) -> Widget {
+    let mut o = WidgetOptions::label().with_text(text);
+    o.scale = Some(Vec3::splat(scale as f32));
+    o.relief = Relief::None;
+    o.text_options = TextOptions {
+        fg: Some(FIELD_TEXT_COLOR),
+        shadow: Some(FIELD_SHADOW),
         align: Some(Alignment::Left),
         font,
         ..Default::default()
@@ -465,11 +511,20 @@ impl MenuDropdown {
             initial_selection.to_string()
         };
         let tf = font_named(world, title_font);
-        let bf = font_named(world, button_font);
+        let readable = readable_menus(world);
+        let bf = if readable {
+            field_font(world)
+        } else {
+            font_named(world, button_font)
+        };
         // Create header label
-        let title = menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf));
+        let title = if readable {
+            row_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        } else {
+            menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        };
 
-        // Create dropdown
+        // Create dropdown (P10: the readable dropdown, CONTRACT.md D16)
         let marker = load_image_as_plane(world, &menu_assets().join("dropdown_marker.png"), 600);
         let mut o = OptionMenuOptions::default();
         o.items = options.to_vec();
@@ -488,6 +543,22 @@ impl MenuDropdown {
             ..Default::default()
         };
         o.base.relief = Relief::Ridge;
+        if readable {
+            o.readable = Some(Readable::default());
+            o.highlight_color = [0.62, 0.77, 0.95, 1.0];
+            o.base.text_options.fg = Some(FIELD_TEXT_COLOR);
+            o.base.text_options.shadow = Some(FIELD_SHADOW);
+            o.item.relief = Relief::Flat;
+            o.item.frame_color = vec![Readable::default().item_color];
+            o.item.text_options = TextOptions {
+                fg: Some(FIELD_TEXT_COLOR),
+                shadow: Some(FIELD_SHADOW),
+                align: Some(Alignment::Left),
+                font: Some(bf),
+                ..Default::default()
+            };
+            o.popup_marker.image_color = Some(Vec4::new(0.1, 0.1, 0.1, 1.0));
+        }
         o.popup_marker.scale = Some(Vec3::splat(0.6));
         o.popup_marker.image = Some(vec![Some(GuiImage::Node(marker))]);
         o.popup_marker.relief = Relief::None;
@@ -504,7 +575,14 @@ impl MenuDropdown {
             })
         });
         let dropdown = Widget::new_option_menu(world, o);
-        dropdown.set_frame_color(world, &[[1.0, 1.0, 1.0, 0.3]]);
+        dropdown.set_frame_color(
+            world,
+            &[if readable {
+                FIELD_FILL
+            } else {
+                [1.0, 1.0, 1.0, 0.3]
+            }],
+        );
 
         // Create info button if description provided
         let info_button = create_info_button(world, description);
@@ -584,10 +662,15 @@ impl MenuCheckbox {
     ) -> Self {
         let tf = font_named(world, title_font);
         let bf = font_named(world, button_font);
+        let readable = readable_menus(world);
         // Create header label
-        let title = menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf));
+        let title = if readable {
+            row_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        } else {
+            menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        };
 
-        // Create checkbox with wrapped command to convert int to bool
+        // Create checkbox (P10: a real box with a check mark picture, CONTRACT.md D16) with wrapped command to convert int to bool
         let wrapped_command: Option<Command> = command.clone().map(|c| -> Command {
             Arc::new(move |ctx, args| {
                 let value = match args.first() {
@@ -611,6 +694,9 @@ impl MenuCheckbox {
         };
         o.base.relief = Relief::Ridge;
         o.base.frame_color = vec![[1.0, 1.0, 1.0, 0.3]];
+        if readable {
+            o.check_mark = Some(menu_assets().join("checked.png"));
+        }
         o.base.command = wrapped_command;
         let checkbox = Widget::new_check_button(world, o);
 
@@ -684,8 +770,17 @@ impl MenuInput {
         width: f32,
     ) -> Self {
         let tf = font_named(world, title_font);
-        let bf = font_named(world, button_font);
-        let title = menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf));
+        let readable = readable_menus(world);
+        let bf = if readable {
+            field_font(world)
+        } else {
+            font_named(world, button_font)
+        };
+        let title = if readable {
+            row_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        } else {
+            menu_label(world, &format!("{name}:"), AUX_TEXT_SCALE, Some(tf))
+        };
 
         let aspect2d = world.resource::<Global>().aspect2d;
         let message = create_message(world, INPUT_MESSAGE, INFO_COLOR, aspect2d);
@@ -698,9 +793,18 @@ impl MenuInput {
         base.num_states = 3;
         base.scale = Some(Vec3::splat(INPUT_TEXT_SCALE as f32));
         base.relief = Relief::Sunken;
-        base.frame_color = vec![[1.0, 1.0, 1.0, 0.7]];
+        base.frame_color = vec![if readable {
+            FIELD_FILL
+        } else {
+            [1.0, 1.0, 1.0, 0.7]
+        }];
         base.text_options = TextOptions {
-            fg: Some(TEXT_COLOR),
+            fg: Some(if readable {
+                FIELD_TEXT_COLOR
+            } else {
+                TEXT_COLOR
+            }),
+            shadow: readable.then_some(FIELD_SHADOW),
             font: Some(bf),
             ..Default::default()
         };
