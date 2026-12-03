@@ -19,9 +19,9 @@
 //! * **`Global.game` is a shim**: [`ShotGame`] in the slot [`GameSlot`]. A `Ruleset` is
 //!   not `Send + Sync`, so the game package (G16) registers an adapter.
 //!   PREWORK(G16): needs G16: register the adapter around `Global.game`.
-//! * **`cue_avoid.init_collisions()` is [`init_cue_avoid_collisions`]**, a no-op until
-//!   the cue avoidance (G13) is merged. PREWORK(G13): needs G13: call
-//!   `CueAvoid::init_collisions` there.
+//! * **`cue_avoid.init_collisions()` is [`crate::collision::init_collisions_in`]**: the
+//!   scene is out of its slot inside the mode, so the function that takes only the
+//!   `CueAvoid` singleton out of `Global` is the one called here.
 //! * **Errors of the scene and the camera panic** (`expect`) where Python raises out of
 //!   the task; the test harness turns a panic in a task into a failed test.
 
@@ -360,31 +360,6 @@ pub trait ShotGame: Send + Sync {
 /// The slot of `Global.game` as far as the shot mode reads it.
 pub struct GameSlot(pub Box<dyn ShotGame>);
 
-/// `cue_avoid.init_collisions()`. PREWORK(G13): needs G13: calls
-/// `CueAvoid::init_collisions` once `ani/collision.py` is ported. Until then it does
-/// only the part the shot mode depends on: without `settings.gameplay.cue_collision`
-/// nothing happens, otherwise the stick gets its focus ball when it has none
-/// (`visual.cue.init_focus(visual.balls[cue_ball_id])`), which
-/// `cue.set_render_state_as_object_state()` needs. The collision nodes are not built.
-pub fn init_cue_avoid_collisions(ctx: &mut Ctx, scene: &mut SceneController) {
-    let cue_collision = pooltool::config::settings()
-        .gameplay()
-        .map_or(true, |g| g.cue_collision);
-    if !cue_collision || scene.cue().has_focus {
-        return;
-    }
-    let system = scene.system_mut();
-    let ball_id = system.system.cue.cue_ball_id.clone();
-    let ball = system
-        .balls
-        .get(&ball_id)
-        .unwrap_or_else(|| panic!("KeyError: '{ball_id}'"));
-    system
-        .cue
-        .init_focus(ctx.world(), ball)
-        .expect("init_focus");
-}
-
 // ---------------------------------------------------------------------------
 // Helpers on the slots
 // ---------------------------------------------------------------------------
@@ -632,7 +607,7 @@ fn switch_shot(ctx: &mut Ctx, find: fn(&[bool], usize) -> usize) {
             .switch_to_shot(ctx, shot_index as isize)
             .expect("switch_to_shot");
         update_hud(ctx, scene);
-        init_cue_avoid_collisions(ctx, scene);
+        crate::collision::init_collisions_in(ctx, scene);
     });
 }
 
@@ -791,7 +766,7 @@ fn exit_advance(ctx: &mut Ctx, scene: &mut SceneController) {
         .expect("switch_rendered_system");
     update_hud(ctx, scene);
 
-    init_cue_avoid_collisions(ctx, scene);
+    crate::collision::init_collisions_in(ctx, scene);
     scene
         .multisystem
         .active_mut()
@@ -822,7 +797,7 @@ fn exit_reset(ctx: &mut Ctx, scene: &mut SceneController) {
                 .switch_rendered_system(ctx, -1)
                 .expect("switch_rendered_system");
             update_hud(ctx, scene);
-            init_cue_avoid_collisions(ctx, scene);
+            crate::collision::init_collisions_in(ctx, scene);
         }
         ResetPlan::ResetAnimation => scene.reset_animation(),
     }

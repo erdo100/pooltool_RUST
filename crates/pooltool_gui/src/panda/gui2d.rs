@@ -914,7 +914,7 @@ pub fn spawn_gui_camera(mut commands: Commands) {
         bevy::core_pipeline::tonemapping::DebandDither::Disabled,
         Camera {
             order: 10,
-            clear_color: ClearColorConfig::None,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
             ..default()
         },
         RenderLayers::layer(EMPTY_LAYER),

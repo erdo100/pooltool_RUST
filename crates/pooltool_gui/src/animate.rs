@@ -36,8 +36,6 @@
 //!   a node removes its descendants.
 //! * **The game over screen reads a summary slot** that [`GameOverWithSummary`] fills from
 //!   the ruleset when the mode is entered (the mode of G12 cannot read the ruleset).
-//! * **The shot mode is wrapped** ([`ShotWithCollisions`]) until `modes/shot.rs` calls the
-//!   real `cue_avoid.init_collisions()`.
 //! * **The window loop is Bevy's**: `Game.start` / `taskMgr.run()` is `App::run`
 //!   ([`run_game`]); a handler that fails ends the application with an error exit
 //!   ([`fatal`]) where an exception ends Panda's `taskMgr.run()`.
@@ -72,7 +70,7 @@ use crate::modes::datatypes::{
     get_keymap, init_modes, last_mode, update_event_baseline, with_mode,
 };
 use crate::modes::game_over::GameSummary;
-use crate::modes::shot::{GameSlot, ShotEnter, ShotExit, ShotExitKey, ShotGame, ShotMode};
+use crate::modes::shot::{GameSlot, ShotEnter, ShotGame, ShotMode};
 use crate::objects::datatypes::{Render, RenderError};
 use crate::panda::clock::ClockMode;
 use crate::panda::gui2d::OnscreenTextOptions;
@@ -740,9 +738,15 @@ pub fn build_app(config: ShowBaseConfig) -> App {
         primary_window: Some(crate::panda::window::primary_window()),
         ..default()
     }));
-    app.add_plugins((crate::PooltoolGuiPlugin, crate::simplepbr::SimplePbrPlugin))
-        .insert_resource(SimplePbrSettings::default())
-        .insert_resource(ConfigResource(config));
+    // `Gui2dPlugin`: the camera of `render2d` and `aspect2d`; without it the menu, the HUD
+    // and the overlays are not drawn.
+    app.add_plugins((
+        crate::PooltoolGuiPlugin,
+        crate::panda::gui2d::Gui2dPlugin,
+        crate::simplepbr::SimplePbrPlugin,
+    ))
+    .insert_resource(SimplePbrSettings::default())
+    .insert_resource(ConfigResource(config));
     app
 }
 
@@ -1199,30 +1203,16 @@ fn install_singletons(ctx: &mut Ctx) -> Result<()> {
     Ok(())
 }
 
-/// `all_modes`: every mode, in the alphabetical order of the Python imports. (The
-/// list [`crate::modes::all_modes`] of G12 holds the modes of G12 and G13 only.)
-/// The game over screen is wrapped by [`GameOverWithSummary`].
+/// `all_modes` of the game: [`crate::modes::all_modes`] with the game over screen
+/// wrapped by [`GameOverWithSummary`] (the one factory this module still replaces).
 pub fn all_modes_of_the_game() -> Vec<(Mode, ModeFactory)> {
-    use crate::modes::{
-        aim::AimMode, ball_in_hand::BallInHandMode, calculate::CalculateMode,
-        call_shot::CallShotMode, cam_load::CamLoadMode, cam_save::CamSaveMode, menu::MenuMode,
-        pick_ball::PickBallMode, purgatory::PurgatoryMode, stroke::StrokeMode, view::ViewMode,
-    };
-    vec![
-        (Mode::aim, AimMode::factory as ModeFactory),
-        (Mode::ball_in_hand, BallInHandMode::factory),
-        (Mode::calculate, CalculateMode::factory),
-        (Mode::call_shot, CallShotMode::factory),
-        (Mode::cam_load, CamLoadMode::factory),
-        (Mode::cam_save, CamSaveMode::factory),
-        (Mode::game_over, GameOverWithSummary::factory),
-        (Mode::menu, MenuMode::factory),
-        (Mode::pick_ball, PickBallMode::factory),
-        (Mode::purgatory, PurgatoryMode::factory),
-        (Mode::shot, ShotWithCollisions::factory),
-        (Mode::stroke, StrokeMode::factory),
-        (Mode::view, ViewMode::factory),
-    ]
+    crate::modes::all_modes()
+        .into_iter()
+        .map(|(mode, factory)| match mode {
+            Mode::game_over => (mode, GameOverWithSummary::factory as ModeFactory),
+            _ => (mode, factory),
+        })
+        .collect()
 }
 
 /// `Global.register_mode_mgr(ModeManager(all_modes, visual))` and
@@ -1281,67 +1271,6 @@ impl BaseMode for GameOverWithSummary {
 
     fn exit(&mut self, ctx: &mut Ctx, args: ModeArgs) {
         self.inner.exit(ctx, args);
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self.inner.as_any_mut()
-    }
-}
-
-/// The shot mode, with the part of `cue_avoid.init_collisions()` that its file still
-/// leaves out.
-///
-/// `modes/shot.rs` (G15) calls the stub `init_cue_avoid_collisions`, which gives the cue
-/// its focus ball and builds no collision nodes (the cue avoidance of G13 did not exist
-/// then). The aim mode that follows an advanced or reset shot reads those nodes: with
-/// the stale ones of the old system its `collision_task` fails
-/// (`CueAvoid :: no collision solver for node`; trace `stroke`, frame 343). Python calls
-/// `cue_avoid.init_collisions()` in `exit` after `switch_rendered_system` for the key
-/// `advance`, and for the key `reset` when the shot replayed is not the latest; this
-/// wrapper does the same after the inner `exit`, with the real function.
-///
-/// Open point for G15: the stub of `shot.rs` should call
-/// `collision::init_collisions_in`; then this wrapper is not needed
-/// (`ShotMode::factory` goes back into `all_modes_of_the_game`).
-pub struct ShotWithCollisions {
-    inner: ShotMode,
-}
-
-impl ShotWithCollisions {
-    /// The factory for [`all_modes_of_the_game`].
-    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
-        Box::new(ShotWithCollisions {
-            inner: ShotMode::new(ctx),
-        })
-    }
-}
-
-impl BaseMode for ShotWithCollisions {
-    fn base(&self) -> &ModeBase {
-        self.inner.base()
-    }
-
-    fn enter(&mut self, ctx: &mut Ctx, args: ModeArgs) {
-        self.inner.enter(ctx, args);
-    }
-
-    fn exit(&mut self, ctx: &mut Ctx, args: ModeArgs) {
-        let ShotExit { key } = args.take::<ShotExit>().unwrap_or_default();
-        // `multisystem.active_index != len(multisystem) - 1`
-        let replaying_an_older_shot = ctx
-            .slot_scope::<SceneController, _>(|_, scene| {
-                scene.multisystem.active_index != Some(scene.multisystem.len() as isize - 1)
-            })
-            .unwrap_or(false);
-        self.inner.exit(ctx, ModeArgs::new(ShotExit { key }));
-        let rebuild = match key {
-            ShotExitKey::Advance => true,
-            ShotExitKey::Reset => replaying_an_older_shot,
-            ShotExitKey::Soft => false,
-        };
-        if rebuild {
-            collision::init_collisions(ctx);
-        }
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

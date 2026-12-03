@@ -52,11 +52,9 @@ use super::utils::{ImageArray, rgb2gray};
 use crate::animate::{ConfigResource, FrameIterator, FrameStepper, ShowBaseConfig};
 use crate::camera::{Camera, CameraState, camera_states};
 use crate::hud::Hud;
-use crate::objects::datatypes::Render;
 use crate::panda::gui2d::{Gui2dCamera, Gui2dPlugin};
 use crate::panda::loader::PandaModel;
 use crate::panda::{Ctx, PandaRuntimePlugin};
-use crate::scene::SceneController;
 use crate::screenshot::{render_target, target_image};
 use crate::simplepbr::{SimplePbrPlugin, SimplePbrSettings};
 
@@ -353,7 +351,6 @@ pub fn image_stack(
     show_hud: bool,
 ) -> Result<ImageArray, InterfaceError> {
     let (mut iterator, frames) = interface.iterator(app, system, size, fps)?;
-    hide_cue_for_good(&mut Ctx::new(app.world_mut()));
 
     let tex = get_graphics_texture(&mut Ctx::new(app.world_mut()));
 
@@ -391,29 +388,6 @@ pub fn image_stack(
         imgs.push(image_array_from_texture(&frame, gray)?);
     }
     Ok(ImageArray::stack(imgs)?)
-}
-
-/// `build_shot_animation(animate_stroke=False)` hides the cue ("Nor the cue, so
-/// the playback starts at the strike"), but Bevy keeps drawing the cylinder of
-/// the cue's model: the stale `InheritedVisibility` of the glTF child under a
-/// hidden `cue_stick` is not recomputed (observed with Bevy 0.20.1: the node
-/// `cue_stick` is `Hidden`, its grandchild `Cylinder` stays visible). Panda
-/// hides the whole subtree. The nodes below the stick are hidden one by one.
-fn hide_cue_for_good(ctx: &mut Ctx) {
-    let stick = ctx
-        .slot_scope::<SceneController, _>(|_, scene| scene.cue().get_node("cue_stick"))
-        .and_then(Result::ok);
-    let Some(entity) = stick.and_then(|stick| stick.entity()) else {
-        return;
-    };
-    let world = ctx.world();
-    let mut stack = vec![entity];
-    while let Some(e) = stack.pop() {
-        world.entity_mut(e).insert(Visibility::Hidden);
-        if let Some(children) = world.get::<Children>(e) {
-            stack.extend(children.iter());
-        }
-    }
 }
 
 /// `next(iterator)` and the frame it rendered.
