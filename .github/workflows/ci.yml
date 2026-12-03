@@ -54,13 +54,33 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # WARP renders in system memory: the render tests of g20 ran out of memory when the test
-      # harness ran them side by side (main 3f278ab), so on Windows they run one at a time.
-      - name: Test (Windows, one test thread for the software adapter)
+      # Windows: WARP, the software adapter, runs out of memory ("Caught rendering error: Out of
+      # Memory", then Render("the renderer did not hand over a frame")) when the render tests of
+      # tests/g20.rs share one process: each test builds a Bevy renderer and WARP does not give
+      # the memory of the earlier ones back in time. The first run (parallel tests) and the second
+      # (RUST_TEST_THREADS=1, same process) both failed 4 of 10, so every g20 test gets its own
+      # process here. Nothing is skipped: the workspace run leaves out exactly the g20 test names
+      # (listed from the binary, matched with --exact) and the loop runs each of them alone; any
+      # failure, or an empty list, fails the step.
+      - name: Test (Windows, g20 render tests one process each)
         if: runner.os == 'Windows'
+        shell: pwsh
         env:
           RUST_TEST_THREADS: 1
-        run: cargo test --workspace --no-fail-fast
+        run: |
+          $names = @(cargo test -p pooltool_gui --test g20 -- --list --format terse |
+            Where-Object { $_ -match ': test$' } | ForEach-Object { $_ -replace ': test$', '' })
+          if ($LASTEXITCODE -ne 0 -or $names.Count -eq 0) { Write-Error "no g20 tests listed"; exit 1 }
+          Write-Host "g20 tests: $($names -join ', ')"
+          $skips = @($names | ForEach-Object { '--skip'; $_ })
+          $failed = @()
+          cargo test --workspace --no-fail-fast -- --exact @skips
+          if ($LASTEXITCODE -ne 0) { $failed += 'workspace run' }
+          foreach ($n in $names) {
+            cargo test -p pooltool_gui --test g20 -- --exact $n
+            if ($LASTEXITCODE -ne 0) { $failed += $n }
+          }
+          if ($failed.Count -gt 0) { Write-Error "failed: $($failed -join ', ')"; exit 1 }
       - name: Test
         if: runner.os != 'Windows'
         run: cargo test --workspace --no-fail-fast
