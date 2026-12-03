@@ -348,10 +348,17 @@ fn opaque_variant(world: &mut World, handle: &Handle<Image>) -> Handle<Image> {
 // ---------------------------------------------------------------------------
 
 fn triangle_mesh(vertices: &[GuiVertex], indices: &[u32]) -> Mesh {
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    );
+    // Bevy warns "contains no vertices" for every mesh it uploads without a vertex (a text
+    // node without text, a line without points, a widget before its first content: dozens
+    // on the first game screen). An empty mesh stays in the main world only (its bounds
+    // are still readable and it draws nothing); once it has vertices it is a new mesh
+    // with the usual usage and goes to the renderer.
+    let usage = if vertices.is_empty() {
+        RenderAssetUsages::MAIN_WORLD
+    } else {
+        RenderAssetUsages::default()
+    };
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
     mesh.insert_attribute(
         Mesh::ATTRIBUTE_POSITION,
         vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
@@ -366,6 +373,29 @@ fn triangle_mesh(vertices: &[GuiVertex], indices: &[u32]) -> Mesh {
     );
     mesh.insert_indices(Indices::U32(indices.to_vec()));
     mesh
+}
+
+/// Gives `entity` the geometry `mesh`.
+///
+/// A mesh without vertices is kept in the main world only (see [`triangle_mesh`]). The
+/// renderer keeps the data of an asset it has seen, even when the asset is replaced by one
+/// that is not extracted, so an entity whose geometry becomes empty gets a new asset: the
+/// old one is dropped and leaves the renderer.
+fn replace_mesh(world: &mut World, entity: Entity, mesh: Mesh) {
+    let Some(handle) = world.get::<Mesh3d>(entity).map(|m| m.0.clone()) else {
+        return;
+    };
+    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+    let in_renderer = meshes
+        .get(&handle)
+        .is_some_and(|m| m.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    let to_renderer = mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD);
+    if to_renderer || !in_renderer {
+        let _ = meshes.insert(&handle, mesh);
+    } else {
+        let new = meshes.add(mesh);
+        world.entity_mut(entity).insert(Mesh3d(new));
+    }
 }
 
 fn empty_mesh() -> Mesh {
@@ -576,10 +606,7 @@ pub fn update_draw_set(world: &mut World, owner: NodePath, batches: Vec<DrawBatc
                 draw.applied.reachable = old.applied.reachable;
             }
             // Reuse: replace the mesh in place.
-            let mesh_handle = world.get::<Mesh3d>(entity).map(|m| m.0.clone());
-            if let Some(h) = mesh_handle {
-                let _ = world.resource_mut::<Assets<Mesh>>().insert(&h, mesh);
-            }
+            replace_mesh(world, entity, mesh);
             if let Ok(mut e) = world.get_entity_mut(entity) {
                 e.insert((Name::new(batch.name.clone()), draw));
             }
@@ -857,9 +884,7 @@ fn style_entity(world: &mut World, item: &Item, depth_bias: f32, window: (u32, u
         next.lines = Some((net, window));
         if draw.applied.lines != next.lines || draw.applied.clip != next.clip {
             let mesh = line_mesh(&lines.strips, lines.thickness, net, window, clip);
-            if let Some(h) = world.get::<Mesh3d>(entity).map(|m| m.0.clone()) {
-                let _ = world.resource_mut::<Assets<Mesh>>().insert(&h, mesh);
-            }
+            replace_mesh(world, entity, mesh);
         }
     } else if let Some(source) = &draw.source
         && draw.applied.clip != next.clip
@@ -872,9 +897,7 @@ fn style_entity(world: &mut World, item: &Item, depth_bias: f32, window: (u32, u
             }
             _ => triangle_mesh(&source.vertices, &source.indices),
         };
-        if let Some(h) = world.get::<Mesh3d>(entity).map(|m| m.0.clone()) {
-            let _ = world.resource_mut::<Assets<Mesh>>().insert(&h, mesh);
-        }
+        replace_mesh(world, entity, mesh);
     }
 
     if draw.applied != next {
@@ -1030,7 +1053,7 @@ fn route_composite(
             Without<Gui2dLayerCamera>,
         ),
     >,
-    carrying: Query<Entity, With<composite::Gui2dComposite>>,
+    carrying: Query<(Entity, &composite::Gui2dComposite)>,
 ) {
     let (Some(handle), Ok((layer_entity, _, layer_target))) =
         (layer.handle.clone(), layer_camera.single())
@@ -1045,14 +1068,20 @@ fn route_composite(
         .max_by_key(|(_, camera, _)| camera.order)
         .map(|(entity, _, _)| entity);
     let chosen = scene.unwrap_or(layer_entity);
-    for entity in &carrying {
+    for (entity, _) in &carrying {
         if entity != chosen {
             commands
                 .entity(entity)
                 .remove::<composite::Gui2dComposite>();
         }
     }
-    if !carrying.contains(chosen) {
+    // The chosen camera keeps the image it carries only while it is the current one: after
+    // a resize `sync_layer_image` makes a new image, and a camera that carried the old one
+    // would go on drawing the frozen old layer, at the old size, over the scene.
+    let current = carrying
+        .iter()
+        .any(|(entity, composite)| entity == chosen && composite.layer == handle);
+    if !current {
         commands
             .entity(chosen)
             .insert(composite::Gui2dComposite { layer: handle });
@@ -1759,4 +1788,59 @@ pub fn text_transform(scale: (f32, f32), roll: f32, pos: (f32, f32)) -> Mat4 {
     let r = Mat4::from_axis_angle(Vec3::NEG_Y, roll.to_radians());
     let t = Mat4::from_translation(Vec3::new(pos.0, 0.0, pos.1));
     t * r * s
+}
+
+#[cfg(test)]
+mod layer_routing_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn image(world: &mut World, width: u32) -> Handle<Image> {
+        world
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                width,
+                10,
+                TextureFormat::Rgba16Float,
+                None,
+            ))
+    }
+
+    /// P09: after a window resize `sync_layer_image` makes a new image of the layer. The
+    /// camera that carries the composite must take the new one; with the old one it went
+    /// on drawing the frozen layer at the old size (the menu stayed at 1400x875 in a
+    /// resized or maximized window).
+    #[test]
+    fn the_composite_camera_takes_the_new_layer_image_after_a_resize() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let old = image(&mut world, 1400);
+        let new = image(&mut world, 2560);
+        let composite_cam = world
+            .spawn((
+                Gui2dCamera,
+                Camera3d::default(),
+                composite::Gui2dComposite { layer: new.clone() },
+            ))
+            .id();
+        world.spawn((Gui2dLayerCamera, Camera3d::default()));
+        let scene = world
+            .spawn((
+                Camera3d::default(),
+                composite::Gui2dComposite { layer: old },
+            ))
+            .id();
+        world.insert_resource(LayerImage {
+            size: UVec2::new(2560, 10),
+            handle: Some(new.clone()),
+        });
+        world.run_system_once(route_composite).unwrap();
+        assert!(
+            world
+                .get::<composite::Gui2dComposite>(composite_cam)
+                .is_none()
+        );
+        let carried = world.get::<composite::Gui2dComposite>(scene).unwrap();
+        assert_eq!(carried.layer, new);
+    }
 }
