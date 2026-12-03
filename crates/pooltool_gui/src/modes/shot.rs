@@ -1,18 +1,50 @@
 //! Port of pooltool/ani/modes/shot.py
 //!
-//! Shot mode. Package G15; this first part is the logic that needs neither the scene
-//! (G11) nor the mode manager (G12): the default keymap, the enter/exit arguments, the
-//! previous/next valid shot search, the scrub step, the pause toggle, the decision made
-//! when the mode is exited with `advance`, and the one-frame action priority of
-//! `shot_view_task` and `shot_animation_task`.
+//! Shot mode. Package G15. The first part is the pure decision logic: the default
+//! keymap, the enter/exit arguments, the previous/next valid shot search, the scrub
+//! step, the pause toggle, the decision made when the mode is exited with `advance`,
+//! and the one-frame action priority of `shot_view_task` and `shot_animation_task`.
+//! The second part, [`ShotMode`], is the plumbing around it on the scene, the camera,
+//! the HUD and the mode manager.
 //!
-//! PREWORK(G15): needs G11/G12: the `ShotMode` struct itself (`enter`, `exit`, the two
-//! tasks with their `Global` access, HUD update, `cue_avoid`, `scene.switch_to_shot`)
-//! is plumbing around these functions and is written once `Scene`, `ShotPlayback` and
-//! `ModeManager` exist.
+//! # What differs from Python
+//!
+//! * **The scene is a slot** ([`SceneController`], `Global.visual`): every access goes
+//!   through `ctx.slot_scope`, at the leaf of a call and never nested in itself. The
+//!   multisystem is the scene's ([`SceneController::multisystem`]), and the renders hold
+//!   copies of its systems, so `exit` writes into the multisystem and brings the render
+//!   copy up to date ([`sync_render_system`]) where Python shares the objects.
+//! * **`view_only` is read when the mode is entered** (Python reads the attribute every
+//!   frame; the viewer sets it before the mode starts and nothing changes it later).
+//! * **`Global.game` is a shim**: [`ShotGame`] in the slot [`GameSlot`]. A `Ruleset` is
+//!   not `Send + Sync`, so the game package (G16) registers an adapter.
+//!   PREWORK(G16): needs G16: register the adapter around `Global.game`.
+//! * **`cue_avoid.init_collisions()` is [`init_cue_avoid_collisions`]**, a no-op until
+//!   the cue avoidance (G13) is merged. PREWORK(G13): needs G13: call
+//!   `CueAvoid::init_collisions` there.
+//! * **Errors of the scene and the camera panic** (`expect`) where Python raises out of
+//!   the task; the test harness turns a panic in a task into a failed test.
 
+use std::any::Any;
+
+use pooltool::error::Result as CoreResult;
+use pooltool::system::datatypes::System;
+
+use super::datatypes::{
+    AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task, change_mode,
+    end_mode, with_mgr,
+};
 use crate::action::Action;
+use crate::camera::Camera;
 use crate::constants::ROTATE_DOWNTIME;
+use crate::hud::Hud;
+use crate::mouse::MouseMode;
+use crate::panda::Ctx;
+use crate::panda::messenger;
+use crate::panda::task::{Task, TaskStatus};
+use crate::playback::PlaybackState;
+use crate::scene::{RENDER_DT, SceneController};
+use crate::tasks;
 
 /// `ShotMode.default_keymap`: every action starts released.
 pub const DEFAULT_KEYMAP: [Action; 18] = [
@@ -310,6 +342,524 @@ pub fn keymap_events(view_only: bool) -> Vec<(&'static str, Action, bool)> {
         events.push(("enter-up", Action::parallel, true));
     }
     events
+}
+
+// ---------------------------------------------------------------------------
+// Shims for the packages that are not merged
+// ---------------------------------------------------------------------------
+
+/// What the shot mode asks of `Global.game`: `process_and_advance(shot)` and
+/// `shot_info.game_over`. PREWORK(G16): needs G16: the adapter around the ruleset.
+pub trait ShotGame: Send + Sync {
+    /// `Global.game.process_and_advance(shot)`.
+    fn process_and_advance(&mut self, shot: &mut System) -> CoreResult<()>;
+    /// `Global.game.shot_info.game_over`.
+    fn game_over(&self) -> bool;
+}
+
+/// The slot of `Global.game` as far as the shot mode reads it.
+pub struct GameSlot(pub Box<dyn ShotGame>);
+
+/// `cue_avoid.init_collisions()`. PREWORK(G13): needs G13: calls
+/// `CueAvoid::init_collisions` once `ani/collision.py` is ported. Until then it does
+/// only the part the shot mode depends on: without `settings.gameplay.cue_collision`
+/// nothing happens, otherwise the stick gets its focus ball when it has none
+/// (`visual.cue.init_focus(visual.balls[cue_ball_id])`), which
+/// `cue.set_render_state_as_object_state()` needs. The collision nodes are not built.
+pub fn init_cue_avoid_collisions(ctx: &mut Ctx, scene: &mut SceneController) {
+    let cue_collision = pooltool::config::settings()
+        .gameplay()
+        .map_or(true, |g| g.cue_collision);
+    if !cue_collision || scene.cue().has_focus {
+        return;
+    }
+    let system = scene.system_mut();
+    let ball_id = system.system.cue.cue_ball_id.clone();
+    let ball = system
+        .balls
+        .get(&ball_id)
+        .unwrap_or_else(|| panic!("KeyError: '{ball_id}'"));
+    system
+        .cue
+        .init_focus(ctx.world(), ball)
+        .expect("init_focus");
+}
+
+// ---------------------------------------------------------------------------
+// Helpers on the slots
+// ---------------------------------------------------------------------------
+
+/// Runs `f` with the scene taken out of its slot (`Global.visual`).
+pub(crate) fn with_scene<R>(
+    ctx: &mut Ctx,
+    f: impl FnOnce(&mut Ctx, &mut SceneController) -> R,
+) -> R {
+    ctx.slot_scope::<SceneController, _>(f)
+        .expect("Global.visual has not been registered")
+}
+
+/// Runs `f` with the camera taken out of its slot (`cam`).
+fn with_cam<R>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx, &mut Camera) -> R) -> R {
+    ctx.slot_scope::<Camera, _>(f)
+        .expect("the camera has not been registered")
+}
+
+/// `cam.zoom_via_mouse()`.
+pub(crate) fn cam_zoom_via_mouse(ctx: &mut Ctx) {
+    with_cam(ctx, |ctx, cam| cam.zoom_via_mouse(ctx)).expect("zoom_via_mouse");
+}
+
+/// `cam.move_fixation_via_mouse()`.
+pub(crate) fn cam_move_fixation_via_mouse(ctx: &mut Ctx) {
+    with_cam(ctx, |ctx, cam| cam.move_fixation_via_mouse(ctx)).expect("move_fixation_via_mouse");
+}
+
+/// `cam.rotate_via_mouse()`.
+pub(crate) fn cam_rotate_via_mouse(ctx: &mut Ctx) {
+    with_cam(ctx, |ctx, cam| cam.rotate_via_mouse(ctx, false, false)).expect("rotate_via_mouse");
+}
+
+/// `mouse.touch()`.
+pub(crate) fn mouse_touch(ctx: &mut Ctx) {
+    ctx.global().mouse.touch();
+}
+
+/// The playback of the shot being shown (`ShotMode.playback`), asserting like Python.
+fn playback_of(scene: &SceneController) -> &crate::playback::ShotPlayback {
+    scene
+        .playback
+        .as_ref()
+        .expect("AssertionError: Shot mode needs a built shot animation")
+}
+
+/// Brings the render copy of the active system up to date with the multisystem (Python's
+/// renders share the objects; see the module docs).
+fn sync_render_system(scene: &mut SceneController) {
+    let active = scene.multisystem.active().expect("active system").clone();
+    scene.system_mut().set_system(&active);
+}
+
+/// `ShotMode._update_hud`: the HUD shows the cue and the cue ball of the active system.
+fn update_hud(ctx: &mut Ctx, scene: &SceneController) {
+    let active = scene.multisystem.active().expect("active system");
+    let cue_ball = active.balls.get(&active.cue.cue_ball_id);
+    // The HUD is a slot like Python's module singleton; without one there is nothing to
+    // update.
+    let _ = ctx.slot_scope::<Hud, _>(|ctx, hud| {
+        hud.update_cue(ctx, &active.cue, cue_ball)
+            .expect("update_cue")
+    });
+}
+
+/// `[system.simulated for system in multisystem]`.
+fn simulated_flags(scene: &SceneController) -> Vec<bool> {
+    scene.multisystem.iter().map(System::simulated).collect()
+}
+
+/// `multisystem.active_index`.
+fn active_index(scene: &SceneController) -> usize {
+    scene
+        .multisystem
+        .active_index
+        .expect("AssertionError: no active system") as usize
+}
+
+// ---------------------------------------------------------------------------
+// The mode
+// ---------------------------------------------------------------------------
+
+/// `ShotMode`.
+pub struct ShotMode {
+    base: ModeBase,
+    /// `view_only`: whether the user is only viewing a shot (no aim, no undo, parallel
+    /// mode available). Set from outside with `with_mode` before the mode is entered.
+    pub view_only: bool,
+}
+
+impl ShotMode {
+    pub fn new(_ctx: &mut Ctx) -> Self {
+        let keymap: Vec<(Action, bool)> = DEFAULT_KEYMAP.iter().map(|a| (*a, false)).collect();
+        Self {
+            base: ModeBase::new(Mode::shot, &keymap).expect("non-empty keymap"),
+            view_only: false,
+        }
+    }
+
+    /// The factory for `all_modes`.
+    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
+        Box::new(Self::new(ctx))
+    }
+}
+
+/// `ShotMode.toggle_pause`.
+fn toggle_pause_event(ctx: &mut Ctx) {
+    with_scene(ctx, |ctx, scene| {
+        let state = if playback_of(scene).state() == PlaybackState::Playing {
+            PlaybackStateKind::Playing
+        } else {
+            PlaybackStateKind::Other
+        };
+        match toggle_pause(state) {
+            PauseAction::Pause => scene.pause(ctx),
+            PauseAction::Play => scene.play(ctx),
+        }
+        .expect("toggle_pause");
+    });
+}
+
+/// `ShotMode.shot_view_task`.
+fn shot_view_task(ctx: &mut Ctx, task: &mut Task, keymap: &KeymapHandle) -> TaskStatus {
+    let close_scene = keymap.get(Action::close_scene);
+    let aim = keymap.get(Action::aim);
+    // `self.playback.finished` is only looked at when nothing before it decided.
+    let playback_finished =
+        !close_scene && !aim && with_scene(ctx, |_, scene| playback_of(scene).finished());
+    let step = view_task_step(
+        close_scene,
+        aim,
+        playback_finished,
+        keymap.get(Action::zoom),
+        keymap.get(Action::move_),
+        task.time,
+    );
+    match step {
+        ViewTaskStep::CloseScene => {
+            with_cam(ctx, |ctx, cam| {
+                cam.store_state(ctx.world(), "last_scene", true)
+            })
+            .expect("store_state");
+            messenger::send(ctx, "close-scene", &[]);
+            end_mode(ctx, ModeArgs::none());
+            messenger::send(ctx, "stop", &[]);
+        }
+        ViewTaskStep::Advance => {
+            // Either the user has requested to start the next shot, or the animation has
+            // finished
+            change_mode(
+                ctx,
+                Mode::aim,
+                ModeArgs::new(ShotExit {
+                    key: ShotExitKey::Advance,
+                }),
+                ModeArgs::none(),
+            );
+        }
+        ViewTaskStep::ZoomViaMouse => cam_zoom_via_mouse(ctx),
+        ViewTaskStep::MoveFixationViaMouse => cam_move_fixation_via_mouse(ctx),
+        // Only rotate the camera if some time has passed since the mode was entered,
+        // otherwise the shot followthrough jarringly rotates the camera
+        ViewTaskStep::RotateViaMouse => cam_rotate_via_mouse(ctx),
+        // We didn't do anything this frame, but touch the mouse so any future mouse
+        // movements don't experience a big jump
+        ViewTaskStep::TouchMouse => mouse_touch(ctx),
+    }
+    TaskStatus::Cont
+}
+
+/// `ShotMode.shot_animation_task`.
+fn shot_animation_task(ctx: &mut Ctx, keymap: &KeymapHandle, view_only: bool) -> TaskStatus {
+    let step = animation_task_step(
+        keymap.get(Action::restart_ani),
+        keymap.get(Action::rewind),
+        keymap.get(Action::fast_forward),
+        keymap.get(Action::undo_shot),
+        keymap.get(Action::parallel),
+        view_only,
+        keymap.get(Action::prev_shot),
+        keymap.get(Action::next_shot),
+    );
+    match step {
+        AnimationTaskStep::Restart => with_scene(ctx, |ctx, scene| {
+            scene.set_loop(ctx, true).expect("loop");
+            scene.restart(ctx).expect("restart");
+        }),
+        AnimationTaskStep::Rewind => {
+            let fine = keymap.get(Action::fine_control);
+            with_scene(ctx, |ctx, scene| {
+                let dt = scrub_seconds(fine, playback_of(scene).speed());
+                scene.step(ctx, -dt).expect("step");
+            });
+        }
+        AnimationTaskStep::FastForward => {
+            let fine = keymap.get(Action::fine_control);
+            with_scene(ctx, |ctx, scene| {
+                let dt = scrub_seconds(fine, playback_of(scene).speed());
+                scene.step(ctx, dt).expect("step");
+            });
+        }
+        AnimationTaskStep::UndoShot => {
+            let stroked_from = with_mgr(ctx, |m| m.mode_stroked_from)
+                .expect("AssertionError: assert mode in Mode");
+            change_mode(
+                ctx,
+                stroked_from,
+                ModeArgs::new(ShotExit {
+                    key: ShotExitKey::Reset,
+                }),
+                ModeArgs::new(AimEnter {
+                    load_prev_cam: true,
+                }),
+            );
+        }
+        AnimationTaskStep::ToggleParallel => {
+            keymap.set(Action::parallel, false);
+            with_scene(ctx, |ctx, scene| {
+                if scene.is_parallel_mode() {
+                    scene.exit_parallel_mode(ctx).expect("exit_parallel_mode");
+                } else {
+                    scene.enter_parallel_mode(ctx).expect("enter_parallel_mode");
+                }
+            });
+        }
+        AnimationTaskStep::PrevShot => {
+            keymap.set(Action::prev_shot, false);
+            switch_shot(ctx, find_previous_valid_shot);
+        }
+        AnimationTaskStep::NextShot => {
+            keymap.set(Action::next_shot, false);
+            switch_shot(ctx, find_next_valid_shot);
+        }
+        AnimationTaskStep::Nothing => {}
+    }
+    TaskStatus::Cont
+}
+
+/// The body shared by the previous and the next shot branches.
+fn switch_shot(ctx: &mut Ctx, find: fn(&[bool], usize) -> usize) {
+    with_scene(ctx, |ctx, scene| {
+        let shot_index = find(&simulated_flags(scene), active_index(scene));
+        scene
+            .switch_to_shot(ctx, shot_index as isize)
+            .expect("switch_to_shot");
+        update_hud(ctx, scene);
+        init_cue_avoid_collisions(ctx, scene);
+    });
+}
+
+impl BaseMode for ShotMode {
+    fn base(&self) -> &ModeBase {
+        &self.base
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, args: ModeArgs) {
+        // `enter(build_animations=False, loop=False)`
+        let ShotEnter {
+            build_animations,
+            loop_,
+        } = args.take::<ShotEnter>().unwrap_or_default();
+
+        ctx.global().mouse.mode(MouseMode::RELATIVE);
+
+        with_scene(ctx, |ctx, scene| {
+            if build_animations {
+                scene
+                    .build_shot_animation(ctx, true, 0.0)
+                    .expect("build_shot_animation");
+                scene.set_loop(ctx, loop_).expect("loop");
+                scene.play(ctx).expect("play");
+                if !loop_ {
+                    scene.seek(ctx, 0.0).expect("seek");
+                }
+            }
+            update_hud(ctx, scene);
+        });
+
+        tasks::register_event(ctx, "space", |ctx, _| toggle_pause_event(ctx));
+        tasks::register_event(ctx, "arrow_up", |ctx, _| {
+            with_scene(ctx, |ctx, scene| {
+                scene.change_speed(ctx, 2.0).expect("change_speed")
+            });
+        });
+        tasks::register_event(ctx, "arrow_down", |ctx, _| {
+            with_scene(ctx, |ctx, scene| {
+                scene.change_speed(ctx, 0.5).expect("change_speed")
+            });
+        });
+
+        let view_only = self.view_only;
+        for (event, action, value) in keymap_events(view_only) {
+            self.base.register_keymap_event(ctx, event, action, value);
+        }
+
+        let keymap = self.base.keymap();
+        tasks::add(ctx, "shot_view_task", move |ctx, task| {
+            shot_view_task(ctx, task, &keymap)
+        });
+        let keymap = self.base.keymap();
+        tasks::add(ctx, "shot_animation_task", move |ctx, _task| {
+            shot_animation_task(ctx, &keymap, view_only)
+        });
+        add_shared_task(ctx, self.base.keymap());
+    }
+
+    fn exit(&mut self, ctx: &mut Ctx, args: ModeArgs) {
+        // `exit(key="soft")`
+        let ShotExit { key } = args.take::<ShotExit>().unwrap_or_default();
+
+        with_scene(ctx, |ctx, scene| {
+            // Always ensure parallel mode is exited, regardless of view_only status
+            // This ensures clean exit even if view_only state changed
+            if scene.is_parallel_mode() {
+                scene.exit_parallel_mode(ctx).expect("exit_parallel_mode");
+            }
+
+            match key {
+                ShotExitKey::Advance => exit_advance(ctx, scene),
+                ShotExitKey::Reset => exit_reset(ctx, scene),
+                ShotExitKey::Soft => {}
+            }
+        });
+
+        tasks::remove(ctx, "shot_view_task");
+        tasks::remove(ctx, "shot_animation_task");
+        tasks::remove(ctx, "shared_task");
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// `ShotMode.exit("advance")`.
+fn exit_advance(ctx: &mut Ctx, scene: &mut SceneController) {
+    // New shot means new system. Depending how ShotMode was entered, it may already
+    // exist in the multisystem. If the most recently added system is unsimulated, it is
+    // considered the new system. Otherwise, it needs to be created, using most recent
+    // system as template.
+    let new_system_exists = scene.multisystem.get(-1).expect("IndexError").simulated();
+
+    if new_system_exists {
+        // The shot is processed and advanced now, because (1) the shot animation has
+        // ended or the user has requested to take the next shot and (2) it hasn't been
+        // processed yet, since if it had, the latest system would be unsimulated.
+        let game_over = {
+            let last = scene.multisystem.get_mut(-1).expect("IndexError");
+            ctx.slot_scope::<GameSlot, _>(|_, game| {
+                game.0
+                    .process_and_advance(last)
+                    .expect("process_and_advance");
+                game.0.game_over()
+            })
+            .expect("AttributeError: 'NoneType' object has no attribute 'process_and_advance'")
+        };
+        if game_over_mode_change(game_over) {
+            // Q-GU12: nested inside the `change_mode(aim)` that called this exit.
+            change_mode(ctx, Mode::game_over, ModeArgs::none(), ModeArgs::none());
+        }
+
+        let plan = plan_advance(
+            true,
+            active_index(scene),
+            scene.multisystem.max_index() as usize,
+        );
+        if plan.rendered_is_not_latest {
+            // The currently rendered shot isn't the most recent shot, and it's the most
+            // recent shot we want to advance from. So we render it as an intermediate
+            // step.
+            scene
+                .switch_rendered_system(ctx, -1)
+                .expect("switch_rendered_system");
+            let settings = scene.settings.clone();
+            scene
+                .system_mut()
+                .resample(ctx.world(), &settings, RENDER_DT)
+                .expect("resample");
+        }
+
+        let mut new_system = scene
+            .multisystem
+            .active()
+            .expect("active system")
+            .copy()
+            .expect("System.copy");
+
+        for (ball, old_render) in new_system.balls.values_mut().zip(scene.balls().values()) {
+            // Set the initial ball orientations of the new shot to match the final ball
+            // orientations of the old shot
+            ball.initial_orientation = old_render
+                .get_final_orientation(ctx.world())
+                .expect("get_final_orientation");
+        }
+
+        new_system.reset_history();
+        scene.multisystem.append(new_system);
+    }
+
+    // Switch shots
+    scene
+        .switch_rendered_system(ctx, -1)
+        .expect("switch_rendered_system");
+    update_hud(ctx, scene);
+
+    init_cue_avoid_collisions(ctx, scene);
+    scene
+        .multisystem
+        .active_mut()
+        .expect("active system")
+        .cue
+        .reset_state();
+    let cue = scene
+        .multisystem
+        .active()
+        .expect("active system")
+        .cue
+        .clone();
+    scene.system_mut().cue.set_cue(&cue);
+    scene
+        .cue()
+        .set_render_state_as_object_state(ctx.world())
+        .expect("set_render_state_as_object_state");
+}
+
+/// `ShotMode.exit("reset")`.
+fn exit_reset(ctx: &mut Ctx, scene: &mut SceneController) {
+    let len = scene.multisystem.len();
+    match plan_reset(active_index(scene), len) {
+        ResetPlan::SwitchToLatest => {
+            // Replaying shot that is not most recent. Teardown and then buildup most
+            // recent
+            scene
+                .switch_rendered_system(ctx, -1)
+                .expect("switch_rendered_system");
+            update_hud(ctx, scene);
+            init_cue_avoid_collisions(ctx, scene);
+        }
+        ResetPlan::ResetAnimation => scene.reset_animation(),
+    }
+
+    let stroked_from = with_mgr(ctx, |m| m.mode_stroked_from);
+    let name = stroked_from.map_or("None", Mode::value);
+    with_cam(ctx, |ctx, cam| {
+        cam.load_saved_state(ctx.world(), name, false)
+    })
+    .expect("load_saved_state");
+
+    let system = scene.multisystem.active_mut().expect("active system");
+    if system.simulated() {
+        system.reset_balls();
+    }
+    sync_render_system(scene);
+    for ball_render in scene.system_mut().balls.values() {
+        if !ball_render.quats.is_empty() {
+            ball_render
+                .set_render_state_from_history(ctx.world(), 0)
+                .expect("set_render_state_from_history");
+        }
+        ball_render
+            .set_render_state_as_object_state(ctx.world())
+            .expect("set_render_state_as_object_state");
+    }
+    scene
+        .multisystem
+        .active_mut()
+        .expect("active system")
+        .reset_history();
+    sync_render_system(scene);
+    let settings = scene.settings.clone();
+    scene
+        .system_mut()
+        .resample(ctx.world(), &settings, RENDER_DT)
+        .expect("resample");
 }
 
 #[cfg(test)]

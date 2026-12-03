@@ -1,15 +1,45 @@
 //! Port of pooltool/ani/modes/calculate.py
 //!
-//! Calculate mode. Package G15; this part is the logic that needs neither the scene
-//! (G11) nor the mode manager (G12). The simulation thread, the overlay and the
-//! `CalculateMode` struct are plumbing.
+//! Calculate mode. Package G15: the pure decision logic ([`calculate_view_step`]) and
+//! [`CalculateMode`], which runs the simulation of the active system on a thread of the
+//! task chain `"simulation"` ([`tasks::add_threaded`]) and changes to shot mode when it
+//! is done.
 //!
-//! PREWORK(G15): needs G11/G12: `CalculateMode` (`enter`/`exit`, `run_simulation` on a
-//! `std::thread` over a clone of the active `System`, `shot_sim_overlay` text overlay
-//! "Calculating shot...", `Global.mode_mgr.change_mode(Mode.shot, build_animations)`).
+//! # What differs from Python
+//!
+//! * **The simulation runs on a copy.** Python simulates the active system in place on
+//!   the thread; here the thread simulates a clone and the finished system replaces the
+//!   multisystem's system at the same index in the first frame after (a scene that was
+//!   closed meanwhile drops the result). The simulation engine is built on the thread
+//!   from `settings.gameplay.three_dimensional`, as `run_simulation` does.
+//! * **`run_simulation` ends in the frame after the thread finished**, not on the thread,
+//!   so `tasks.has("run_simulation")` flips one frame later than in Python, where the
+//!   thread removes the task at once. The real duration depends on the machine anyway
+//!   (`sim_delay_frames` in the traces).
+//! * **The simulation panics** (`expect`) where Python raises out of the task.
 
+use std::any::Any;
+use std::sync::{Arc, Mutex};
+
+use pooltool::evolution::engine::SimulationEngine;
+use pooltool::evolution::event_based::simulate::{SimulateOptions, simulate_in_place};
+use pooltool::physics::resolve::resolver::Resolver;
+use pooltool::system::datatypes::System;
+
+use super::datatypes::{
+    BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, Overlay, add_shared_task, change_mode,
+};
+use super::shot::{
+    ShotEnter, cam_move_fixation_via_mouse, cam_rotate_via_mouse, cam_zoom_via_mouse, mouse_touch,
+    with_scene,
+};
 use crate::action::Action;
 use crate::constants::ROTATE_DOWNTIME;
+use crate::mouse::MouseMode;
+use crate::panda::Ctx;
+use crate::panda::task::{Task, TaskStatus};
+use crate::scene::SceneController;
+use crate::tasks;
 
 /// `CalculateMode.default_keymap`.
 pub const DEFAULT_KEYMAP: [(Action, bool); 4] = [
@@ -77,6 +107,163 @@ pub fn calculate_view_step(
         (kind, task_time > OVERLAY_DELAY)
     };
     CalculateStep { kind, show_overlay }
+}
+
+/// Name of the task that stands for the thread of the simulation.
+pub const SIMULATION_TASK: &str = "run_simulation";
+
+/// `CalculateMode.run_simulation(system)`: the simulation of one system, with the engine
+/// the gameplay settings ask for.
+pub fn run_simulation(mut system: System) -> pooltool::error::Result<System> {
+    let is_3d = pooltool::config::settings().gameplay()?.three_dimensional;
+    let engine = SimulationEngine::new(is_3d, Some(Resolver::default(is_3d)?))?;
+    let options = SimulateOptions {
+        engine: Some(&engine),
+        inplace: true,
+        ..SimulateOptions::default()
+    };
+    simulate_in_place(&mut system, &options)?;
+    Ok(system)
+}
+
+/// `CalculateMode`.
+pub struct CalculateMode {
+    base: ModeBase,
+    /// `self.shot_sim_overlay`: built on every `enter`, shared with the view task.
+    overlay: Arc<Mutex<Option<Overlay>>>,
+}
+
+impl CalculateMode {
+    pub fn new(_ctx: &mut Ctx) -> Self {
+        Self {
+            base: ModeBase::new(Mode::calculate, &DEFAULT_KEYMAP).expect("non-empty keymap"),
+            overlay: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// The factory for `all_modes`.
+    pub fn factory(ctx: &mut Ctx) -> Box<dyn BaseMode> {
+        Box::new(Self::new(ctx))
+    }
+
+    /// Whether the "Calculating shot..." overlay is shown.
+    pub fn overlay_visible(&self) -> bool {
+        lock(&self.overlay)
+            .as_ref()
+            .is_some_and(Overlay::is_visible)
+    }
+}
+
+fn lock(overlay: &Mutex<Option<Overlay>>) -> std::sync::MutexGuard<'_, Option<Overlay>> {
+    overlay.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// `CalculateMode.calculate_view_task`.
+fn calculate_view_task(
+    ctx: &mut Ctx,
+    task: &mut Task,
+    keymap: &KeymapHandle,
+    overlay: &Mutex<Option<Overlay>>,
+) -> TaskStatus {
+    let step = calculate_view_step(
+        tasks::has(ctx, SIMULATION_TASK),
+        keymap.get(Action::zoom),
+        keymap.get(Action::move_),
+        task.time,
+    );
+    match step.kind {
+        CalculateStepKind::ChangeToShot => {
+            // simulation calculation is finished
+            change_mode(
+                ctx,
+                Mode::shot,
+                ModeArgs::none(),
+                ModeArgs::new(ShotEnter {
+                    build_animations: true,
+                    loop_: false,
+                }),
+            );
+        }
+        CalculateStepKind::ZoomViaMouse => cam_zoom_via_mouse(ctx),
+        CalculateStepKind::MoveFixationViaMouse => cam_move_fixation_via_mouse(ctx),
+        // This catch helps prevent the shot follow through from moving the camera, which
+        // is annoying and no one would want. So instead of rotating the camera, we just
+        // touch the mouse so there is not a big jump the next time the camera is truly
+        // rotated
+        CalculateStepKind::TouchMouse => mouse_touch(ctx),
+        CalculateStepKind::RotateViaMouse => cam_rotate_via_mouse(ctx),
+    }
+    if step.show_overlay {
+        let mut guard = lock(overlay);
+        if let Some(overlay) = guard.as_mut() {
+            overlay.show(ctx);
+        }
+    }
+    TaskStatus::Cont
+}
+
+impl BaseMode for CalculateMode {
+    fn base(&self) -> &ModeBase {
+        &self.base
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        ctx.global().mouse.mode(MouseMode::RELATIVE);
+
+        *lock(&self.overlay) = Some(Overlay::new(
+            ctx,
+            OVERLAY_TITLE,
+            [0.0, 0.0, 0.0, 0.4],
+            [0.0, 0.0, -0.2],
+        ));
+
+        // `tasks.add(self.run_simulation, ..., extraArgs=[self.scene.multisystem.active],
+        // taskChain="simulation")`
+        let (index, system) = with_scene(ctx, |_, scene: &mut SceneController| {
+            let index = scene.multisystem.active_index.expect("AssertionError");
+            (
+                index,
+                scene.multisystem.active().expect("active system").clone(),
+            )
+        });
+        tasks::add_threaded(
+            ctx,
+            SIMULATION_TASK,
+            move || run_simulation(system).expect("run_simulation"),
+            move |ctx, simulated| {
+                // A scene that was closed meanwhile has nobody to give the result to.
+                let _ = ctx.slot_scope::<SceneController, _>(|_, scene| {
+                    if let Ok(slot) = scene.multisystem.get_mut(index) {
+                        *slot = simulated;
+                    }
+                });
+            },
+        );
+
+        for (event, action, value) in KEYMAP_EVENTS {
+            self.base.register_keymap_event(ctx, event, action, value);
+        }
+
+        let keymap = self.base.keymap();
+        let overlay = Arc::clone(&self.overlay);
+        tasks::add(ctx, "calculate_view_task", move |ctx, task| {
+            calculate_view_task(ctx, task, &keymap, &overlay)
+        });
+        add_shared_task(ctx, self.base.keymap());
+    }
+
+    fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
+        tasks::remove(ctx, "calculate_view_task");
+        tasks::remove(ctx, "shared_task");
+
+        if let Some(overlay) = lock(&self.overlay).as_mut() {
+            overlay.hide(ctx);
+        }
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 #[cfg(test)]
