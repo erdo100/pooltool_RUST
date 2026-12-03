@@ -1,52 +1,43 @@
 //! Package G16: game, viewer, entry point (`ani/animate.py`, `interact.py`, `main.py`).
 //!
-//! PREWORK state: the tests that run now check the parts of the game flow that
-//! need none of the unmerged packages (G05 widgets, G07 menus, G08 HUD, G11 scene,
-//! G12 to G15 modes): the set-up order of `Interface`, the window task, the
-//! creation of the game (`_create_system`), the camera's fixation, `close_scene`,
-//! the `stop` event, the frame arithmetic of `FrameStepper`. The tests that need
-//! the missing packages are written as `#[ignore = "prework: needs <ID>"]` with
-//! the steps of the Python test (`tests/ani/test_modes.py`, `conftest.py`) or of
-//! the O03 trace (`fixtures/gui/traces/*.json`) in their bodies.
+//! The tests run the real [`Game`], [`ShotViewer`] and [`FrameStepper`] headless: the
+//! Bevy app has the asset, loader and Panda runtime plugins but no window and no GPU
+//! (as in `tests/g15.rs`), and every test holds one lock because the scene shares the
+//! world's nodes and `Global.game` is a thread-local.
+//!
+//! * Set-up of the interface, the window task, the creation of the game, `enter_game`,
+//!   `close_scene`, the viewer and the frame stepper.
+//! * `tests/ani/test_modes.py` with `conftest.py`, case by case (the `scene` fixture is
+//!   [`scene_rig`], the `advance` fixture is [`Rig::advance`]).
+//!
+//! The O03 traces of the whole game flow are replayed in `tests/g16_traces.rs`.
+
+#[path = "g16/common.rs"]
+mod common;
 
 use bevy::prelude::*;
-use pooltool::config::GameplayConfig;
+use common::{Rig, gameplay, simulated_example};
 use pooltool::game::datatypes::GameType;
+use pooltool_gui::objects::cue::render::StrokeRecording;
 use pooltool::objects::table::collection::TableName;
+use pooltool::system::MultiSystem;
+use pooltool_gui::action::Action;
 use pooltool_gui::animate::{
-    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, Game, Interface, ShotViewer, ShowBaseConfig,
-    attach_ruleset, create_system_from, detach_ruleset, frame_count, has_game, multisystem_slot,
-    with_game,
+    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, FrameStepper, Game, Interface, ShotViewer,
+    ShowBaseConfig, attach_ruleset, attach_system, create_system_from, detach_ruleset,
+    frame_count, has_game, with_game, with_multisystem,
 };
 use pooltool_gui::camera::Camera;
+use pooltool_gui::collision::CueAvoid;
+use pooltool_gui::hud::Hud;
+use pooltool_gui::modes::datatypes::{
+    AimEnter, Mode, ModeArgs, change_mode, end_mode, get_keymap, with_mgr, with_mode,
+};
+use pooltool_gui::modes::shot::{ShotEnter, ShotExit, ShotExitKey, ShotMode};
+use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::panda::clock::ClockMode;
-use pooltool_gui::panda::{Ctx, PandaRuntime, PandaRuntimePlugin};
-use pooltool_gui::tasks;
-
-fn headless_app() -> App {
-    pooltool::testkit::isolate_config();
-    let mut app = App::new();
-    app.add_plugins(PandaRuntimePlugin);
-    app
-}
-
-fn has_task(app: &mut App, name: &str) -> bool {
-    tasks::has(&mut Ctx::new(app.world_mut()), name)
-}
-
-fn accepts(app: &mut App, event: &str) -> bool {
-    app.world_mut()
-        .resource::<PandaRuntime>()
-        .messenger
-        .is_accepting(event)
-}
-
-fn throw(app: &mut App, event: &str) {
-    app.world_mut()
-        .resource_mut::<PandaRuntime>()
-        .input
-        .throw_event(event, Vec::new());
-}
+use pooltool_gui::playback::PlaybackState;
+use pooltool_gui::scene::SceneController;
 
 // ---------------------------------------------------------------------------
 // Interface
@@ -54,122 +45,121 @@ fn throw(app: &mut App, event: &str) {
 
 #[test]
 fn interface_sets_up_like_python() {
-    let mut app = headless_app();
-    let interface = {
-        let mut ctx = Ctx::new(app.world_mut());
-        Interface::new(&mut ctx, ShowBaseConfig::default()).unwrap()
-    };
+    let mut rig = Rig::new(1.0 / 45.0);
+    let interface = rig.interface(ShowBaseConfig::default());
 
     // `Global.clock.setMode(MLimited)`, `setFrameRate(settings.graphics.fps)`.
     {
-        let mut ctx = Ctx::new(app.world_mut());
+        let mut ctx = rig.ctx();
         let clock = ctx.clock();
         assert_eq!(clock.mode(), ClockMode::Limited);
         assert_eq!(clock.frame_rate(), 45.0);
     }
     // `mouse.init()` (a graphics window), `cam.init()`.
-    assert!(
-        app.world()
-            .resource::<pooltool_gui::globals::Global>()
-            .mouse
-            .initialized
-    );
-    assert!(
-        app.world()
-            .resource::<pooltool_gui::globals::Global>()
-            .get::<Camera>()
-            .is_some()
-    );
+    assert!(rig.global().mouse.initialized);
+    assert!(rig.global().get::<Camera>().is_some());
+    // The singletons of the imports: `visual`, `hud`, `cue_avoid`.
+    assert!(rig.global().get::<SceneController>().is_some());
+    assert!(rig.global().get::<Hud>().is_some());
+    assert!(rig.global().get::<CueAvoid>().is_some());
+    // The mode manager has every mode.
+    let modes = with_mgr(&mut rig.ctx(), |m| {
+        pooltool_gui::animate::all_modes_of_the_game()
+            .iter()
+            .all(|(mode, _)| m.has_mode(*mode))
+    });
+    assert!(modes);
+    assert_eq!(rig.mode(), None);
     // The tasks and the mode independent events.
-    assert!(has_task(&mut app, "increment_frame"));
-    assert!(!has_task(&mut app, "monitor"));
+    assert!(rig.has_task("increment_frame"));
+    assert!(!rig.has_task("monitor"));
     for event in ["window-event", "close-scene", "toggle-help"] {
-        assert!(accepts(&mut app, event), "{event}");
+        assert!(rig.accepts(event), "{event}");
     }
-    assert!(!accepts(&mut app, "stop"));
+    assert!(!rig.accepts("stop"));
     assert_eq!(interface.frame(), 0);
 }
 
 #[test]
 fn interface_counts_frames() {
-    let mut app = headless_app();
-    let interface =
-        Interface::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    for _ in 0..5 {
-        app.update();
-    }
+    let mut rig = Rig::new(1.0 / 45.0);
+    let interface = rig.interface(ShowBaseConfig::default());
+    rig.frames(5);
     assert_eq!(interface.frame(), 5);
 }
 
 #[test]
-fn monitor_task_only_when_asked() {
-    let mut app = headless_app();
-    let config = ShowBaseConfig::default().with_monitor(true);
-    Interface::new(&mut Ctx::new(app.world_mut()), config).unwrap();
-    assert!(has_task(&mut app, "monitor"));
-    // Without a mode manager (G12) the task returns at once, and keeps running.
-    app.update();
-    assert!(has_task(&mut app, "monitor"));
+fn monitor_task_only_when_asked_and_not_before_a_mode() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.interface(ShowBaseConfig::default().with_monitor(true));
+    assert!(rig.has_task("monitor"));
+    // No mode yet (`Global.mode_mgr.mode is None`): the task returns at once, and
+    // keeps running.
+    rig.frames(1);
+    assert!(rig.has_task("monitor"));
 }
 
 #[test]
 fn offscreen_interface_does_not_initialize_the_mouse() {
-    let mut app = headless_app();
-    Interface::new(&mut Ctx::new(app.world_mut()), DEFAULT_FBF_CONFIG).unwrap();
-    assert!(
-        !app.world()
-            .resource::<pooltool_gui::globals::Global>()
-            .mouse
-            .initialized
-    );
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.interface(DEFAULT_FBF_CONFIG);
+    assert!(!rig.global().mouse.initialized);
 }
 
 #[test]
 fn window_event_holds_the_aspect_ratio() {
-    let mut app = headless_app();
-    Interface::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    app.world_mut()
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.interface(ShowBaseConfig::default());
+    rig.app
+        .world_mut()
         .resource_mut::<pooltool_gui::globals::Global>()
         .win
         .set_size_from_system(1000, 1000);
-    throw(&mut app, "window-event");
-    app.update();
+    rig.throw("window-event");
+    rig.frames(1);
     // Same area at the ratio 1.6: the 1000 x 1000 window becomes 1264 x 790.
-    let size = app
-        .world()
-        .resource::<pooltool_gui::globals::Global>()
-        .win
-        .size();
-    assert_eq!(size, (1264, 790));
+    assert_eq!(rig.size(), (1264, 790));
 }
 
 #[test]
 fn window_event_within_five_percent_changes_nothing() {
-    let mut app = headless_app();
-    Interface::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    throw(&mut app, "window-event");
-    app.update();
-    let size = app
-        .world()
-        .resource::<pooltool_gui::globals::Global>()
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.interface(ShowBaseConfig::default());
+    rig.throw("window-event");
+    rig.frames(1);
+    assert_eq!(rig.size(), (1400, 875));
+}
+
+#[test]
+fn window_event_without_focus_enters_purgatory_except_in_menu_and_purgatory() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    assert_eq!(rig.mode(), Some(Mode::menu));
+    rig.app
+        .world_mut()
+        .resource_mut::<pooltool_gui::globals::Global>()
         .win
-        .size();
-    assert_eq!(size, (1400, 875));
+        .foreground = false;
+    rig.throw("window-event");
+    rig.frames(1);
+    assert_eq!(rig.mode(), Some(Mode::menu), "the menu is left alone");
+
+    rig.throw("n");
+    rig.frames(2);
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    rig.throw("window-event");
+    rig.frames(1);
+    assert_eq!(rig.mode(), Some(Mode::purgatory));
+    // A second event does not change the mode again.
+    rig.throw("window-event");
+    rig.frames(1);
+    assert_eq!(rig.mode(), Some(Mode::purgatory));
+    assert_eq!(rig.last_mode(), Some(Mode::aim));
 }
 
 // ---------------------------------------------------------------------------
 // Game: the system
 // ---------------------------------------------------------------------------
-
-fn gameplay(game_type: GameType, table_name: TableName, enforce_rules: bool) -> GameplayConfig {
-    GameplayConfig {
-        game_type,
-        table_name,
-        enforce_rules,
-        three_dimensional: false,
-        cue_collision: true,
-    }
-}
 
 #[test]
 fn create_system_for_every_game_type() {
@@ -213,7 +203,7 @@ fn ruleless_mode_without_enforced_rules() {
 
 #[test]
 fn attached_ruleset_is_the_global_game() {
-    detach_ruleset();
+    let _rig = Rig::new(1.0 / 45.0);
     assert!(!has_game());
     let (game, _) = create_system_from(&gameplay(
         GameType::NINEBALL,
@@ -233,79 +223,179 @@ fn attached_ruleset_is_the_global_game() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn enter_game_creates_the_game_and_the_scene() {
-    let mut app = headless_app();
-    detach_ruleset();
-    Game::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    assert!(accepts(&mut app, "enter-game"));
+fn game_starts_in_the_menu_and_listens_for_enter_game() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    assert!(rig.accepts("enter-game"));
+    assert_eq!(rig.mode(), Some(Mode::menu));
     assert!(!has_game());
+    // The baseline: the events that stay when a mode ends.
+    let baseline = with_mgr(&mut rig.ctx(), |m| m.baseline_events().to_vec());
+    for event in ["close-scene", "enter-game", "toggle-help", "window-event"] {
+        assert!(baseline.iter().any(|e| e == event), "{event}");
+    }
+}
+
+#[test]
+fn enter_game_creates_the_game_the_scene_and_the_aim_mode() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
 
     // `Global.game` is None, so `_create_system()` runs.
-    Game::enter_game(&mut Ctx::new(app.world_mut())).unwrap();
+    Game::enter_game(&mut rig.ctx()).unwrap();
     assert!(has_game());
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    assert_eq!(rig.last_mode(), Some(Mode::menu));
 
-    let global = app.world().resource::<pooltool_gui::globals::Global>();
-    let multisystem = global.get::<pooltool::MultiSystem>().unwrap();
-    assert_eq!(multisystem.len(), 1);
     // `render.attachNewNode("scene")`
-    let scene = global.render.find(app.world(), "scene");
-    assert!(!scene.is_empty());
-    // `cam.fixate(pos=(w/2, l/2, R), ...)`
-    let cam = global.get::<Camera>().unwrap();
+    assert!(
+        !rig.global()
+            .render
+            .find(rig.app.world(), "scene")
+            .is_empty()
+    );
+    // `cam.fixate(pos=(w/2, l/2, R), node=table)`; the aim mode then moves the
+    // fixation to the cue ball (trace `shot_cycle`, frame 2: `camera.fix_pos` is the
+    // cue ball's position).
+    let cam = rig.global().get::<Camera>().unwrap();
     assert!(cam.fixated);
-    let system = multisystem.active().unwrap();
-    let (w, l) = (system.table.w().unwrap(), system.table.l().unwrap());
-    let pos = cam.fixation.get_pos(app.world());
-    assert!((f64::from(pos.x) - w / 2.0).abs() < 1e-5);
-    assert!((f64::from(pos.y) - l / 2.0).abs() < 1e-5);
-    detach_ruleset();
+    assert_eq!(rig.scene(|s| s.multisystem.len()), 1);
+    let (cue_ball, balls) = rig.scene(|s| {
+        let system = s.multisystem.active().unwrap();
+        (
+            system.balls[&system.cue.cue_ball_id].state.rvw[0],
+            system.balls.len(),
+        )
+    });
+    assert!(balls > 0);
+    let pos = cam.fixation.get_pos(rig.app.world());
+    assert!((f64::from(pos.x) - cue_ball[0]).abs() < 1e-5);
+    assert!((f64::from(pos.y) - cue_ball[1]).abs() < 1e-5);
+    // The HUD is up (`settings.graphics.hud`), the aim mode shows the cue.
+    assert!(rig.global().get::<Hud>().unwrap().initialized);
+    assert!(rig.has_task("aim_task"));
+    assert!(rig.has_task("collision_task"));
+    assert!(rig.cue_visible());
+}
+
+#[test]
+fn enter_game_inits_the_collisions_of_the_cue_avoidance() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    Game::enter_game(&mut rig.ctx()).unwrap();
+    let nodes = rig
+        .global()
+        .get::<CueAvoid>()
+        .unwrap()
+        .avoid_nodes
+        .is_some();
+    assert!(nodes, "cue_avoid.init_collisions() ran");
 }
 
 #[test]
 fn enter_game_keeps_the_game_but_makes_a_system_when_the_multisystem_is_empty() {
-    let mut app = headless_app();
-    detach_ruleset();
-    Game::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    Game::enter_game(&mut Ctx::new(app.world_mut())).unwrap();
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    Game::enter_game(&mut rig.ctx()).unwrap();
     // Escape: `close-scene`, which empties the multisystem; `Global.game` stays.
-    throw(&mut app, "close-scene");
-    app.update();
+    rig.send("close-scene");
     assert!(has_game());
-    {
-        let mut ctx = Ctx::new(app.world_mut());
-        assert!(multisystem_slot(&mut ctx.global()).empty());
-    }
-    Game::enter_game(&mut Ctx::new(app.world_mut())).unwrap();
-    {
-        let mut ctx = Ctx::new(app.world_mut());
-        assert_eq!(multisystem_slot(&mut ctx.global()).len(), 1);
-    }
-    detach_ruleset();
+    assert!(with_multisystem(&mut rig.ctx(), |m| m.empty()));
+    Game::enter_game(&mut rig.ctx()).unwrap();
+    assert_eq!(with_multisystem(&mut rig.ctx(), |m| m.len()), 1);
+}
+
+#[test]
+fn attached_system_and_ruleset_are_used_by_enter_game() {
+    // The `game_over` trace: `Game.attach_system` / `attach_ruleset` before `enter-game`.
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    let (game, mut shot) = create_system_from(&gameplay(
+        GameType::NINEBALL,
+        TableName::SEVEN_FOOT_SHOWOOD,
+        true,
+    ))
+    .unwrap();
+    shot.balls.retain(|id, _| id == "cue" || id == "9");
+    attach_system(&mut rig.ctx(), shot);
+    attach_ruleset(game);
+    Game::enter_game(&mut rig.ctx()).unwrap();
+    assert_eq!(
+        rig.scene(|s| s.multisystem.active().unwrap().balls.len()),
+        2
+    );
+    assert_eq!(rig.mode(), Some(Mode::aim));
 }
 
 #[test]
 fn close_scene_tears_down_in_python_order() {
-    let mut app = headless_app();
-    detach_ruleset();
-    Game::new(&mut Ctx::new(app.world_mut()), ShowBaseConfig::default()).unwrap();
-    Game::enter_game(&mut Ctx::new(app.world_mut())).unwrap();
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    Game::enter_game(&mut rig.ctx()).unwrap();
 
-    throw(&mut app, "close-scene");
-    app.update();
+    // (The shared task of the aim mode sends this event and then changes to the menu;
+    // the event alone would leave the tasks of the aim mode without a scene.)
+    rig.send("close-scene");
 
-    let global = app.world().resource::<pooltool_gui::globals::Global>();
+    let world = rig.app.world();
+    let global = rig.global();
     // The node `scene` is gone, the multisystem is empty, the camera forgot its fixation.
-    assert!(global.render.find(app.world(), "scene").is_empty());
-    assert!(global.get::<pooltool::MultiSystem>().unwrap().empty());
+    assert!(global.render.find(world, "scene").is_empty());
+    assert!(rig.scene(|s| s.multisystem.empty()));
+    assert!(rig.scene(|s| s.strokes.is_empty()));
+    assert!(!global.get::<Hud>().unwrap().initialized);
     let cam = global.get::<Camera>().unwrap();
     assert!(!cam.fixated);
     assert!(cam.fixation.is_empty());
     assert!(cam.fixation_object.is_empty());
     // Python's `removeNode` leaves the camera node alive (a child of the removed
     // fixation); here it is parked below `render` with its local transform.
-    assert_eq!(cam.node.get_parent(app.world()), global.render);
-    assert_eq!(cam.node.get_pos(app.world()), Vec3::new(2.0, 0.0, 0.0));
-    detach_ruleset();
+    assert_eq!(cam.node.get_parent(world), global.render);
+    assert_eq!(cam.node.get_pos(world), Vec3::new(2.0, 0.0, 0.0));
+}
+
+#[test]
+fn close_scene_without_a_scene_is_harmless() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    rig.send("close-scene");
+    assert!(rig.scene(|s| s.multisystem.empty()));
+}
+
+#[test]
+fn escape_in_aim_returns_to_the_menu_and_n_starts_a_new_game() {
+    // `menu_escape_quit` and `quit_flows`: escape sets the quit flag, the shared task
+    // sends `close-scene` and changes to the menu; the game stays, the scene goes.
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    rig.throw("n");
+    rig.frames(2);
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    rig.throw("escape");
+    rig.frames(2);
+    assert_eq!(rig.mode(), Some(Mode::menu));
+    assert!(has_game());
+    assert!(rig.scene(|s| s.multisystem.empty()));
+    assert!(
+        rig.global()
+            .render
+            .find(rig.app.world(), "scene")
+            .is_empty()
+    );
+    rig.throw("n");
+    rig.frames(2);
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    assert_eq!(rig.scene(|s| s.multisystem.len()), 1);
+}
+
+#[test]
+fn escape_in_the_menu_quits_the_program() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    rig.game();
+    assert!(rig.app.should_exit().is_none());
+    rig.throw("escape");
+    rig.frames(2);
+    assert_eq!(rig.app.should_exit(), Some(AppExit::Success));
 }
 
 // ---------------------------------------------------------------------------
@@ -314,45 +404,93 @@ fn close_scene_tears_down_in_python_order() {
 
 #[test]
 fn shot_viewer_listens_for_stop_and_stop_exits() {
-    let mut app = headless_app();
-    ShotViewer::new(&mut Ctx::new(app.world_mut()), None).unwrap();
-    assert!(accepts(&mut app, "stop"));
-    assert!(accepts(&mut app, "close-scene"));
-    assert!(app.should_exit().is_none());
+    let mut rig = Rig::new(1.0 / 45.0);
+    ShotViewer::new(&mut rig.ctx(), None).unwrap();
+    assert!(rig.accepts("stop"));
+    assert!(rig.accepts("close-scene"));
+    assert!(rig.app.should_exit().is_none());
+    // `Global.mode_mgr.modes[Mode.shot].view_only = True`
+    let view_only = with_mode::<ShotMode, _>(&mut rig.ctx(), Mode::shot, |m| m.view_only);
+    assert_eq!(view_only, Some(true));
 
-    throw(&mut app, "stop");
-    app.update();
-    assert_eq!(app.should_exit(), Some(AppExit::Success));
+    rig.throw("stop");
+    rig.frames(1);
+    assert_eq!(rig.app.should_exit(), Some(AppExit::Success));
 }
 
 #[test]
-fn shot_viewer_show_fills_the_multisystem_and_makes_the_scene() {
-    let mut app = headless_app();
-    let mut viewer = ShotViewer::new(&mut Ctx::new(app.world_mut()), None).unwrap();
-    let system = pooltool::System::example().unwrap();
-    let shots = pooltool::MultiSystem::from_systems(vec![system.clone(), system.clone(), system]);
+fn shot_viewer_show_fills_the_multisystem_and_loops_the_first_shot() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    let mut viewer = ShotViewer::new(&mut rig.ctx(), None).unwrap();
+    let shots = MultiSystem::from_systems(vec![
+        simulated_example(1.5),
+        simulated_example(3.0),
+        simulated_example(2.2),
+    ]);
+    viewer
+        .show(&mut rig.ctx(), (&shots).into(), "a title", None)
+        .unwrap();
+    assert!(viewer.started);
+    assert_eq!(rig.scene(|s| s.multisystem.len()), 3);
+    assert_eq!(rig.scene(|s| s.multisystem.active_index), Some(0));
+    assert!(
+        !rig.global()
+            .render
+            .find(rig.app.world(), "scene")
+            .is_empty()
+    );
+    assert_eq!(rig.mode(), Some(Mode::shot));
+    let (state, t, speed, loop_, start) = rig.playback();
+    assert_eq!(state, PlaybackState::Playing);
+    assert!(loop_);
+    assert_eq!((t, speed), (start, 1.0));
+    // The title is shown, the HUD is up.
+    assert!(!viewer.title_node.is_hidden(rig.app.world()));
+    assert!(rig.global().get::<Hud>().unwrap().initialized);
+    // `n` and `p` scroll through the shots; `enter` is parallel mode (view only).
+    rig.throw("n-up");
+    rig.frames(2);
+    assert_eq!(rig.scene(|s| s.multisystem.active_index), Some(1));
+    rig.throw("enter-up");
+    rig.frames(2);
+    assert!(rig.scene(|s| s.is_parallel_mode()));
+    // Escape closes the scene and stops the viewer.
+    rig.throw("escape");
+    // (The runner of the app looks at the exit after every frame; a message lives two.)
+    let mut exit = None;
+    for _ in 0..4 {
+        rig.frames(1);
+        exit = exit.or(rig.app.should_exit());
+    }
+    assert!(rig.scene(|s| s.multisystem.empty()));
+    assert_eq!(exit, Some(AppExit::Success));
+}
+
+#[test]
+fn shot_viewer_keys_that_are_not_bound_in_view_only_do_nothing() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    let mut viewer = ShotViewer::new(&mut rig.ctx(), None).unwrap();
     viewer
         .show(
-            &mut Ctx::new(app.world_mut()),
-            (&shots).into(),
+            &mut rig.ctx(),
+            (&simulated_example(2.0)).into(),
             "title",
             None,
         )
         .unwrap();
-    let global = app.world().resource::<pooltool_gui::globals::Global>();
-    let multisystem = global.get::<pooltool::MultiSystem>().unwrap();
-    assert_eq!(multisystem.len(), 3);
-    assert_eq!(multisystem.active_index, Some(0));
-    assert!(!global.render.find(app.world(), "scene").is_empty());
-    assert!(viewer.started);
+    assert_eq!(rig.scene(|s| s.multisystem.len()), 1);
+    assert_eq!(rig.mode(), Some(Mode::shot));
+    // `a` (advance) is not bound in view-only mode: nothing changes.
+    rig.throw("a");
+    rig.frames(2);
+    assert_eq!(rig.mode(), Some(Mode::shot));
 }
 
 #[test]
 fn frame_stepper_clock_does_not_sleep() {
-    let mut app = headless_app();
-    pooltool_gui::animate::FrameStepper::new(&mut Ctx::new(app.world_mut()), DEFAULT_FBF_CONFIG)
-        .unwrap();
-    let mut ctx = Ctx::new(app.world_mut());
+    let mut rig = Rig::new(1.0 / 45.0);
+    FrameStepper::new(&mut rig.ctx(), DEFAULT_FBF_CONFIG).unwrap();
+    let mut ctx = rig.ctx();
     let clock = ctx.clock();
     assert_eq!(clock.mode(), ClockMode::Limited);
     assert_eq!(clock.frame_rate(), FRAME_STEPPER_CLOCK_FPS);
@@ -365,102 +503,338 @@ fn frame_count_is_int_of_duration_times_fps_plus_one() {
     assert_eq!(frame_count(0.0333, 30.0), 1);
 }
 
+#[test]
+fn frame_stepper_iterator_counts_the_frames_of_the_example_shot() {
+    let mut rig = Rig::new(1.0 / 45.0);
+    let stepper = FrameStepper::new(&mut rig.ctx(), DEFAULT_FBF_CONFIG).unwrap();
+    let shot = simulated_example(2.0);
+    let (mut iterator, frames) = stepper
+        .iterator(&mut rig.app, &shot, (230, 144), 30.0)
+        .unwrap();
+    let duration = rig.scene(|s| s.playback.as_ref().unwrap().duration());
+    assert_eq!(frames, (duration * 30.0) as usize + 1);
+    assert_eq!(iterator.frames(), frames);
+    assert!(frames > 30, "the shot lasts more than a second: {frames}");
+    // The window of the offscreen buffer has the size that was asked for.
+    assert_eq!(rig.size(), (230, 144));
+    // "We don't want the camera fixation point object in this": the smiley is gone.
+    let world = rig.app.world();
+    let fixation = rig.global().get::<Camera>().unwrap().fixation;
+    assert!(
+        fixation
+            .get_children(world)
+            .iter()
+            .all(|child| child.get_name(world) != "smiley")
+    );
+    // The shot is not modified, and no stroke is built ("the playback starts at the
+    // strike").
+    assert!(shot.simulated());
+    assert!(rig.scene(|s| s.playback.as_ref().unwrap().start() == 0.0));
+
+    // Iterating yields 0..frames and seeks the playback to `frame / fps`.
+    let mut seen = Vec::new();
+    while let Some(frame) = iterator.next_frame(&mut rig.app) {
+        seen.push(frame);
+        if frame == 15 {
+            let t = rig.scene(|s| s.playback.as_ref().unwrap().t());
+            assert!((t - 0.5).abs() < 1e-9, "t = {t}");
+        }
+    }
+    assert_eq!(seen, (0..frames).collect::<Vec<_>>());
+    assert_eq!(iterator.next_frame(&mut rig.app), None);
+}
+
 // ---------------------------------------------------------------------------
-// Ignored: they need the packages that are not merged yet
+// tests/ani/test_modes.py with conftest.py
 // ---------------------------------------------------------------------------
-//
-// The first group is `tests/ani/test_modes.py` with `conftest.py` (fixtures:
-// `advance(frames)` steps the clock by DT and the interval manager; `shots` are
-// two simulated `System.example()` at V0 1.5 and 3.0; `scene` fills the
-// multisystem with copies, `create_scene`, `cue_avoid.init_collisions()`, and at
-// the end `mode_mgr.end_mode()` and `close_scene()`). `_record_stroke` records the
-// positions [0, .05, .1, .15, .2, .15, .1, .05, 0, -.02] at 10 times in 0..0.6 s.
-// The second group is the O03 traces of `fixtures/gui/traces/`.
 
-macro_rules! prework_tests {
-    ($reason:literal; $($name:ident => $what:literal,)*) => {
-        $(
-            #[test]
-            #[ignore = $reason]
-            fn $name() {
-                unimplemented!($what);
-            }
-        )*
-    };
+const STROKE_SECONDS: f64 = 0.6;
+
+/// The `scene` fixture: an interface (`Interface(DEFAULT_FBF_CONFIG)`), a scene of two
+/// simulated shots (V0 1.5 and 3.0) with the mode manager idle, and
+/// `cue_avoid.init_collisions()`.
+fn scene_rig() -> Rig {
+    let mut rig = Rig::new(0.1);
+    rig.interface(DEFAULT_FBF_CONFIG);
+    let shots = [simulated_example(1.5), simulated_example(3.0)];
+    with_multisystem(&mut rig.ctx(), |m| {
+        m.reset();
+        for shot in &shots {
+            m.append(shot.copy().unwrap());
+        }
+    });
+    Interface::create_scene(&mut rig.ctx()).unwrap();
+    pooltool_gui::collision::init_collisions(&mut rig.ctx());
+    rig
 }
 
-prework_tests! {
-    "prework: needs G15";
-    taken_shot_plays_once_from_the_strike =>
-        "record a stroke; change_mode(shot, build_animations=True); advance(1); playback PLAYING, not loop, t >= 0, cue hidden",
-    viewed_shot_loops_from_the_start_of_the_stroke =>
-        "record a stroke; change_mode(shot, build_animations, loop); playback.loop, start ~ -0.6, t == start; advance(1): cue visible",
-    cue_hidden_by_a_mode_is_shown_by_the_replayed_stroke =>
-        "change_mode(view): cue hidden; record stroke; shot(loop): advance(1) cue visible; seek(0): advance(1) cue hidden",
-    entering_without_building_keeps_the_playback =>
-        "scene.switch_to_shot(1); change_mode(shot) without build_animations keeps the same playback object and state",
-    soft_exit_removes_the_tasks_and_keeps_the_playback =>
-        "enter shot; tasks shot_view_task and shot_animation_task exist; end_mode(): both gone, playback kept",
-    space_toggles_pause_and_arrows_change_speed =>
-        "messenger.send space: PAUSED, space: PLAYING, arrow_up: speed 2.0 and loop kept, arrow_down: speed 1.0",
-    scrubbing_while_paused_moves_with_the_playback_speed =>
-        "pause; fast_forward moves t by a step; arrow_down halves the next step; rewind returns to t",
-    speed_change_while_playing_resumes_next_frame_at_the_same_time =>
-        "build_shot_animation; play; advance(3); change_speed(2.0): PAUSED at t; within two steps PLAYING at t",
+/// `_record_stroke(scene)`: the positions a player would have traced for the active
+/// shot, at ten times in `0..0.6` s.
+fn record_stroke(rig: &mut Rig) {
+    let positions = [0.0, 0.05, 0.1, 0.15, 0.2, 0.15, 0.1, 0.05, 0.0, -0.02];
+    let n = positions.len();
+    let times: Vec<f64> = (0..n)
+        .map(|i| STROKE_SECONDS * i as f64 / (n - 1) as f64)
+        .collect();
+    rig.with_scene(|_, scene| {
+        scene.record_stroke(StrokeRecording::new(positions.to_vec(), times));
+    });
 }
 
-prework_tests! {
-    "prework: needs G13";
-    undo_returns_to_aim_with_the_shot_unsimulated_and_the_cue_shown =>
-        "change_mode(aim); mode_stroked_from = aim; shot; change_mode(aim, exit key reset, load_prev_cam): playback None, not simulated, cue visible, aim_task",
-    view_mode_hides_the_cue_and_aim_mode_shows_it =>
-        "aim: cue visible, aim_task; view: cue hidden, view_task, no aim_task; end_mode: no view_task",
+fn enter_shot_mode(rig: &mut Rig, build_animations: bool, loop_: bool) {
+    rig.change(
+        Mode::shot,
+        ModeArgs::new(ShotEnter {
+            build_animations,
+            loop_,
+        }),
+    );
 }
 
-prework_tests! {
-    "prework: needs G11";
-    recorded_stroke_replays_after_switching_shots =>
-        "record stroke; switch_to_shot(1): start 0.0; switch_to_shot(0): start ~ -0.6; seek(start + 0.1): cue visible",
-    shot_taken_without_stroking_replays_without_a_stroke =>
-        "record stroke, then an empty recording; shot(build_animations, loop): playback.start == 0.0",
-    replayed_cue_is_posed_at_its_shots_cue_ball =>
-        "switch_to_shot(1), (0): cue_stick_focus H == phi + 180, -R == theta, pos == cue ball history[0] position",
+#[test]
+fn taken_shot_plays_once_from_the_strike() {
+    let mut rig = scene_rig();
+    record_stroke(&mut rig);
+    enter_shot_mode(&mut rig, true, false);
+    rig.advance(1);
+
+    let (state, t, _, loop_, _) = rig.playback();
+    assert_eq!(state, PlaybackState::Playing);
+    assert!(!loop_);
+    assert!(t >= 0.0);
+    assert!(!rig.cue_visible());
 }
 
-prework_tests! {
-    "prework: needs G12";
-    trace_menu_escape_quit_matches_o03 =>
-        "fixtures/gui/traces/menu_escape_quit.json: n into a game, escape back to the main menu, click, escape quits (exit)",
-    trace_quit_flows_matches_o03 =>
-        "fixtures/gui/traces/quit_flows.json: escape in aim, view, shot and stroke; n starts a new game after each",
-    trace_purgatory_matches_o03 =>
-        "fixtures/gui/traces/purgatory.json: focus loss in the menu ignored, resize corrected, focus loss in aim -> purgatory, click resumes",
-    trace_menu_gui_matches_o03 =>
-        "fixtures/gui/traces/menu_gui.json: menus through widget events; Start Game into aim",
+#[test]
+fn viewed_shot_loops_from_the_start_of_the_stroke() {
+    let mut rig = scene_rig();
+    record_stroke(&mut rig);
+    enter_shot_mode(&mut rig, true, true);
+
+    let (_, t, _, loop_, start) = rig.playback();
+    assert!(loop_);
+    assert!((start + STROKE_SECONDS).abs() <= 0.01, "start = {start}");
+    assert!((t - start).abs() < 1e-9);
+
+    rig.advance(1);
+    assert!(rig.cue_visible());
 }
 
-prework_tests! {
-    "prework: needs G15";
-    trace_viewer_single_matches_o03 =>
-        "fixtures/gui/traces/viewer_single.json: ShotViewer.show with one shot, loop, pause, scrub, escape stops the viewer",
-    trace_viewer_multi_matches_o03 =>
-        "fixtures/gui/traces/viewer_multi.json: three shots, n and p, parallel mode with enter, escape",
-    trace_game_over_matches_o03 =>
-        "fixtures/gui/traces/game_over.json: Q-GU12 through Game.attach_system / attach_ruleset before enter-game",
-    trace_shot_cycle_matches_o03 =>
-        "fixtures/gui/traces/shot_cycle.json: aim, calculate, shot, advance, undo, escape",
+#[test]
+fn cue_hidden_by_a_mode_is_shown_by_the_replayed_stroke() {
+    let mut rig = scene_rig();
+    rig.change(Mode::view, ModeArgs::none());
+    assert!(!rig.cue_visible());
+
+    record_stroke(&mut rig);
+    enter_shot_mode(&mut rig, true, true);
+    rig.advance(1);
+    assert!(rig.cue_visible());
+
+    rig.with_scene(|ctx, scene| scene.seek(ctx, 0.0).unwrap());
+    rig.advance(1);
+    assert!(!rig.cue_visible());
 }
 
-prework_tests! {
-    "prework: needs G11";
-    frame_stepper_iterator_counts_the_frames_of_the_example_shot =>
-        "FrameStepper.iterator(System.example() simulated, (230, 144), 30): frames == int(duration * 30) + 1 as in oracle gen_g20.py; iterating yields 0..frames",
-    enter_game_hides_the_cue_inits_collisions_and_enters_aim =>
-        "enter_game: visual.cue hidden, cue_avoid collisions initialised, HUD up, mode aim (needs G13 for aim)",
+#[test]
+fn entering_without_building_keeps_the_playback() {
+    let mut rig = scene_rig();
+    rig.with_scene(|ctx, scene| scene.switch_to_shot(ctx, 1).unwrap());
+    let id = rig.scene(|s| s.playback_id());
+    assert!(rig.scene(|s| s.playback.is_some()));
+    let state = rig.playback().0;
+
+    enter_shot_mode(&mut rig, false, false);
+
+    assert_eq!(rig.scene(|s| s.playback_id()), id);
+    assert_eq!(rig.playback().0, state);
 }
 
-prework_tests! {
-    "prework: needs G13";
-    interact_show_opens_the_viewer_on_screen =>
-        "pooltool_gui::interact::show(&System::example() simulated) opens the window; escape closes it and returns (reference machine only)",
+#[test]
+fn soft_exit_removes_the_tasks_and_keeps_the_playback() {
+    let mut rig = scene_rig();
+    enter_shot_mode(&mut rig, true, false);
+    assert!(rig.has_task("shot_view_task"));
+    assert!(rig.has_task("shot_animation_task"));
+
+    end_mode(&mut rig.ctx(), ModeArgs::none());
+
+    assert!(!rig.has_task("shot_view_task"));
+    assert!(!rig.has_task("shot_animation_task"));
+    assert!(rig.scene(|s| s.playback.is_some()));
+}
+
+#[test]
+fn space_toggles_pause_and_arrows_change_speed() {
+    let mut rig = scene_rig();
+    enter_shot_mode(&mut rig, true, false);
+
+    rig.send("space");
+    assert_eq!(rig.playback().0, PlaybackState::Paused);
+
+    rig.send("space");
+    assert_eq!(rig.playback().0, PlaybackState::Playing);
+
+    rig.send("arrow_up");
+    assert_eq!(rig.scene(|s| s.playback_speed), 2.0);
+    assert!(rig.playback().3);
+
+    rig.send("arrow_down");
+    assert_eq!(rig.scene(|s| s.playback_speed), 1.0);
+}
+
+#[test]
+fn undo_returns_to_aim_with_the_shot_unsimulated_and_the_cue_shown() {
+    let mut rig = scene_rig();
+    rig.change(Mode::aim, ModeArgs::none());
+    with_mgr(&mut rig.ctx(), |m| m.mode_stroked_from = Some(Mode::aim));
+    enter_shot_mode(&mut rig, true, false);
+
+    change_mode(
+        &mut rig.ctx(),
+        Mode::aim,
+        ModeArgs::new(ShotExit {
+            key: ShotExitKey::Reset,
+        }),
+        ModeArgs::new(AimEnter {
+            load_prev_cam: true,
+        }),
+    );
+
+    assert!(rig.scene(|s| s.playback.is_none()));
+    assert!(!rig.scene(|s| s.multisystem.active().unwrap().simulated()));
+    assert!(rig.cue_visible());
+    assert!(rig.has_task("aim_task"));
+}
+
+#[test]
+fn view_mode_hides_the_cue_and_aim_mode_shows_it() {
+    let mut rig = scene_rig();
+    rig.change(Mode::aim, ModeArgs::none());
+    assert!(rig.cue_visible());
+    assert!(rig.has_task("aim_task"));
+
+    rig.change(Mode::view, ModeArgs::none());
+    assert!(!rig.cue_visible());
+    assert!(rig.has_task("view_task"));
+    assert!(!rig.has_task("aim_task"));
+
+    end_mode(&mut rig.ctx(), ModeArgs::none());
+    assert!(!rig.has_task("view_task"));
+}
+
+#[test]
+fn scrubbing_while_paused_moves_with_the_playback_speed() {
+    let mut rig = scene_rig();
+    enter_shot_mode(&mut rig, true, false);
+
+    rig.send("space");
+    assert_eq!(rig.playback().0, PlaybackState::Paused);
+    let t = rig.playback().1;
+    // `mode.keymap[Action.fast_forward] = True; mode.shot_animation_task(task)`: the
+    // keymap is the mode's, the task is the one the mode registered; one frame runs it.
+    let keymap = get_keymap(&mut rig.ctx());
+    keymap.set(Action::fast_forward, true);
+    rig.frames(1);
+    let full_speed_step = rig.playback().1 - t;
+    assert!(full_speed_step > 0.0);
+
+    rig.send("arrow_down");
+    assert_eq!(rig.playback().0, PlaybackState::Paused);
+    let t = rig.playback().1;
+    rig.frames(1);
+    let half = rig.playback().1 - t;
+    assert!(
+        (half - full_speed_step / 2.0).abs() < 1e-9,
+        "{half} against {full_speed_step}"
+    );
+
+    keymap.set(Action::fast_forward, false);
+    keymap.set(Action::rewind, true);
+    rig.frames(1);
+    assert!((rig.playback().1 - t).abs() < 1e-9);
+}
+
+#[test]
+fn recorded_stroke_replays_after_switching_shots() {
+    let mut rig = scene_rig();
+    record_stroke(&mut rig);
+
+    rig.with_scene(|ctx, scene| scene.switch_to_shot(ctx, 1).unwrap());
+    assert!(rig.scene(|s| s.playback.is_some()));
+    assert_eq!(rig.playback().4, 0.0);
+
+    rig.with_scene(|ctx, scene| scene.switch_to_shot(ctx, 0).unwrap());
+    let start = rig.playback().4;
+    assert!((start + STROKE_SECONDS).abs() <= 0.01, "start = {start}");
+
+    rig.with_scene(|ctx, scene| scene.seek(ctx, start + 0.1).unwrap());
+    assert!(rig.cue_visible());
+}
+
+#[test]
+fn shot_taken_without_stroking_replays_without_a_stroke() {
+    let mut rig = scene_rig();
+    record_stroke(&mut rig);
+    rig.with_scene(|_, scene| scene.record_stroke(StrokeRecording::default()));
+
+    enter_shot_mode(&mut rig, true, true);
+
+    assert_eq!(rig.playback().4, 0.0);
+}
+
+#[test]
+fn replayed_cue_is_posed_at_its_shots_cue_ball() {
+    let mut rig = scene_rig();
+    record_stroke(&mut rig);
+    rig.with_scene(|ctx, scene| scene.switch_to_shot(ctx, 1).unwrap());
+    rig.with_scene(|ctx, scene| scene.switch_to_shot(ctx, 0).unwrap());
+
+    let (phi, theta, position) = rig.scene(|s| {
+        let shot = s.multisystem.active().unwrap();
+        let cue_ball = &shot.balls[&shot.cue.cue_ball_id];
+        (
+            shot.cue.phi,
+            shot.cue.theta,
+            cue_ball.history.get(0).unwrap().rvw[0],
+        )
+    });
+    let (h, r, pos) = rig.with_scene(|ctx, scene| {
+        let focus = scene.cue().get_node("cue_stick_focus").unwrap();
+        (
+            f64::from(focus.get_h(ctx.world())),
+            f64::from(focus.get_r(ctx.world())),
+            focus.get_pos(ctx.world()),
+        )
+    });
+    assert!((h.rem_euclid(360.0) - (phi + 180.0).rem_euclid(360.0)).abs() < 1e-3);
+    assert!((-r - theta).abs() < 1e-3);
+    for (i, expected) in position.iter().enumerate() {
+        assert!((f64::from(pos[i]) - expected).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn speed_change_while_playing_resumes_next_frame_at_the_same_time() {
+    let mut rig = scene_rig();
+    rig.with_scene(|ctx, scene| {
+        scene.build_shot_animation(ctx, true, 0.0).unwrap();
+        scene.play(ctx).unwrap();
+    });
+    rig.advance(3);
+    let t = rig.playback().1;
+
+    rig.with_scene(|ctx, scene| scene.change_speed(ctx, 2.0).unwrap());
+    let (state, rebuilt_t, ..) = rig.playback();
+    assert_eq!(state, PlaybackState::Paused);
+    assert!((rebuilt_t - t).abs() < 1e-9);
+
+    for _ in 0..2 {
+        rig.frames(1);
+        if rig.playback().0 == PlaybackState::Playing {
+            break;
+        }
+    }
+    assert_eq!(rig.playback().0, PlaybackState::Playing);
+    assert!((rig.playback().1 - t).abs() < 1e-9);
 }
