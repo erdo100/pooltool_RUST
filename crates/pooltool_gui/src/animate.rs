@@ -426,13 +426,19 @@ pub fn resize_offscreen_window(ctx: &mut Ctx, size: (u32, u32)) {
 /// [`crate::simplepbr::SimplePbrPlugin`]; this keeps its settings in step, and
 /// `if not settings.graphics.shader: render.set_shader_off()` with them.
 ///
-/// Shadows are not part of [`SimplePbrSettings`] (G03 renders without them); the
-/// value is read for the day they are.
+/// `enable_shadows` is [`crate::simplepbr::ShadowSettings`] (P04); like the rest it
+/// is read here once, so changing `graphics.shadows` later changes nothing.
 pub fn init_simplepbr(ctx: &mut Ctx) -> Result<()> {
     let graphics = settings().graphics()?;
     if let Some(mut pbr) = ctx.world().get_resource_mut::<SimplePbrSettings>() {
         pbr.max_lights = graphics.max_lights.max(0) as usize;
         pbr.shader_off = !graphics.shader;
+    }
+    if let Some(mut shadows) = ctx
+        .world()
+        .get_resource_mut::<crate::simplepbr::ShadowSettings>()
+    {
+        shadows.enable_shadows = graphics.shadows;
     }
     Ok(())
 }

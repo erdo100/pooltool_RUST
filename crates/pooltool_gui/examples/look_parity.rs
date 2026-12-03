@@ -52,7 +52,7 @@ use pooltool_gui::parity::{
 };
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
 use pooltool_gui::settings::{GraphicsConfig, Settings as GuiSettings};
-use pooltool_gui::simplepbr::{SimplePbrPlugin, SimplePbrSettings};
+use pooltool_gui::simplepbr::{ShadowSettings, SimplePbrPlugin, SimplePbrSettings};
 use serde_json::Value;
 
 /// The carom screens' table (the 3D-9c table of the oracle; deviation D1).
@@ -157,6 +157,7 @@ fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
                 lights: flag("lights"),
                 max_lights: g.get("max_lights").and_then(Value::as_u64).unwrap_or(13) as u32,
                 physical_based_rendering: flag("physical_based_rendering"),
+                shadows: flag("shadows"),
             }
         });
         let camera = s.get("camera").and_then(|c| {
@@ -390,6 +391,7 @@ fn gui_graphics(g: &GraphicsSpec) -> GraphicsConfig {
         lights: g.lights,
         max_lights: g.max_lights,
         physical_based_rendering: g.physical_based_rendering,
+        shadows: g.shadows,
         ..GraphicsConfig::default()
     }
 }
@@ -448,6 +450,10 @@ fn render_one(id: &str, index: &Path, png: &Path) -> i32 {
         .insert_resource(SimplePbrSettings {
             shader_off: !settings.graphics.shader,
             max_lights: settings.graphics.max_lights as usize,
+        })
+        .insert_resource(ShadowSettings {
+            enable_shadows: settings.graphics.shadows,
+            ..ShadowSettings::default()
         })
         .insert_resource(settings);
     let handle = {

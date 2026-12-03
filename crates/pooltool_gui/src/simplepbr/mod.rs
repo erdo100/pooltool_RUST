@@ -1,7 +1,7 @@
 //! Port of `panda3d-simplepbr` 0.13.1, the shader pipeline that
 //! `pooltool/ani/animate.py` installs with `simplepbr.init(...)`.
 //!
-//! It has three parts (the first and the last are those of the original):
+//! It has four parts (the first and the last are those of the original):
 //!
 //! * [`SimplePbrMaterial`]: the per-pixel lighting shader every object is drawn
 //!   with (`simplepbr.vert`/`simplepbr.frag`), ported to WGSL/WESL in
@@ -9,6 +9,8 @@
 //! * [`update_materials`]: chooses the material of every mesh from its glTF
 //!   material and the render attributes of its node and ancestors (the
 //!   composition Panda does for the shader), see [`update`].
+//! * [`shadows`]: the shadow maps of the six spotlights (`enable_shadows`), off
+//!   by default as in pooltool.
 //! * [`SimplePbrTonemap`]: the scene is rendered into a 16-bit float buffer with
 //!   4x MSAA and then tonemapped by a filmic curve (`tonemap.frag`). Bevy's
 //!   built-in tonemapping is switched off.
@@ -22,11 +24,15 @@ use crate::panda::loader::LoaderPlugin;
 
 pub mod lights;
 pub mod material;
+pub mod shadows;
 pub mod tonemap;
 pub mod update;
 
 pub use lights::{GpuLight, LightRig, MAX_LIGHTS};
 pub use material::SimplePbrMaterial;
+pub use shadows::{
+    MAX_SHADOW_MAPS, ShadowCamera, ShadowMap, ShadowMaps, ShadowSettings, update_shadow_cameras,
+};
 pub use tonemap::SimplePbrTonemap;
 pub use update::{MaterialCache, NodeState, SimplePbrSettings, node_state, update_materials};
 
@@ -45,6 +51,11 @@ impl Plugin for SimplePbrPlugin {
         ))
         .init_resource::<SimplePbrSettings>()
         .init_resource::<MaterialCache>()
-        .add_systems(PostUpdate, update_materials);
+        .init_resource::<ShadowSettings>()
+        .init_resource::<ShadowMaps>()
+        .add_systems(
+            PostUpdate,
+            (update_shadow_cameras, update_materials).chain(),
+        );
     }
 }

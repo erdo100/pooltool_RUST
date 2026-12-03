@@ -26,6 +26,7 @@ use bevy::prelude::*;
 
 use super::lights::LightRig;
 use super::material::SimplePbrMaterial;
+use super::shadows::{ShadowMaps, ShadowSettings};
 use crate::panda::light::{LightAttrib, compose_lights, light_rig};
 use crate::panda::loader::{PandaGeom, TexturePreparation, prepare_textures};
 use crate::panda::nodepath::{NodeAttribs, Transparency};
@@ -142,6 +143,8 @@ struct MaterialKey {
     depth_test: bool,
     two_sided: bool,
     shader_off: bool,
+    /// `enable_shadows`: the material binds the shadow maps.
+    shadows: bool,
 }
 
 /// The key a mesh was last given a material for.
@@ -194,6 +197,9 @@ pub fn update_materials(world: &mut World) {
         .get_resource::<SimplePbrSettings>()
         .cloned()
         .unwrap_or_default();
+    let shadows = world
+        .get_resource::<ShadowSettings>()
+        .is_some_and(|s| s.enable_shadows);
     let mut cache = world.remove_resource::<MaterialCache>().unwrap_or_default();
     cache.frame += 1;
 
@@ -229,6 +235,7 @@ pub fn update_materials(world: &mut World) {
             depth_test: state.depth_test,
             two_sided: state.two_sided,
             shader_off: settings.shader_off,
+            shadows,
         };
         let applied = world.get::<AppliedMaterial>(*entity);
         if applied.is_some_and(|a| a.0 == key) {
@@ -297,6 +304,23 @@ fn build_material(
         source.alpha_mode
     };
     let [r, g, b, a] = key.color_scale.map(f32::from_bits);
+    let (shadow_bias, maps) = if key.shadows {
+        let bias = world
+            .get_resource::<ShadowSettings>()
+            .map_or(0.005, |s| s.shadow_bias);
+        let maps = world.get_resource::<ShadowMaps>();
+        (bias, std::array::from_fn(|i| maps.and_then(|m| m.image(i))))
+    } else {
+        (0.0, std::array::from_fn(|_| None))
+    };
+    let [
+        shadow_map_0,
+        shadow_map_1,
+        shadow_map_2,
+        shadow_map_3,
+        shadow_map_4,
+        shadow_map_5,
+    ] = maps;
     Some(SimplePbrMaterial {
         base_color: source.base_color.to_linear(),
         emission: source.emissive,
@@ -316,5 +340,13 @@ fn build_material(
         base_color_texture: source.base_color_texture.clone(),
         metal_roughness_texture: source.metallic_roughness_texture.clone(),
         emission_texture: source.emissive_texture.clone(),
+        shadows: key.shadows,
+        shadow_bias,
+        shadow_map_0,
+        shadow_map_1,
+        shadow_map_2,
+        shadow_map_3,
+        shadow_map_4,
+        shadow_map_5,
     })
 }
