@@ -1158,10 +1158,6 @@ mod game {
             .write(|s| s.system.show_frame_rate = false)
             .expect("settings");
         let mut app = build_app(ShowBaseConfig::default());
-        // `build_app` of G16 does not add the 2D layer (the camera of `render2d` and
-        // `aspect2d`): without it the window shows no menu, HUD or overlay. Reported in the
-        // handoff as a gap of G16; the tool adds it here.
-        app.add_plugins(pooltool_gui::panda::gui2d::Gui2dPlugin);
         app.insert_resource(WinitSettings::continuous())
             .insert_resource(Drive {
                 ops,
