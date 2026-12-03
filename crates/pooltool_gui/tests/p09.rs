@@ -101,6 +101,11 @@ fn app() -> App {
         last: (1400.0, 875.0),
     });
     app.add_systems(Last, fake_os);
+    // a frame is 50 ms, so the settling time of a resize is five frames
+    let mut rt = app.world_mut().resource_mut::<PandaRuntime>();
+    let clock = rt.task_mgr.clock_mut();
+    clock.set_mode(pooltool_gui::panda::clock::ClockMode::NonRealTime);
+    clock.set_dt(0.05);
     install(app.world_mut());
     let mut ctx = Ctx::new(app.world_mut());
     ctx.global()
@@ -169,13 +174,62 @@ fn a_refused_size_request_does_not_loop_and_the_sizes_stay_in_step() {
     );
 }
 
+/// An interactive drag delivers a resize in every frame: the window is not asked for the
+/// aspect ratio during the drag, only once when the size has stopped changing.
+#[test]
+fn a_burst_of_resizes_is_answered_once_when_it_ends() {
+    let mut app = app();
+    app.world_mut().resource_mut::<Os>().keeps = None;
+    for _ in 0..10 {
+        app.update();
+    }
+    let entity = {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>();
+        q.single(app.world()).unwrap()
+    };
+    let before = app.world().resource::<Global>().win.size_requests;
+    for i in 0..20u32 {
+        let (w, h) = (1000.0, 1000.0 + 10.0 * i as f32);
+        {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&mut Window, With<PrimaryWindow>>();
+            q.single_mut(app.world_mut()).unwrap().resolution.set(w, h);
+        }
+        app.world_mut().write_message(WindowResized {
+            window: entity,
+            width: w,
+            height: h,
+        });
+        app.update();
+        assert_eq!(
+            app.world().resource::<Global>().win.size_requests,
+            before,
+            "no request while the size moves (frame {i})"
+        );
+    }
+    assert_eq!(win_size(&app), (1000, 1190), "the state follows the drag");
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(
+        app.world().resource::<Global>().win.size_requests,
+        before + 1,
+        "exactly one request once the size is at rest"
+    );
+    // the same area at 1.6: height = sqrt(1000 * 1190 / 1.6)
+    assert_eq!(win_size(&app), (1379, 862));
+}
+
 /// After a refusal (maximized) the window is still held at the aspect ratio once it
 /// can change again (restored, then dragged to another size).
 #[test]
 fn the_refusal_ends_when_the_size_changes() {
     let mut app = app();
     maximize(&mut app);
-    for _ in 0..5 {
+    for _ in 0..10 {
         app.update();
     }
     assert!(
@@ -264,7 +318,7 @@ fn a_click_at_a_maximized_pixel_lands_on_the_right_button() {
     use pooltool_gui::panda::messenger::InputEvent;
     let mut app = app();
     maximize(&mut app);
-    for _ in 0..5 {
+    for _ in 0..10 {
         app.update();
     }
     let a2d = app.world().resource::<Global>().aspect2d;

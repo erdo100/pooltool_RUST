@@ -403,8 +403,12 @@ pub fn window_task(ctx: &mut Ctx) -> Result<()> {
     // The system refused this size before (a maximized window): asking again would
     // only start the answer-and-ask loop again.
     let futile = ctx.global().win.size_request_is_futile();
-    if let Some(size) =
-        window_task_resize(requested_width, requested_height, aspect_ratio).filter(|_| !futile)
+    // While the user drags the border, winit delivers a resize per frame: the size is held
+    // at the aspect ratio once, when it has stopped changing.
+    let now = ctx.runtime().task_mgr.clock().frame_time();
+    let in_motion = ctx.global().win.resize_in_motion(now);
+    if let Some(size) = window_task_resize(requested_width, requested_height, aspect_ratio)
+        .filter(|_| !futile && !in_motion)
     {
         ctx.global().win.request_properties(WindowProperties {
             size: Some(size),

@@ -810,6 +810,7 @@ accident:
 | D12 | `pooltool::VERSION = "0.6.0"` instead of installed metadata | no package metadata in Rust |
 | D13 | Image files are pixel-equal to Python's, not byte-equal (PNG/GIF encoders differ) | encoders |
 | D14 | When the operating system keeps a window size other than the one `window_task` asked for (a maximized window), the port remembers the refusal and asks no more at that size, until the size changes; Panda's `getXSize()` is the real size, here the state holds the asked size only until the system answers | without it the window task asked in every frame, the system answered with the maximized size every time (a `WindowResized`), the swapchain was recreated every frame and the input froze (P09) |
+| D15 | `window_task` holds the aspect ratio only when the window size has been left alone for 0.25 s (frame clock), not at every `WindowResized` | Panda3D's main loop stands still in Windows' modal sizing loop, so pooltool snaps once when a drag ends; winit delivers a resize every frame during the drag, and answering each one fought the drag (flicker, stuttering ratio, a swapchain recreation per frame) (P09) |
 
 ## 13. Open decisions for the user
 

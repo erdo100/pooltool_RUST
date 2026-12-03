@@ -38,6 +38,12 @@ pub enum WindowMouseMode {
     Relative,
 }
 
+/// How long the window size must stay unchanged before it is held at the aspect ratio.
+/// Panda3D's main loop stands still while Windows' modal sizing loop runs, so pooltool
+/// snaps once when the drag ends; winit keeps delivering `WindowResized` during the drag,
+/// and answering each one would fight the user's drag (CONTRACT.md section 12, D15).
+pub const RESIZE_SETTLE_SECONDS: f64 = 0.25;
+
 /// `WindowProperties`: the fields pooltool sets, each optional (a request only
 /// changes what it names).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -65,6 +71,11 @@ pub struct PandaWindow {
     /// window): asking again at that size would change nothing, so
     /// [`PandaWindow::size_request_is_futile`] says so until the size moves.
     refused_at: Option<(u32, u32)>,
+    /// The frame time at which the size has been left alone long enough for `window_task`
+    /// to hold it at the aspect ratio (see [`RESIZE_SETTLE_SECONDS`]).
+    resize_settles_at: Option<f64>,
+    /// How many size requests were made (for the tests that look for a request loop).
+    pub size_requests: u32,
 }
 
 impl Default for PandaWindow {
@@ -86,6 +97,8 @@ impl PandaWindow {
             pending: Vec::new(),
             requested_size: None,
             refused_at: None,
+            resize_settles_at: None,
+            size_requests: 0,
         }
     }
 
@@ -121,6 +134,30 @@ impl PandaWindow {
         }
     }
 
+    /// A `WindowResized` arrived at frame time `now`: the size is in motion until
+    /// [`RESIZE_SETTLE_SECONDS`] pass without another one.
+    pub fn note_resize(&mut self, now: f64) {
+        self.resize_settles_at = Some(now + RESIZE_SETTLE_SECONDS);
+    }
+
+    /// Whether the size is still in motion at frame time `now` (an interactive drag).
+    /// Once it has settled this clears the mark and says no, once.
+    pub fn resize_in_motion(&mut self, now: f64) -> bool {
+        match self.resize_settles_at {
+            Some(at) if now < at => true,
+            Some(_) => {
+                self.resize_settles_at = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// The frame time at which a size in motion settles, if one is.
+    pub fn resize_settles_at(&self) -> Option<f64> {
+        self.resize_settles_at
+    }
+
     /// Whether asking for another size is pointless now: the system has just refused
     /// to leave this size. Without it a maximized window is asked for a size of the
     /// aspect ratio in every frame, the system answers with the maximized size every
@@ -135,6 +172,7 @@ impl PandaWindow {
         if let Some(size) = properties.size {
             self.size = size;
             self.requested_size = Some(size);
+            self.size_requests += 1;
         }
         if let Some(hidden) = properties.cursor_hidden {
             self.cursor_hidden = hidden;
@@ -205,6 +243,8 @@ pub(crate) fn data_loop(ctx: &mut Ctx) {
                 ctx.runtime().input.throw_event("window-event", Vec::new());
             }
             InputEvent::Resized { width, height } => {
+                let now = ctx.runtime().task_mgr.clock().frame_time();
+                ctx.global().win.note_resize(now);
                 ctx.global().win.set_size_from_system(*width, *height);
                 crate::globals::update_aspect2d(ctx);
                 ctx.runtime().input.throw_event("window-event", Vec::new());
@@ -213,6 +253,16 @@ pub(crate) fn data_loop(ctx: &mut Ctx) {
         }
     }
     flush_window_requests(ctx);
+    // A size that was in motion has settled: the window task holds it at the aspect ratio.
+    let now = ctx.runtime().task_mgr.clock().frame_time();
+    let settled = ctx
+        .global()
+        .win
+        .resize_settles_at()
+        .is_some_and(|at| now >= at);
+    if settled {
+        ctx.runtime().input.throw_event("window-event", Vec::new());
+    }
 }
 
 /// Hands the mouse's window requests to the window and keeps its state in step.
