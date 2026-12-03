@@ -31,7 +31,8 @@ pub mod update;
 pub use lights::{GpuLight, LightRig, MAX_LIGHTS};
 pub use material::SimplePbrMaterial;
 pub use shadows::{
-    MAX_SHADOW_MAPS, ShadowCamera, ShadowMap, ShadowMaps, ShadowSettings, update_shadow_cameras,
+    MAX_SHADOW_MAPS, ShadowCamera, ShadowDrawOrder, ShadowMap, ShadowMaps, ShadowSettings,
+    track_draw_order, update_shadow_cameras,
 };
 pub use tonemap::SimplePbrTonemap;
 pub use update::{MaterialCache, NodeState, SimplePbrSettings, node_state, update_materials};
@@ -53,9 +54,10 @@ impl Plugin for SimplePbrPlugin {
         .init_resource::<MaterialCache>()
         .init_resource::<ShadowSettings>()
         .init_resource::<ShadowMaps>()
+        .init_resource::<ShadowDrawOrder>()
         .add_systems(
             PostUpdate,
-            (update_shadow_cameras, update_materials).chain(),
+            (update_shadow_cameras, track_draw_order, update_materials).chain(),
         );
     }
 }
