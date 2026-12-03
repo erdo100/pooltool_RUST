@@ -47,8 +47,8 @@ use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::objects::table::render::TableRender;
 use pooltool_gui::panda::{Ctx, NodePath, PandaRuntimePlugin};
 use pooltool_gui::parity::{
-    CameraSpec, GraphicsSpec, Outcome, SCREEN_SIZE, ScreenKind, ScreenResult, ScreenSpec, compare,
-    diff_image, read_rgb, render_report, side_by_side,
+    CameraSpec, GraphicsSpec, Outcome, SCREEN_SIZE, SceneBallSpec, SceneSpec, ScreenKind,
+    ScreenResult, ScreenSpec, compare, diff_image, read_rgb, render_report, side_by_side,
 };
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
 use pooltool_gui::settings::{GraphicsConfig, Settings as GuiSettings};
@@ -125,6 +125,42 @@ fn parse() -> Result<Args, String> {
 // index.json
 // ---------------------------------------------------------------------------
 
+/// The oracle's system of an index entry (`scene.balls`), `None` when there is none.
+fn scene_spec(v: &Value) -> Option<SceneSpec> {
+    let balls = v["balls"].as_object()?;
+    let mut out = SceneSpec::default();
+    for (id, b) in balls {
+        let rows = b["rvw"].as_array()?;
+        let mut rvw = [[0.0f64; 3]; 3];
+        for (r, row) in rvw.iter_mut().zip(rows) {
+            for (c, x) in r.iter_mut().zip(row.as_array()?) {
+                *c = x.as_f64()?;
+            }
+        }
+        let quat = |v: &Value| -> Option<[f64; 4]> {
+            let a = v.as_array()?;
+            let mut q = [0.0f64; 4];
+            if a.len() != 4 {
+                return None;
+            }
+            for (o, x) in q.iter_mut().zip(a) {
+                *o = x.as_f64()?;
+            }
+            Some(q)
+        };
+        out.balls.push(SceneBallSpec {
+            id: id.clone(),
+            rvw,
+            s: b["s"].as_i64()?,
+            radius: b["R"].as_f64()?,
+            ballset: b["ballset"].as_str().map(str::to_string),
+            orientation_pos: quat(&b["initial_orientation"]["pos"])?,
+            orientation_sphere: quat(&b["initial_orientation"]["sphere"])?,
+        });
+    }
+    Some(out)
+}
+
 fn floats<const N: usize>(v: &Value) -> Option<[f32; N]> {
     let a = v.as_array()?;
     if a.len() != N {
@@ -167,6 +203,7 @@ fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
                 fixation_pos: floats(&c["fixation_pos"])?,
             })
         });
+        let scene = scene_spec(&s["scene"]);
         out.push(ScreenSpec {
             id: text_of(&s["id"]).ok_or("a screen without id")?,
             title: text_of(&s["title"]).unwrap_or_default(),
@@ -178,6 +215,7 @@ fn read_index(path: &Path) -> Result<Vec<ScreenSpec>, String> {
             seed: s["seed"].as_u64().map(|v| v as u32),
             graphics,
             camera,
+            scene,
             mode: text_of(&s["mode"]),
         });
     }
@@ -323,6 +361,8 @@ enum Job {
         seed: u32,
         graphics: GraphicsSpec,
         camera: CameraState,
+        /// The oracle's system: the balls photographed, with their numbers.
+        scene: Option<SceneSpec>,
     },
     Carom {
         style: TableStyle,
@@ -354,6 +394,7 @@ fn job_for(spec: &ScreenSpec) -> Result<Job, String> {
                 seed: spec.seed.ok_or("no seed")?,
                 graphics: spec.graphics.ok_or("no graphics settings")?,
                 camera: camera_state(spec.camera.as_ref().ok_or("no camera")?),
+                scene: spec.scene.clone(),
             })
         }
         ScreenKind::Carom => {
@@ -479,6 +520,7 @@ fn setup(world: &mut World) {
             seed,
             graphics,
             camera,
+            scene: oracle_scene,
         } => {
             let mut settings = pooltool::config::Settings::default();
             settings.graphics.table = graphics.table;
@@ -488,7 +530,11 @@ fn setup(world: &mut World) {
             // The oracle seeds numpy before `get_rack`.
             random::seed(seed);
             pooltool::compat::py_random::seed(i128::from(seed));
-            let balls = get_rack(game, &table, None, None, 1e-3).expect("rack");
+            let mut balls = get_rack(game, &table, None, None, 1e-3).expect("rack");
+            if let Some(scene) = &oracle_scene {
+                apply_oracle_scene(balls.values_mut().collect(), scene)
+                    .expect("the oracle's scene");
+            }
 
             let mut table_render = TableRender::new(&table);
             table_render.render(world, &settings).expect("table render");
@@ -548,6 +594,44 @@ fn setup(world: &mut World) {
             world.flush();
         }
     }
+}
+
+/// Puts the balls of the oracle's screenshot into the port's rack: the same numbered
+/// ball at the same place with the same orientation and ballset. The port's rack
+/// (sorted order, D7) and Python's (string hashing) differ in which number sits where,
+/// so without this the comparison measures the rack, not the rendering.
+fn apply_oracle_scene(
+    mut balls: Vec<&mut pooltool::objects::ball::datatypes::Ball>,
+    scene: &SceneSpec,
+) -> Result<(), String> {
+    use pooltool::objects::ball::datatypes::BallOrientation;
+    use pooltool::objects::ball::sets::BallSet;
+    if balls.len() != scene.balls.len() {
+        return Err(format!(
+            "the rack has {} balls, the oracle's scene {}",
+            balls.len(),
+            scene.balls.len()
+        ));
+    }
+    for spec in &scene.balls {
+        let ball = balls
+            .iter_mut()
+            .find(|b| b.id == spec.id)
+            .ok_or_else(|| format!("no ball {:?} in the rack", spec.id))?;
+        if (ball.params.R - spec.radius).abs() > 1e-12 {
+            return Err(format!("ball {}: radius differs", spec.id));
+        }
+        ball.state.rvw = spec.rvw;
+        ball.state.s = spec.s as _;
+        ball.initial_orientation = BallOrientation {
+            pos: spec.orientation_pos,
+            sphere: spec.orientation_sphere,
+        };
+        if let Some(name) = &spec.ballset {
+            ball.ballset = Some(BallSet::new(name).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Resource)]
