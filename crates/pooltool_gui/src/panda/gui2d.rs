@@ -668,7 +668,9 @@ pub fn sync_gui2d(world: &mut World) {
     let Some(root) = render2d.entity() else {
         return;
     };
-    let aspect2d = world.get_resource::<Global>().and_then(|g| g.aspect2d.entity());
+    let aspect2d = world
+        .get_resource::<Global>()
+        .and_then(|g| g.aspect2d.entity());
     if !world.contains_resource::<Assets<StandardMaterial>>() {
         return;
     }
@@ -1045,7 +1047,9 @@ fn route_composite(
     let chosen = scene.unwrap_or(layer_entity);
     for entity in &carrying {
         if entity != chosen {
-            commands.entity(entity).remove::<composite::Gui2dComposite>();
+            commands
+                .entity(entity)
+                .remove::<composite::Gui2dComposite>();
         }
     }
     if !carrying.contains(chosen) {

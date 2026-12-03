@@ -47,8 +47,9 @@ use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::objects::table::render::TableRender;
 use pooltool_gui::panda::{Ctx, NodePath, PandaRuntimePlugin};
 use pooltool_gui::parity::{
-    CameraSpec, GraphicsSpec, OracleShot, Outcome, SCREEN_SIZE, SceneBallSpec, SceneSpec, ScreenKind,
-    ScreenResult, ScreenSpec, compare, diff_image, read_rgb, render_report, side_by_side,
+    CameraSpec, GraphicsSpec, OracleShot, Outcome, SCREEN_SIZE, SceneBallSpec, SceneSpec,
+    ScreenKind, ScreenResult, ScreenSpec, compare, diff_image, read_rgb, render_report,
+    side_by_side,
 };
 use pooltool_gui::screenshot::{ScreenshotPlugin, render_target, target_image};
 use pooltool_gui::settings::{GraphicsConfig, Settings as GuiSettings};
@@ -300,9 +301,8 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
         result.outcome = Outcome::RenderedOnly;
         return result;
     }
-    let deviation_outcome = |metrics: String| {
-        deviation.map(|why| Outcome::Deviation(format!("{why}{metrics}")))
-    };
+    let deviation_outcome =
+        |metrics: String| deviation.map(|why| Outcome::Deviation(format!("{why}{metrics}")));
     let Some(png) = &spec.png else {
         result.outcome =
             Outcome::Failed("the index names no oracle PNG for a Python screen".into());
@@ -1375,13 +1375,34 @@ mod game {
                 aim(),
                 &[&two_shots()[..], &[Do(go_game_over), Settle(3)]].concat(),
             ),
-            "O-1" => with(aim(), &[Settle(glow_before("O-1")), Do(go_calculate), Settle(2)]),
-            "O-2" => with(aim(), &[Settle(glow_before("O-2")), Do(go_purgatory), Settle(2)]),
-            "O-3" => with(aim(), &[Settle(glow_before("O-3")), Do(go_cam_save), Settle(2)]),
-            "O-4" => with(aim(), &[Settle(glow_before("O-4")), Do(go_cam_load), Settle(2)]),
-            "O-6" => with(aim(), &[Settle(glow_before("O-6")), Do(go_call_shot), Settle(3)]),
-            "O-7" => with(aim(), &[Settle(glow_before("O-7")), Do(go_ball_in_hand), Settle(3)]),
-            "O-8" => with(aim(), &[Settle(glow_before("O-8")), Do(go_stroke), Settle(2)]),
+            "O-1" => with(
+                aim(),
+                &[Settle(glow_before("O-1")), Do(go_calculate), Settle(2)],
+            ),
+            "O-2" => with(
+                aim(),
+                &[Settle(glow_before("O-2")), Do(go_purgatory), Settle(2)],
+            ),
+            "O-3" => with(
+                aim(),
+                &[Settle(glow_before("O-3")), Do(go_cam_save), Settle(2)],
+            ),
+            "O-4" => with(
+                aim(),
+                &[Settle(glow_before("O-4")), Do(go_cam_load), Settle(2)],
+            ),
+            "O-6" => with(
+                aim(),
+                &[Settle(glow_before("O-6")), Do(go_call_shot), Settle(3)],
+            ),
+            "O-7" => with(
+                aim(),
+                &[Settle(glow_before("O-7")), Do(go_ball_in_hand), Settle(3)],
+            ),
+            "O-8" => with(
+                aim(),
+                &[Settle(glow_before("O-8")), Do(go_stroke), Settle(2)],
+            ),
             "V-1" => {
                 return Ok((
                     Subject::Viewer,

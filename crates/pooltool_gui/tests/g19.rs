@@ -28,6 +28,8 @@ fn spec(id: &str) -> ScreenSpec {
         camera: None,
         scene: None,
         mode: None,
+        shots: Vec::new(),
+        rack: None,
     }
 }
 
@@ -136,4 +138,75 @@ fn the_game_screens_of_the_index_are_the_twenty_of_the_contract() {
         .collect();
     want.sort();
     assert_eq!(ids, want);
+}
+
+/// What a game screen needs to start from the oracle's own game (P07): every H and O
+/// screen carries the system it photographed; the two that play shots (H-3, O-5) carry the
+/// system they started the shots from (the earlier screens of the oracle's run had moved
+/// balls) and, for each shot, the target, V0 and the cue the aim mode had left at the
+/// strike (theta follows the cue avoidance, which the port computes slightly differently).
+#[test]
+fn game_entries_record_the_system_and_the_shots_they_play() {
+    let screens = index();
+    for s in &screens {
+        let id = s["id"].as_str().unwrap();
+        let wants_scene = id.starts_with("H-") || id.starts_with("O-");
+        if !wants_scene {
+            continue;
+        }
+        let balls = s["scene"]["balls"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{id}: no scene"));
+        assert_eq!(balls.len(), 10, "{id}: nine balls and the cue ball");
+        if id == "H-3" || id == "O-5" {
+            assert_eq!(
+                s["scene_before_shots"]["balls"].as_object().unwrap().len(),
+                10,
+                "{id}"
+            );
+            let shots = s["shots"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{id}: no shots"));
+            assert_eq!(shots.len(), 2, "{id}");
+            for shot in shots {
+                assert!(shot["target"].is_string() && shot["V0"].is_f64(), "{id}");
+                for key in ["phi", "theta", "a", "b", "V0"] {
+                    assert!(shot["cue"][key].is_f64(), "{id} cue {key}");
+                }
+            }
+        } else {
+            assert!(s.get("shots").is_none(), "{id}");
+        }
+    }
+    // H-3 and O-5 play the same shots from the same system
+    let by_id = |id: &str| screens.iter().find(|s| s["id"] == id).unwrap();
+    assert_eq!(by_id("H-3")["shots"], by_id("O-5")["shots"]);
+    assert_eq!(
+        by_id("H-3")["scene_before_shots"],
+        by_id("O-5")["scene_before_shots"]
+    );
+}
+
+/// O-9 is the one game screen the port cannot take the way Python did (D3): the tool
+/// reports it as a documented deviation, not as a failure.
+#[test]
+fn the_compile_overlay_is_a_documented_deviation() {
+    use pooltool_gui::parity::{Outcome, ScreenResult, render_report};
+    assert!(spec("O-9").documented_deviation().is_some());
+    for id in ["H-1", "H-3", "O-1", "O-8", "M-1", "3D-1"] {
+        assert!(spec(id).documented_deviation().is_none(), "{id}");
+    }
+    let result = ScreenResult {
+        id: "O-9".into(),
+        title: "compile overlay".into(),
+        outcome: Outcome::Deviation("no warm-up simulation".into()),
+        side_by_side: Some("O-9-side.png".into()),
+        port_png: Some("O-9.png".into()),
+    };
+    assert!(result.is_ok());
+    let report = render_report(&[result], true);
+    assert!(
+        report.contains("documented deviation: no warm-up simulation"),
+        "{report}"
+    );
 }

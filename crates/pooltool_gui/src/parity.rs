@@ -607,6 +607,8 @@ mod tests {
             camera: None,
             scene: None,
             mode: None,
+            shots: Vec::new(),
+            rack: None,
         };
         assert_eq!(spec("C-1").carom_indices(), Some((0, 0)));
         assert_eq!(spec("C-4").carom_indices(), Some((1, 0)));
