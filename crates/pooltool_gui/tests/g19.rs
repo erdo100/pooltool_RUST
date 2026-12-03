@@ -196,6 +196,10 @@ fn the_compile_overlay_is_a_documented_deviation() {
     for id in ["H-1", "H-3", "O-1", "O-8", "M-1", "3D-1"] {
         assert!(spec(id).documented_deviation().is_none(), "{id}");
     }
+    // P10 (D16): the readable menus are an intended deviation of M-2 to M-5
+    for id in ["M-2", "M-3", "M-4", "M-5"] {
+        assert!(spec(id).documented_deviation().is_some(), "{id}");
+    }
     let result = ScreenResult {
         id: "O-9".into(),
         title: "compile overlay".into(),

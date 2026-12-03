@@ -47,6 +47,8 @@ pub struct CheckButtonOptions {
     pub box_border: f32,
     pub box_placement: BoxPlacement,
     pub box_relief: Relief,
+    /// P10 (CONTRACT.md D16): a check mark picture in place of the `*` of state 1.
+    pub check_mark: Option<std::path::PathBuf>,
 }
 
 impl Default for CheckButtonOptions {
@@ -57,6 +59,7 @@ impl Default for CheckButtonOptions {
             box_border: 0.0,
             box_placement: BoxPlacement::Left,
             box_relief: Relief::Sunken,
+            check_mark: None,
         }
     }
 }
@@ -105,6 +108,28 @@ impl Widget {
         let w = w.finish(world);
         // After the initialization with X giving it the correct size, put back space.
         let ind = Widget(indicator);
+        if let Some(mark) = &o.check_mark {
+            // P10: no text in the box; the check mark picture fills it in state 1
+            ind.set_text(
+                world,
+                Some(vec![Some(" ".to_string()), Some(" ".to_string())]),
+            );
+            let b = widget(world, indicator).bounds;
+            let (cx, cz) = ((b[0] + b[1]) / 2.0, (b[2] + b[3]) / 2.0);
+            let half = ((b[1] - b[0]).min(b[3] - b[2]) / 2.0) * 1.02;
+            {
+                let mut iw = widget_mut(world, indicator);
+                iw.opts.image = Some(vec![
+                    None,
+                    Some(super::widget::GuiImage::File(mark.clone())),
+                ]);
+                iw.opts.image_scale = Some(Vec3::new(half, 1.0, half));
+                iw.opts.image_pos = Some(Vec3::new(cx, 0.0, cz));
+            }
+            ind.reinit_images(world);
+            ind.set_frame_color(world, &[[1.0, 1.0, 1.0, 1.0]]);
+            return w;
+        }
         ind.set_text(
             world,
             Some(vec![Some(" ".to_string()), Some("*".to_string())]),

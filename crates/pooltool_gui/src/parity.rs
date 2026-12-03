@@ -336,10 +336,16 @@ impl ScreenSpec {
     ///   such compilation (D3: no warm-up simulation), so there is no moment at which the
     ///   game stands still in that state; it still shows the overlay for the two frames
     ///   of `boop(2)`, but the tool's capture comes after the aim mode.
+    /// * M-2 to M-5, the settings and the game setup menu: the widgets are the readable
+    ///   ones of CONTRACT.md D16 (P10).
     pub fn documented_deviation(&self) -> Option<&'static str> {
         match self.id.as_str() {
             "O-9" => Some(
                 "the compile overlay of Game._enter_game has no counterpart in the port (D3: no warm-up simulation to compile)",
+            ),
+            // P10 (D16): the readable menus
+            "M-2" | "M-3" | "M-4" | "M-5" => Some(
+                "the checkboxes, dropdowns, input fields and row labels of these menus are the readable ones of D16 (a user decision of 2026-12-03), not Panda's DirectCheckButton, DirectOptionMenu and DirectEntry look",
             ),
             _ => None,
         }

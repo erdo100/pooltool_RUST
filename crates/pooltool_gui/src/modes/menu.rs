@@ -54,6 +54,21 @@ pub trait MenuBackend: Send + Sync {
     fn scroll_pages(&self, ctx: &mut Ctx, pages: i32);
 }
 
+/// P10: the dropdown of the menu whose popup is open.
+fn open_dropdown(
+    world: &bevy::prelude::World,
+    menu: &dyn crate::menu::_datatypes::Menu,
+) -> Option<crate::menu::_datatypes::MenuDropdown> {
+    menu.base().elements.elements.iter().find_map(|e| match e {
+        MenuElement::Dropdown(d)
+            if crate::panda::directgui::option_menu::is_popup_open(world, d.dropdown.0) =>
+        {
+            Some(d.clone())
+        }
+        _ => None,
+    })
+}
+
 /// The backend over the menu registry of G07 (a one-to-one forwarding).
 pub struct RegistryMenuBackend;
 
@@ -75,6 +90,11 @@ impl MenuBackend for RegistryMenuBackend {
         let Some(menu) = MenuRegistry::get_current_menu(world) else {
             return false;
         };
+        // P10: Escape closes an open dropdown popup first
+        if let Some(d) = open_dropdown(world, menu) {
+            d.dropdown.hide_popup_menu(world);
+            return true;
+        }
         let input = menu.base().elements.elements.iter().find_map(|e| match e {
             MenuElement::Input(input) if input.has_focus() => Some(input.clone()),
             _ => None,
@@ -94,6 +114,11 @@ impl MenuBackend for RegistryMenuBackend {
         let Some(menu) = MenuRegistry::get_current_menu(world) else {
             return;
         };
+        // P10: the wheel scrolls the open dropdown popup, not the page behind it
+        if let Some(d) = open_dropdown(world, menu) {
+            crate::panda::directgui::option_menu::scroll_popup(world, d.dropdown.0, pages);
+            return;
+        }
         let scroll_bar = menu.base().area.vertical_scroll(world);
         let page_size = slider_get_page_size(world, scroll_bar.0);
         let value = scroll_bar.get_scroll_value(world);
