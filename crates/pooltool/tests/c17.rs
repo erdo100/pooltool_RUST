@@ -128,8 +128,9 @@ fn cue_matches(cue: &Cue, j: &Value, what: &str) -> Check {
     Ok(())
 }
 
-/// `{id, state}` of an output ball: id and motion state equal, `rvw` and `t`
-/// with class `Unit`.
+/// `{id, state}` of an output ball: id and motion state equal, `t` exact, `rvw`
+/// with class `Chain` (the cue strike and the stick-ball models go through
+/// `sin`, `cos`, `atan2` and cancelling sums, CONTRACT.md 5.6).
 fn ball_matches(ball: &Ball, j: &Value, what: &str) -> Check {
     if ball.id != str_of(&j["id"]) {
         return Err(format!("{what}: id {} vs {}", ball.id, str_of(&j["id"])));
@@ -150,7 +151,7 @@ fn ball_matches(ball: &Ball, j: &Value, what: &str) -> Check {
     )?;
     let flat: Vec<f64> = ball.state.rvw.iter().flatten().copied().collect();
     let exp: Vec<f64> = mat3(&st["rvw"]).iter().flatten().copied().collect();
-    check_slice(&flat, &exp, Tol::Unit, &format!("{what}.rvw"))
+    check_slice(&flat, &exp, Tol::Chain, &format!("{what}.rvw"))
 }
 
 fn model_value(meta: &Value) -> SValue {
@@ -164,7 +165,15 @@ fn rows(rel: &str) -> (Value, Vec<Value>) {
 }
 
 #[track_caller]
-fn run_rows(rel: &str, mut check: impl FnMut(&Value, &Value) -> Check) {
+fn run_rows(rel: &str, check: impl FnMut(&Value, &Value) -> Check) {
+    if let Some(msg) = rows_failures(rel, check) {
+        panic!("{msg}");
+    }
+}
+
+/// Like [`run_rows`], returning the failure report (for tests that run several
+/// files and report them together).
+fn rows_failures(rel: &str, mut check: impl FnMut(&Value, &Value) -> Check) -> Option<String> {
     let (meta, cases) = rows(rel);
     assert!(!cases.is_empty(), "{rel}: no cases");
     let mut failures = Vec::new();
@@ -173,15 +182,16 @@ fn run_rows(rel: &str, mut check: impl FnMut(&Value, &Value) -> Check) {
             failures.push(format!("  case {i}: {msg}"));
         }
     }
-    if !failures.is_empty() {
-        let n = failures.len();
-        failures.truncate(10);
-        panic!(
-            "{rel}: {n} of {} cases failed\n{}",
-            cases.len(),
-            failures.join("\n")
-        );
+    if failures.is_empty() {
+        return None;
     }
+    let n = failures.len();
+    failures.truncate(10);
+    Some(format!(
+        "{rel}: {n} of {} cases failed\n{}",
+        cases.len(),
+        failures.join("\n")
+    ))
 }
 
 fn table_pocket(table: &str, pocket: &str, contains: &[Value]) -> Pocket {
@@ -237,8 +247,8 @@ fn cue_strike_matches_the_oracle() {
                 vec3(&i["Q"]),
             );
             fixtures::check_outcome(case, got, |(v, w), out| {
-                check_slice(v, &f64s(&out[0]), Tol::Unit, "v")?;
-                check_slice(w, &f64s(&out[1]), Tol::Unit, "w")
+                check_slice(v, &f64s(&out[0]), Tol::Chain, "v")?;
+                check_slice(w, &f64s(&out[1]), Tol::Chain, "w")
             })
         },
     );
@@ -389,31 +399,36 @@ fn stick_ball_instantaneous_point_matches_the_oracle() {
         "stick_ball__instantaneous_point_3d__default",
         "stick_ball__instantaneous_point_3d__english_0p5_squirt_1p5",
     ];
+    let mut reports = Vec::new();
     for file in files {
-        run_rows(&format!("unit/resolve/{file}.json"), |meta, case| {
-            let model = StickBallStrategy::structure(&model_value(meta), SerializeFormat::JSON)
-                .map_err(|e| format!("model: {e}"))?;
-            if model.dim().value() != str_of(&meta["model"]["dim"]) {
-                return Err("dim".into());
-            }
-            let i = &case["in"];
-            let cue = cue_of(&i["cue"]);
-            let ball = ball_of(&i["ball"]);
+        reports.extend(rows_failures(
+            &format!("unit/resolve/{file}.json"),
+            |meta, case| {
+                let model = StickBallStrategy::structure(&model_value(meta), SerializeFormat::JSON)
+                    .map_err(|e| format!("model: {e}"))?;
+                if model.dim().value() != str_of(&meta["model"]["dim"]) {
+                    return Err("dim".into());
+                }
+                let i = &case["in"];
+                let cue = cue_of(&i["cue"]);
+                let ball = ball_of(&i["ball"]);
 
-            let mut b = ball.clone();
-            model
-                .solve(&cue, &mut b)
-                .map_err(|e| format!("solve: {e}"))?;
-            cue_matches(&cue, &case["solve"]["out"][0], "solve")?;
-            ball_matches(&b, &case["solve"]["out"][1], "solve")?;
+                let mut b = ball.clone();
+                model
+                    .solve(&cue, &mut b)
+                    .map_err(|e| format!("solve: {e}"))?;
+                cue_matches(&cue, &case["solve"]["out"][0], "solve")?;
+                ball_matches(&b, &case["solve"]["out"][1], "solve")?;
 
-            let mut b = ball.clone();
-            model
-                .resolve(&cue, &mut b)
-                .map_err(|e| format!("resolve: {e}"))?;
-            ball_matches(&b, &case["resolve"]["out"][1], "resolve")
-        });
+                let mut b = ball.clone();
+                model
+                    .resolve(&cue, &mut b)
+                    .map_err(|e| format!("resolve: {e}"))?;
+                ball_matches(&b, &case["resolve"]["out"][1], "resolve")
+            },
+        ));
     }
+    assert!(reports.is_empty(), "{}", reports.join("\n"));
 }
 
 // ---------------------------------------------------------------------------

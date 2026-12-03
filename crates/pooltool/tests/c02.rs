@@ -12,7 +12,7 @@ use pooltool::error::{Error, Result};
 use pooltool::testkit::fixtures::{
     Case, Value, check_outcome, f64_of, f64s, i64_of, load_json, load_table, run_table, str_of,
 };
-use pooltool::testkit::tol::{REFERENCE_PLATFORM, Tol, check_slice};
+use pooltool::testkit::tol::{REFERENCE_PLATFORM, Tol, check_slice, count_within};
 
 fn bool_of(v: &Value) -> bool {
     v.as_bool().unwrap_or_else(|| panic!("not a bool: {v}"))
@@ -459,13 +459,17 @@ fn run_toms_case(case: &Case) -> std::result::Result<(), String> {
         let calls = i64_of(&want["function_calls"]);
         let iters = i64_of(&want["iterations"]);
         let flag = i64_of(&want["flag"]);
-        if got.function_calls != calls {
+        // The stopping test `|b - a| <= xtol + rtol |x|` of the bracket sits on a
+        // threshold that one ulp of a libm result can move: off the reference
+        // platform the counts may differ by one iteration (at most 3 calls),
+        // the root and the flag must still agree (CONTRACT.md 5.6).
+        if !count_within(got.function_calls, calls, 3) {
             return Err(format!(
                 "function_calls {} vs expected {calls}",
                 got.function_calls
             ));
         }
-        if got.iterations != iters {
+        if !count_within(got.iterations, iters, 1) {
             return Err(format!("iterations {} vs expected {iters}", got.iterations));
         }
         if i64::from(got.flag) != flag {

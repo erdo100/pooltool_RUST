@@ -200,9 +200,19 @@ impl Clock {
 
     /// Sleeps until `target` seconds of real time. The operating system's sleep
     /// is coarse (about 15 ms on Windows), so the last two milliseconds spin.
-    fn sleep_until(&self, target: f64) {
-        let Source::System(start) = &self.source else {
-            return;
+    ///
+    /// A [`Clock::manual`] clock has no operating system behind it: sleeping
+    /// moves its time to `target`, so the limiter can be tested without
+    /// waiting and without depending on how fast the machine wakes up.
+    fn sleep_until(&mut self, target: f64) {
+        let start = match &mut self.source {
+            Source::System(start) => start,
+            Source::Manual(t) => {
+                if target > *t {
+                    *t = target;
+                }
+                return;
+            }
         };
         const SPIN: f64 = 0.002;
         loop {
@@ -245,8 +255,33 @@ mod tests {
         assert_eq!(c.real_time(), 2.5);
     }
 
+    /// The limiter on a simulated clock: exact on every platform.
     #[test]
     fn limiter_holds_the_frame_rate() {
+        for (fps, frames) in [(45.0, 30u32), (5.0, 6u32)] {
+            let mut c = Clock::manual();
+            c.set_mode(ClockMode::Limited);
+            c.set_frame_rate(fps);
+            c.tick();
+            let t0 = c.real_time();
+            for _ in 0..frames {
+                c.tick();
+            }
+            let measured = f64::from(frames) / (c.real_time() - t0);
+            assert!(
+                (measured - fps).abs() <= 1e-9 * fps,
+                "{fps} fps requested, {measured:.6} simulated"
+            );
+            assert!(c.average_frame_rate() > 0.0);
+        }
+    }
+
+    /// The limiter against the system clock. On the reference platform the
+    /// rate is held within 10 %. A shared CI runner on another platform can
+    /// wake up late, so there the test only demands that the limiter never
+    /// runs faster than requested (CONTRACT.md 5.6, timing tests).
+    #[test]
+    fn limiter_sleeps_in_real_time() {
         for (fps, frames) in [(45.0, 30u32), (5.0, 6u32)] {
             let mut c = Clock::new();
             c.set_mode(ClockMode::Limited);
@@ -257,10 +292,17 @@ mod tests {
                 c.tick();
             }
             let measured = f64::from(frames) / (c.real_time() - t0);
-            assert!(
-                (measured - fps).abs() <= 0.1 * fps,
-                "{fps} fps requested, {measured:.2} measured"
-            );
+            if cfg!(all(windows, target_arch = "x86_64")) {
+                assert!(
+                    (measured - fps).abs() <= 0.1 * fps,
+                    "{fps} fps requested, {measured:.2} measured"
+                );
+            } else {
+                assert!(
+                    measured <= 1.1 * fps,
+                    "{fps} fps requested, {measured:.2} measured (too fast)"
+                );
+            }
             assert!(c.average_frame_rate() > 0.0);
         }
     }

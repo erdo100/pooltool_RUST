@@ -52,7 +52,8 @@ use pooltool::physics::resolve::sphere_half_space_collision::{
 use pooltool::physics::utils::get_ball_energy;
 use pooltool::ptmath;
 use pooltool::testkit::fixtures::{
-    Case, Value, f64_of, f64s, load_json, load_table, mat3, run_table, vec3,
+    Case, Value, agrees_given_sensitivity, f64_of, f64s, load_json, load_table, mat3, run_table,
+    table_failures, vec3,
 };
 use pooltool::testkit::tol::{Tol, check_slice};
 
@@ -137,15 +138,43 @@ fn check_ball(got: &Ball, exp: &Value, tol: Tol) -> std::result::Result<(), Stri
     check_slice(&[got.state.t], &[f64_of(&st["t"])], Tol::Exact, "t")
 }
 
+/// A sensitivity witness (CONTRACT.md 5.6): the case's input and a function that
+/// recomputes the stage from a perturbed copy of it.
+type Witness<'a> = (&'a Value, &'a dyn Fn(&Value) -> Option<Vec<f64>>);
+
+/// A stage of a model table: name, cushion id returned, class, call.
+type Stage<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Tol,
+    &'a dyn Fn(&mut Ball) -> Result<()>,
+);
+
 /// One recorded stage (`{"out": ...}` or `{"error": ...}`) against a call that
 /// returned the ball. `cid` is the cushion id that `solve` and `resolve`
 /// return next to the ball (`None`: the stage returns the ball alone).
+///
+/// `rerun` recomputes the stage from a perturbed copy of the case's input and
+/// returns the flattened `rvw` of the ball (the sensitivity witness of
+/// CONTRACT.md 5.6: off the reference platform, a stage that sits on a
+/// threshold may differ by the spread that one-ulp changes of its input show).
 fn check_stage(
     exp: &Value,
     got: Result<Ball>,
     cid: Option<&str>,
     tol: Tol,
+    witness: Witness,
 ) -> std::result::Result<(), String> {
+    let check_ball = |ball: &Ball, out: &Value, tol: Tol| {
+        check_ball(ball, out, tol).or_else(|m| {
+            let want: Vec<f64> = flat(&mat3(&out["state"]["rvw"]));
+            if agrees_given_sensitivity(witness.0, &flat(&ball.state.rvw), &want, witness.1) {
+                Ok(())
+            } else {
+                Err(m)
+            }
+        })
+    };
     match (
         got,
         exp.get("out"),
@@ -316,7 +345,7 @@ fn fixture_han2005() {
             f64_of(&i["f_c"]),
         );
         match (got, &case.out, &case.error) {
-            (Ok(rvw), Some(out), None) => check_rvw(&rvw, out, Tol::Unit, "rvw"),
+            (Ok(rvw), Some(out), None) => check_rvw(&rvw, out, Tol::Chain, "rvw"),
             (Err(e), None, Some(name)) if e.python_name() == name => Ok(()),
             (got, ..) => Err(format!(
                 "got {got:?}, expected {:?} {:?}",
@@ -419,6 +448,7 @@ fn run_cushion_tables(kind: &str) -> usize {
         .collect();
     names.sort();
     let mut ran = 0;
+    let mut failures: Vec<String> = Vec::new();
     let mut tables = HashMap::new();
     for name in names {
         let rel = format!("unit/resolve/{name}");
@@ -427,6 +457,9 @@ fn run_cushion_tables(kind: &str) -> usize {
         let model_name = m["model"].as_str().expect("model name");
         let solve_tol = if model_name.starts_with("stronge") || model_name == "mathavan_2010" {
             Tol::Iter
+        } else if model_name == "han_2005" {
+            // trigonometric chain of the Han model (CONTRACT.md 5.6)
+            Tol::Chain
         } else {
             Tol::Unit
         };
@@ -440,7 +473,7 @@ fn run_cushion_tables(kind: &str) -> usize {
             M::C(cmodel(model_name, m))
         };
         assert_eq!(t.meta["slot"], format!("ball_{kind}_cushion"));
-        run_table(&t, |case: &Case| {
+        if let Some(msg) = table_failures(&t, |case: &Case| {
             let i = &case.input;
             let table = table_named(&mut tables, i["table"].as_str().unwrap());
             let cid = i["cushion"].as_str().unwrap();
@@ -452,6 +485,27 @@ fn run_cushion_tables(kind: &str) -> usize {
                 f(&mut b)?;
                 Ok(b)
             };
+            // the stage recomputed from a perturbed input (sensitivity witness)
+            let rerun = |f: &dyn Fn(&mut Ball) -> Result<()>, iv: &Value| -> Option<Vec<f64>> {
+                let mut b = ball_of(&iv["ball"]);
+                f(&mut b).ok()?;
+                Some(flat(&b.state.rvw))
+            };
+            let stages = |make_kiss: &dyn Fn(&mut Ball) -> Result<()>,
+                          solve: &dyn Fn(&mut Ball) -> Result<()>,
+                          resolve: &dyn Fn(&mut Ball) -> Result<()>| {
+                let list: [Stage; 3] = [
+                    ("make_kiss", None, Tol::Iter, make_kiss),
+                    ("solve", Some(cid), solve_tol, solve),
+                    ("resolve", Some(cid), Tol::Iter, resolve),
+                ];
+                for (name, id, tol, f) in list {
+                    let again = |iv: &Value| rerun(f, iv);
+                    check_stage(&row[name], stage(f), id, tol, (i, &again))
+                        .map_err(|e| format!("{name}: {e}"))?;
+                }
+                Ok(())
+            };
             match &model {
                 M::L(m) => {
                     let seg = table
@@ -460,27 +514,9 @@ fn run_cushion_tables(kind: &str) -> usize {
                         .get(cid)
                         .expect("cushion")
                         .clone();
-                    check_stage(
-                        &row["make_kiss"],
-                        stage(&|b| m.make_kiss(b, &seg)),
-                        None,
-                        Tol::Iter,
-                    )
-                    .map_err(|e| format!("make_kiss: {e}"))?;
-                    check_stage(
-                        &row["solve"],
-                        stage(&|b| m.solve(b, &seg)),
-                        Some(cid),
-                        solve_tol,
-                    )
-                    .map_err(|e| format!("solve: {e}"))?;
-                    check_stage(
-                        &row["resolve"],
-                        stage(&|b| m.resolve(b, &seg)),
-                        Some(cid),
-                        Tol::Iter,
-                    )
-                    .map_err(|e| format!("resolve: {e}"))
+                    stages(&|b| m.make_kiss(b, &seg), &|b| m.solve(b, &seg), &|b| {
+                        m.resolve(b, &seg)
+                    })
                 }
                 M::C(m) => {
                     let seg = table
@@ -489,32 +525,24 @@ fn run_cushion_tables(kind: &str) -> usize {
                         .get(cid)
                         .expect("cushion")
                         .clone();
-                    check_stage(
-                        &row["make_kiss"],
-                        stage(&|b| m.make_kiss(b, &seg)),
-                        None,
-                        Tol::Iter,
-                    )
-                    .map_err(|e| format!("make_kiss: {e}"))?;
-                    check_stage(
-                        &row["solve"],
-                        stage(&|b| m.solve(b, &seg)),
-                        Some(cid),
-                        solve_tol,
-                    )
-                    .map_err(|e| format!("solve: {e}"))?;
-                    check_stage(
-                        &row["resolve"],
-                        stage(&|b| m.resolve(b, &seg)),
-                        Some(cid),
-                        Tol::Iter,
-                    )
-                    .map_err(|e| format!("resolve: {e}"))
+                    stages(&|b| m.make_kiss(b, &seg), &|b| m.solve(b, &seg), &|b| {
+                        m.resolve(b, &seg)
+                    })
                 }
             }
-        });
+        }) {
+            failures.push(msg);
+        }
         ran += 1;
     }
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.join(
+            "
+"
+        )
+    );
     ran
 }
 
@@ -835,7 +863,7 @@ fn fixture_edge_cases() {
                     f64_of(&args["f_c"]),
                 );
                 match (got, &case.out, &case.error) {
-                    (Ok(rvw), Some(out), None) => check_rvw(&rvw, out, Tol::Unit, "rvw"),
+                    (Ok(rvw), Some(out), None) => check_rvw(&rvw, out, Tol::Chain, "rvw"),
                     (Err(e), None, Some(name)) if e.python_name() == name => Ok(()),
                     (got, ..) => wrong(format!("{got:?}")),
                 }
@@ -886,6 +914,8 @@ fn fixture_edge_cases() {
                     || i["call"] != "solve"
                 {
                     Tol::Iter
+                } else if i["model"]["name"].as_str() == Some("han_2005") {
+                    Tol::Chain
                 } else {
                     Tol::Unit
                 };
@@ -896,7 +926,7 @@ fn fixture_edge_cases() {
                     (None, Some(e)) => serde_json::json!({ "error": e }),
                     _ => exp,
                 };
-                check_stage(&exp, got, None, tol)
+                check_stage(&exp, got, None, tol, (&Value::Null, &|_| None))
             }
             other => panic!("unknown op {other}"),
         }

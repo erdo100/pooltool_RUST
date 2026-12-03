@@ -18,6 +18,11 @@ pub enum Tol {
     /// One kernel call (a jitted function, one resolver, one detector time).
     /// Reference: bitwise. Elsewhere: 4 ulp or 1e-14 absolute.
     Unit,
+    /// One kernel call whose result goes through a chain of libm calls and
+    /// cancelling differences (Han 2005, cue strike, table geometry from
+    /// angles, `evolve` of sliding balls). Reference: bitwise. Elsewhere:
+    /// 4 ulp or 1e-11 relative to max(1, |expected|).
+    Chain,
     /// Iterative numerics (quartic roots, TOMS748, Mathavan, torus iteration).
     /// Reference: bitwise. Elsewhere: 1e-9 relative to max(1, |expected|).
     Iter,
@@ -56,6 +61,8 @@ impl Tol {
             Tol::Exact => "bitwise".into(),
             Tol::Unit if REFERENCE_PLATFORM => "bitwise (reference platform)".into(),
             Tol::Unit => "4 ulp or 1e-14 abs".into(),
+            Tol::Chain if REFERENCE_PLATFORM => "bitwise (reference platform)".into(),
+            Tol::Chain => "4 ulp or 1e-11 rel".into(),
             Tol::Iter | Tol::Step if REFERENCE_PLATFORM => "bitwise (reference platform)".into(),
             Tol::Iter | Tol::Step => "1e-9 rel".into(),
             Tol::Shot if REFERENCE_PLATFORM => "bitwise (reference platform)".into(),
@@ -80,11 +87,138 @@ impl Tol {
             Tol::Unit => {
                 !REFERENCE_PLATFORM && (ulps_apart(actual, expected) <= 4 || diff <= 1e-14)
             }
+            Tol::Chain => !REFERENCE_PLATFORM && (ulps_apart(actual, expected) <= 4 || rel(1e-11)),
             Tol::Iter | Tol::Step => !REFERENCE_PLATFORM && rel(1e-9),
             Tol::Shot => !REFERENCE_PLATFORM && rel(1e-6),
             Tol::GuiF32 => rel(1e-5),
             Tol::Close { rtol, atol } => diff <= atol + rtol * expected.abs(),
         }
+    }
+}
+
+/// Whether an iteration or call count of this platform agrees with the
+/// oracle's: equal on the reference platform, within `slack` elsewhere (the
+/// stopping test of an iteration sits on a threshold that one ulp of a libm
+/// result can move, CONTRACT.md 5.6). The result values are compared with
+/// [`Tol::Iter`] separately.
+pub fn count_within(actual: i64, expected: i64, slack: i64) -> bool {
+    actual == expected || (!REFERENCE_PLATFORM && (actual - expected).abs() <= slack)
+}
+
+/// The absolute uncertainty of a coordinate difference of table geometry
+/// (positions computed from angles, so that their last bits depend on the
+/// platform), for a point whose coordinates are of size `scale`.
+pub fn geometry_noise(scale: f64) -> f64 {
+    1e-13 * scale.max(1.0)
+}
+
+/// Compare a unit vector `actual` that is the direction of a difference of
+/// length `length` (before normalisation) with `expected`, where the
+/// difference is known only up to `noise` (see [`geometry_noise`]).
+///
+/// Reference platform: bitwise. Elsewhere the direction of the difference is
+/// uncertain by `k = noise / length` (radians, to first order): while `k` is
+/// below 0.01, every component must agree within `Chain` plus `16 k`; beyond
+/// that the point is on the line or the axis that the normal is defined from
+/// (the oracle's NaN for a zero vector, or an arbitrary direction from
+/// rounding noise) and the vector only has to be NaN or of unit length.
+pub fn check_direction(
+    actual: &[f64],
+    expected: &[f64],
+    length: f64,
+    noise: f64,
+    what: &str,
+) -> Result<(), String> {
+    if REFERENCE_PLATFORM {
+        return check_slice(actual, expected, Tol::Unit, what);
+    }
+    if actual.len() != expected.len() {
+        return Err(format!(
+            "{what}: length {} vs {}",
+            actual.len(),
+            expected.len()
+        ));
+    }
+    let k = if length > 0.0 {
+        noise / length
+    } else {
+        f64::INFINITY
+    };
+    if k < 0.01 {
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            let near = Tol::Chain.accepts(*a, *e) || (a - e).abs() <= 16.0 * k;
+            if !near {
+                return Err(format!(
+                    "{what}[{i}]: got {a:e}, expected {e:e}, direction uncertainty {k:e}"
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let nan = |v: &[f64]| v.iter().any(|x| x.is_nan());
+    if nan(actual) || nan(expected) {
+        return Ok(());
+    }
+    let norm = actual.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if (norm - 1.0).abs() <= 1e-9 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what}: {actual:?} is not a unit vector (direction undetermined, uncertainty {k:e})"
+        ))
+    }
+}
+
+/// Compare two file trees (`serialize::Value`) node by node: structure, keys
+/// (in order), integers, strings and bytes exactly, floats and float arrays
+/// with `tol`. For objects built from table geometry, whose floats differ in
+/// the last bits between platforms (CONTRACT.md 5.6).
+pub fn check_value_trees(
+    actual: &crate::serialize::Value,
+    expected: &crate::serialize::Value,
+    tol: Tol,
+    what: &str,
+) -> Result<(), String> {
+    use crate::serialize::Value;
+    match (actual, expected) {
+        (Value::Float(a), Value::Float(e)) => {
+            if tol.accepts(*a, *e) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{what}: got {a:e}, expected {e:e}, tolerance {}",
+                    tol.describe()
+                ))
+            }
+        }
+        (Value::Array(a), Value::Array(e)) => {
+            if a.shape != e.shape {
+                return Err(format!("{what}: shape {:?} vs {:?}", a.shape, e.shape));
+            }
+            check_slice(&a.data, &e.data, tol, what)
+        }
+        (Value::List(a), Value::List(e)) => {
+            if a.len() != e.len() {
+                return Err(format!("{what}: length {} vs {}", a.len(), e.len()));
+            }
+            for (i, (x, y)) in a.iter().zip(e).enumerate() {
+                check_value_trees(x, y, tol, &format!("{what}[{i}]"))?;
+            }
+            Ok(())
+        }
+        (Value::Map(a), Value::Map(e)) => {
+            let ka: Vec<&String> = a.keys().collect();
+            let ke: Vec<&String> = e.keys().collect();
+            if ka != ke {
+                return Err(format!("{what}: keys {ka:?} vs {ke:?}"));
+            }
+            for (k, x) in a {
+                check_value_trees(x, &e[k], tol, &format!("{what}.{k}"))?;
+            }
+            Ok(())
+        }
+        (a, e) if a == e => Ok(()),
+        (a, e) => Err(format!("{what}: {a:?} vs {e:?}")),
     }
 }
 
@@ -155,6 +289,63 @@ mod tests {
         );
         assert!(Tol::GuiF32.accepts(1.000001, 1.0));
         assert!(!Tol::GuiF32.accepts(1.001, 1.0));
+    }
+
+    #[test]
+    fn chain_is_bitwise_on_the_reference_platform_and_relative_elsewhere() {
+        let x = 14.737891895551787;
+        let y = 14.737891895551803; // 9 ulp apart, 1e-15 relative
+        assert_eq!(Tol::Chain.accepts(y, x), !REFERENCE_PLATFORM);
+        assert!(!Tol::Chain.accepts(14.7379, x));
+        assert!(Tol::Chain.accepts(x, x));
+    }
+
+    #[test]
+    fn counts_agree_exactly_on_the_reference_platform() {
+        assert!(count_within(5, 5, 0));
+        assert_eq!(count_within(9, 11, 3), !REFERENCE_PLATFORM);
+        assert!(!count_within(9, 13, 3));
+    }
+
+    #[test]
+    fn direction_of_a_difference_known_to_its_noise() {
+        let n = geometry_noise(1.0);
+        // well determined: tight agreement
+        assert!(check_direction(&[1.0, 0.0], &[1.0, 0.0], 1.0, n, "n").is_ok());
+        assert!(check_direction(&[1.0, 0.0], &[0.0, 1.0], 1.0, n, "n").is_err());
+        // a zero difference: NaN against a unit vector is a platform matter
+        let nan = [f64::NAN, f64::NAN];
+        assert_eq!(
+            check_direction(&[0.6, 0.8], &nan, 0.0, n, "n").is_ok(),
+            !REFERENCE_PLATFORM
+        );
+        // but a vector that is neither NaN nor of unit length never is
+        assert!(check_direction(&[0.6, 0.9], &nan, 0.0, n, "n").is_err());
+    }
+
+    #[test]
+    fn value_trees_compare_floats_with_the_class() {
+        use crate::serialize::Value;
+        let a = Value::List(vec![
+            Value::Float(1.0),
+            Value::Int(2),
+            Value::Str("x".into()),
+        ]);
+        let b = Value::List(vec![
+            Value::Float(1.0 + f64::EPSILON),
+            Value::Int(2),
+            Value::Str("x".into()),
+        ]);
+        assert_eq!(
+            check_value_trees(&a, &b, Tol::Chain, "t").is_ok(),
+            !REFERENCE_PLATFORM
+        );
+        let c = Value::List(vec![
+            Value::Float(1.0),
+            Value::Int(3),
+            Value::Str("x".into()),
+        ]);
+        assert!(check_value_trees(&a, &c, Tol::Chain, "t").is_err());
     }
 
     #[test]

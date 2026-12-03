@@ -38,14 +38,19 @@ fn check_vec(actual: &[f64], out: &Value, what: &str) -> std::result::Result<(),
 }
 
 fn check_rvw(actual: &Rvw, out: &Value) -> std::result::Result<(), String> {
+    check_rvw_with(actual, out, Tol::Unit)
+}
+
+/// `evolve_*` carry a position or velocity through `sin`, `cos` and products
+/// with the time: class `Chain` (CONTRACT.md 5.6).
+fn check_rvw_chain(actual: &Rvw, out: &Value) -> std::result::Result<(), String> {
+    check_rvw_with(actual, out, Tol::Chain)
+}
+
+fn check_rvw_with(actual: &Rvw, out: &Value, tol: Tol) -> std::result::Result<(), String> {
     let expected = mat3(out);
     for row in 0..3 {
-        check_slice(
-            &actual[row],
-            &expected[row],
-            Tol::Unit,
-            &format!("row {row}"),
-        )?;
+        check_slice(&actual[row], &expected[row], tol, &format!("row {row}"))?;
     }
     Ok(())
 }
@@ -312,7 +317,7 @@ fn fixture_evolve_ball_motion() {
             f64_of(&i["t"]),
         );
         check_outcome(case, r, |(rvw, state), out| {
-            check_rvw(rvw, &out[0])?;
+            check_rvw_chain(rvw, &out[0])?;
             if *state == i64_of(&out[1]) {
                 Ok(())
             } else {
@@ -336,7 +341,7 @@ fn fixture_evolve_slide_state() {
             f64_of(&i["g"]),
             f64_of(&i["t"]),
         );
-        check_outcome(case, r, check_rvw)
+        check_outcome(case, r, check_rvw_chain)
     });
 }
 
@@ -353,7 +358,7 @@ fn fixture_evolve_roll_state() {
             f64_of(&i["g"]),
             f64_of(&i["t"]),
         );
-        check_outcome(case, r, check_rvw)
+        check_outcome(case, r, check_rvw_chain)
     });
 }
 
@@ -385,7 +390,7 @@ fn fixture_evolve_perpendicular_spin_state() {
             f64_of(&i["g"]),
             f64_of(&i["t"]),
         );
-        check_outcome(case, r, check_rvw)
+        check_outcome(case, r, check_rvw_chain)
     });
 }
 
@@ -395,7 +400,7 @@ fn fixture_evolve_airborne_state() {
     run_table(&t, |case| {
         let i = &case.input;
         let r = _evolve_airborne_state(&mat3(&i["rvw"]), f64_of(&i["g"]), f64_of(&i["t"]));
-        check_outcome(case, Ok(r), check_rvw)
+        check_outcome(case, Ok(r), check_rvw_chain)
     });
 }
 

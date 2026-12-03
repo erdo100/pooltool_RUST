@@ -25,7 +25,7 @@ use pooltool::evolution::event_based::detect::torus::{
     arc_intervals, parabola_torus_contact_time, torus_contact_windows, torus_residual,
 };
 use pooltool::testkit::fixtures::{self, Case, Value, f64_of, f64s, vec3};
-use pooltool::testkit::tol::{Tol, assert_f64, check_slice};
+use pooltool::testkit::tol::{REFERENCE_PLATFORM, Tol, assert_f64, check_slice};
 
 const G: f64 = 9.81;
 const FULL_RING: f64 = 2.0 * PI;
@@ -511,10 +511,24 @@ fn quirk_arc_intervals_degenerate_spans() {
         (1, 0.10000000000000002, INF, INF, INF)
     );
     // A wide arc whose complement the path never enters is the whole line.
-    assert_eq!(
-        arc_intervals(0.1, 0.0, -1.0, 0.0, 0.0, 4.0),
-        (2, f64::NEG_INFINITY, 0.1, 0.10000000000000002, INF)
-    );
+    let got = arc_intervals(0.1, 0.0, -1.0, 0.0, 0.0, 4.0);
+    let want = (2, f64::NEG_INFINITY, 0.1, 0.10000000000000002, INF);
+    if REFERENCE_PLATFORM {
+        assert_eq!(got, want);
+    } else {
+        // The path touches the complement of the arc for one ulp of time
+        // (`0.1` against `0.10000000000000002`): whether that sliver is
+        // empty depends on the last bit of `sin`/`cos` of the end ray, so the
+        // whole line is the other valid answer (CONTRACT.md 5.6).
+        assert!(
+            Tol::Unit.accepts(want.3, want.2),
+            "the sliver is not one ulp"
+        );
+        assert!(
+            got == want || got == (1, f64::NEG_INFINITY, INF, INF, INF),
+            "{got:?}"
+        );
+    }
     // A motionless path is on the arc for all time or never.
     assert_eq!(
         arc_intervals(0.1, 0.1, 0.0, 0.0, 0.0, 1.5),

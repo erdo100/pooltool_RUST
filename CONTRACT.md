@@ -494,8 +494,9 @@ implements this table; tests name a class, never a number.
 | Class | Reference platform | Linux, macOS | Used for |
 |---|---|---|---|
 | `Exact` | bit equality (NaN = NaN, +0 = -0) | same | integers, strings, enums, event types, agent ids, motion states, counts, booleans; floats computed with `+ - * / sqrt` only (geometry of tables, params, layouts positions, file round trips) |
-| `Unit` | bit equality | 4 ulp, or 1e-14 absolute | one call of a ported kernel (ptmath, physics utils, evolve, quartic coefficients, one resolver call, one detector time, one Stronge function, table geometry with trigonometry, aim/pot, `as_quaternion`, off-table tail) |
-| `Iter` | bit equality | 1e-9 relative to max(1, |expected|) | iterative numerics: quartic/quadratic roots, TOMS748, Mathavan loops, torus iteration, Newton `make_kiss`, `solve_transcendental` |
+| `Unit` | bit equality | 4 ulp, or 1e-14 absolute | one call of a ported kernel with at most a few libm calls on the path (ptmath, physics utils, quartic coefficients, one simple resolver call, one Stronge function, aim/pot, `as_quaternion`, off-table tail) |
+| `Chain` | bit equality | 4 ulp, or 1e-11 relative to max(1, |expected|) | one call whose result goes through a chain of libm calls and cancelling sums, so that the last bits of every link add up: `evolve_*` of a moving ball, the Han 2005 and cue-strike resolvers, the stick-ball models, table geometry built from angles (cushion lines, jaw arcs, `lx`/`l0` slopes) |
+| `Iter` | bit equality | 1e-9 relative to max(1, |expected|) | iterative numerics and root finding: quartic/quadratic roots and every detector time computed from them (ball-ball, ball-cushion, ball-pocket), TOMS748, Mathavan loops, torus iteration, Newton `make_kiss`, `solve_transcendental` |
 | `Step` | bit equality | 1e-9 relative to max(1, |expected|) | stepwise parity (below) |
 | `Shot` | bit equality | 1e-6 relative to max(1, |expected|) | full shots (below) |
 | `GuiF32` | 1e-5 relative to max(1, |expected|) | same | GUI numbers that pass through f32 node transforms: camera, NodePath positions, widget and text bounds, HUD positions |
@@ -523,6 +524,41 @@ Parity tests:
   (event sequence changes under a 1-ulp input perturbation) are only checked up
   to that index on any platform. C28 asks the oracle owner for the flag if it is
   missing.
+
+Platform exceptions. Everything below applies only where
+`REFERENCE_PLATFORM` is false; on Windows x86-64 each of these tests is as
+strict as before (bit equality). The numbers live in `testkit::tol` and
+`testkit::fixtures`; a test calls the helper named in the second column.
+
+| Test, table | Helper | Why | What is still checked |
+|---|---|---|---|
+| `c04` `fixture_evolve_*` | `Chain` | positions and velocities pass through `sin`, `cos` and products with the time; 8 ulp seen on values near 15 | every output within 4 ulp or 1e-11 relative |
+| `c08` `check_table` (`tables_from_specs`, `table_set_cushion_height`, `table_ops`, `tables.json`) | `Chain` | cushion lines and jaw arcs are built from angles; `lx = -dy/dx` of two points that differ by one ulp changes by 1.6e-14 on values near 1.4 | key order, ids, directions and `Exact` fields unchanged; floats within `Chain` |
+| `c08` `table_files_round_trip_and_match_the_prebuilt_tables` | `check_value_trees` | the prebuilt table is compared with the file by `==`, which is bitwise | the two tables as file trees: structure, keys, integers and strings exact, floats within `Chain` |
+| `c08` normals of a segment at a probe point (`cushion_get_normal_xy`, `cushion_get_normal_3d`, `circular_cushion_nearest_nose_point`, `geometry_methods`) | `check_direction` and a sign rule | a normal is the direction of a difference (`xyz - p1` minus its component along the axis, `xyz - center`, `side >= 0`). The fixtures probe points that lie on the cushion line or on the axis of a jaw arc on purpose; there the difference is zero (the oracle's NaN) or rounding noise, and a last-bit change of the geometry turns it into any direction or the other sign. 480 linear 3D, 352 circular and 712 linear 2D cases of the 2186 of `geometry_methods` are of this kind (counted on the reference platform with `geometry_noise`; the cases that failed on Linux and macOS are all among them) | the length of the difference and the noise of the geometry (`geometry_noise`, 1e-13 relative to the coordinate size) give the direction uncertainty `k`; with `k < 0.01` every component is within `Chain` plus `16 k`; beyond that the vector must be NaN or of unit length (3D, circular 2D) or equal to the oracle's normal or its negative (linear 2D, `|side|` within the noise) |
+| `c15`, `c21` `fixture_ball_*_cushion_models`, `*_slot_enum_matches_the_unit_tables`, `han2005` | `Chain` for `han_2005`; sensitivity witness for Mathavan and Stronge | the Han resolver is one chain of trigonometric calls (up to 8.5e-14 seen on values of 12); the other models iterate (below). The loops now run all tables and report them together instead of stopping at the first table with a failure | as in the rows above and below |
+| `c16` Mathavan loops (`compression_phase`, `restitution_phase`, `solve`, `solve_paper`, the four cushion tables, `edge_cases`) and the same models in `c15`/`c21` | sensitivity witness | the Euler loop stops on a crossing test (`vy_next <= 0`, then 8 halvings), and its slip angle flips when the slip speed passes zero. One ulp in one input moves the result by up to a step of the integration (measured on `compression_phase` case 87: 0 to 1.2e-3 for 1-2 ulp moves of any one input; the CI deviation was 1.7e-5). Linux and macOS agree with each other and differ from the oracle by 2e-6 to 1e-3 on 6 table cases (macOS on 10) | see "sensitivity witness" below |
+| `c17` `cue_strike`, `stick_ball_*` | `Chain` | `sin`, `cos`, `atan2` and cancelling sums; 1.8e-14 on a value of 22, 5e-14 against an expected 0 | `v`, `w`, `rvw` within `Chain`; ids, motion state and `t` exact |
+| `c18` `system_example_matches_the_oracle_files` | `check_value_trees` | `System.example()` builds a table whose geometry is off in the last bit (`-0.00483107932176755` against `-0.0048310793217675495`); the files then differ in length | JSON and msgpack parsed and compared node by node, floats within `Chain`; the load of the oracle file against the built system the same way |
+| `c19`, `c20` detector times (`ball_ball_collision_time*`, `ball_linear_cushion_segment_collision_time`, `get_next_*_event`) | `Iter` (was `Unit`) | a detector time is a root of a quartic or quadratic; near a double root the root moves by far more than an ulp when a coefficient moves by one (1.4e-12 and 5e-13 relative seen, 3.6e-11 absolute at t = 72). Event types and ids stay `Exact` | time within 1e-9 relative |
+| `c02` `scipy_toms748_matches_scipy` | `count_within` | the stopping test of the bracket sits on a threshold that one ulp of a libm result in the test function moves: function calls 9 against 11 and 11 against 10 seen | root within `Iter`, flag exact, iterations within 1, function calls within 3 |
+| `c05` `quirk_arc_intervals_degenerate_spans` (path along the start ray, span 4) | tie rule | the path touches the complement wedge for one ulp of time (`0.1` against `0.10000000000000002`); whether that sliver is empty depends on the last bit of `sin`/`cos` of the end ray | the oracle's two intervals, or the whole line when the two ends are within 4 ulp (checked by the test) |
+| `pooltool_gui` `panda::clock::tests::limiter_holds_the_frame_rate`, `g01` `frame_limiter_holds_45_and_5_fps_through_the_frame_system` | simulated clock | these tests slept in real time and failed on a slow macOS runner (23 and 18 fps against 45) | on a `Clock::manual()` (whose `sleep_until` advances its time) the frame rate is exact to 1e-9 on every platform; the real-time twins (`limiter_sleeps_in_real_time`, `frame_limiter_sleeps_in_real_time_through_the_frame_system`) keep the 10 % band on the reference platform and elsewhere demand only that the limiter is not faster than 1.1 times the rate |
+
+Sensitivity witness (`testkit::fixtures::agrees_given_sensitivity`). For a
+case whose kernel sits on a threshold, a mismatch under `Iter` is accepted off
+the reference platform when the case shows the same spread itself. The test
+moves every float of the case's input, one at a time, by 1 and 2 ulp in both
+directions and reruns the kernel. The largest change of any output, relative
+to max(1, |output|), is the sensitivity `r` of the case. An output is accepted
+if it is within `Iter` of the oracle's value or within `4 * r * max(1,
+|expected|)`. A case whose kernel is not sensitive has `r` at rounding size
+and is held to `Iter`. The witness runs only after a plain mismatch, never on
+the reference platform, and replaces nothing there. Reason: the platform
+difference of such a case is a one-ulp change inside a libm function, and a
+one-ulp change of an input is the same kind of perturbation of the same
+discontinuous map. It is the unit-level counterpart of the `"chaotic"` flag of
+full shots (5.6, "Full shots").
 
 ### 5.7 Platforms and libm
 

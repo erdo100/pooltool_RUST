@@ -42,7 +42,9 @@ use pooltool::objects::table::specs::{
 };
 use pooltool::serialize::{self, SerializeFormat, Structure, Value as SValue};
 use pooltool::testkit::fixtures::{self, Case, Value, f64_of, f64s, vec3};
-use pooltool::testkit::tol::{Tol, check_slice};
+use pooltool::testkit::tol::{
+    REFERENCE_PLATFORM, Tol, check_direction, check_slice, check_value_trees, geometry_noise,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -78,7 +80,7 @@ fn same_keys<'a>(
     Ok(())
 }
 
-/// Compare a table with the oracle's `dump_table` (tolerance `Unit` where trigonometry
+/// Compare a table with the oracle's `dump_table` (tolerance `Chain` where trigonometry
 /// is involved, `Exact` otherwise), including the key order of every dictionary.
 fn check_table(t: &Table, exp: &Value) -> std::result::Result<(), String> {
     if t.table_type.value() != text(&exp["table_type"], "table_type") {
@@ -117,8 +119,8 @@ fn check_table(t: &Table, exp: &Value) -> std::result::Result<(), String> {
         if s.id != text(&e["id"], "id") {
             return Err(w("id"));
         }
-        cv3(&s.p1, &e["p1"], Tol::Unit, &w("p1"))?;
-        cv3(&s.p2, &e["p2"], Tol::Unit, &w("p2"))?;
+        cv3(&s.p1, &e["p1"], Tol::Chain, &w("p1"))?;
+        cv3(&s.p2, &e["p2"], Tol::Chain, &w("p2"))?;
         cf(
             s.nose_radius,
             &e["nose_radius"],
@@ -128,11 +130,11 @@ fn check_table(t: &Table, exp: &Value) -> std::result::Result<(), String> {
         if s.direction != e["direction"].as_i64().unwrap() {
             return Err(w("direction"));
         }
-        cf(s.height(), &e["height"], Tol::Unit, &w("height"))?;
-        cf(s.lx(), &e["lx"], Tol::Unit, &w("lx"))?;
-        cf(s.ly(), &e["ly"], Tol::Unit, &w("ly"))?;
-        cf(s.l0(), &e["l0"], Tol::Unit, &w("l0"))?;
-        cv3(&s.unit_axis(), &e["unit_axis"], Tol::Unit, &w("unit_axis"))?;
+        cf(s.height(), &e["height"], Tol::Chain, &w("height"))?;
+        cf(s.lx(), &e["lx"], Tol::Chain, &w("lx"))?;
+        cf(s.ly(), &e["ly"], Tol::Chain, &w("ly"))?;
+        cf(s.l0(), &e["l0"], Tol::Chain, &w("l0"))?;
+        cv3(&s.unit_axis(), &e["unit_axis"], Tol::Chain, &w("unit_axis"))?;
     }
 
     let circ = exp["circular"].as_object().expect("circular");
@@ -143,7 +145,7 @@ fn check_table(t: &Table, exp: &Value) -> std::result::Result<(), String> {
         if s.id != text(&e["id"], "id") {
             return Err(w("id"));
         }
-        cv3(&s.center, &e["center"], Tol::Unit, &w("center"))?;
+        cv3(&s.center, &e["center"], Tol::Chain, &w("center"))?;
         cf(s.radius, &e["radius"], Tol::Exact, &w("radius"))?;
         cf(
             s.nose_radius,
@@ -151,11 +153,11 @@ fn check_table(t: &Table, exp: &Value) -> std::result::Result<(), String> {
             Tol::Exact,
             &w("nose_radius"),
         )?;
-        cf(s.arc_start, &e["arc_start"], Tol::Unit, &w("arc_start"))?;
-        cf(s.arc_span, &e["arc_span"], Tol::Unit, &w("arc_span"))?;
-        cf(s.height(), &e["height"], Tol::Unit, &w("height"))?;
-        cf(s.a(), &e["a"], Tol::Unit, &w("a"))?;
-        cf(s.b(), &e["b"], Tol::Unit, &w("b"))?;
+        cf(s.arc_start, &e["arc_start"], Tol::Chain, &w("arc_start"))?;
+        cf(s.arc_span, &e["arc_span"], Tol::Chain, &w("arc_span"))?;
+        cf(s.height(), &e["height"], Tol::Chain, &w("height"))?;
+        cf(s.a(), &e["a"], Tol::Chain, &w("a"))?;
+        cf(s.b(), &e["b"], Tol::Chain, &w("b"))?;
     }
 
     let pk = exp["pockets"].as_object().expect("pockets");
@@ -459,24 +461,129 @@ fn specs_defaults_table() {
 // unit/objects/cushion_*.json, table_set_cushion_height.json
 // ---------------------------------------------------------------------------
 
-fn segment_normals(
+/// The three results of a segment at a probe point that a fixture row may
+/// record (`None`: not compared).
+struct Wanted<'a> {
+    normal_xy: Option<&'a Value>,
+    normal_3d: Option<&'a Value>,
+    nearest_nose_point: Option<&'a Value>,
+}
+
+fn norm3(v: &[f64; 3]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+fn max_abs(values: &[&[f64; 3]]) -> f64 {
+    values
+        .iter()
+        .flat_map(|v| v.iter())
+        .fold(0.0_f64, |m, x| m.max(x.abs()))
+}
+
+/// Compare the normals (and the nearest nose point of a circular segment) at
+/// `xyz` with the oracle. On the reference platform every value is bitwise.
+/// Elsewhere, the geometry of a segment is a few last bits off (it is built
+/// from angles), which a probe point on the cushion line or on the axis of a
+/// jaw arc turns into a different sign, direction or NaN: a normal that is
+/// the direction of a difference known only up to the geometry's noise is
+/// compared as such (`check_direction`, CONTRACT.md 5.6).
+fn check_segment(
     table: &Table,
     kind: &str,
     id: &str,
     xyz: &[f64; 3],
-) -> ([f64; 3], [f64; 3], Option<[f64; 3]>) {
+    want: Wanted,
+) -> std::result::Result<(), String> {
     match kind {
         "linear" => {
             let s = &table.cushion_segments.linear[id];
-            (s.get_normal_xy(xyz), s.get_normal_3d(xyz), None)
+            if let Some(exp) = want.normal_xy {
+                // `side >= 0` picks the sign: on the line it is rounding noise
+                let side = s.lx() * xyz[0] + s.ly() * xyz[1] + s.l0();
+                let size = (s.lx() * xyz[0]).abs() + (s.ly() * xyz[1]).abs() + s.l0().abs();
+                let got = s.get_normal_xy(xyz);
+                let plain = cv3(&got, exp, Tol::Chain, "normal_xy");
+                let flipped = got.map(|v| -v);
+                if plain.is_err()
+                    && !REFERENCE_PLATFORM
+                    && side.abs() <= geometry_noise(size)
+                    && cv3(&flipped, exp, Tol::Chain, "normal_xy").is_ok()
+                {
+                    // the probe is on the line: either side is a valid answer
+                } else {
+                    plain?;
+                }
+            }
+            if let Some(exp) = want.normal_3d {
+                let r: [f64; 3] = std::array::from_fn(|i| xyz[i] - s.p1[i]);
+                let axis = s.unit_axis();
+                let dot: f64 = (0..3).map(|i| r[i] * axis[i]).sum();
+                let v: [f64; 3] = std::array::from_fn(|i| r[i] - dot * axis[i]);
+                let noise = geometry_noise(max_abs(&[xyz, &s.p1, &s.p2]));
+                check_direction(
+                    &s.get_normal_3d(xyz),
+                    &f64s(exp),
+                    norm3(&v),
+                    noise,
+                    "normal_3d",
+                )?;
+            }
+            Ok(())
         }
         "circular" => {
             let s = &table.cushion_segments.circular[id];
-            (
-                s.get_normal_xy(xyz),
-                s.get_normal_3d(xyz),
-                Some(s.nearest_nose_point(xyz)),
-            )
+            let radial = [xyz[0] - s.center[0], xyz[1] - s.center[1], 0.0];
+            let noise = geometry_noise(max_abs(&[xyz, &s.center]));
+            let length = norm3(&radial);
+            if let Some(exp) = want.normal_xy {
+                check_direction(
+                    &s.get_normal_xy(xyz),
+                    &f64s(exp),
+                    length,
+                    noise,
+                    "normal_xy",
+                )?;
+            }
+            if let Some(exp) = want.nearest_nose_point {
+                // compare the direction of the point from the center
+                let dir = |p: &[f64]| -> Vec<f64> {
+                    (0..3).map(|i| (p[i] - s.center[i]) / s.radius).collect()
+                };
+                if REFERENCE_PLATFORM {
+                    return cv3(
+                        &s.nearest_nose_point(xyz),
+                        exp,
+                        Tol::Unit,
+                        "nearest_nose_point",
+                    );
+                }
+                check_direction(
+                    &dir(&s.nearest_nose_point(xyz)),
+                    &dir(&f64s(exp)),
+                    length,
+                    noise,
+                    "nearest_nose_point",
+                )?;
+            }
+            if let Some(exp) = want.normal_3d {
+                // the nose point is uncertain by `radius * k` of its direction
+                let k_xy = if length > 0.0 {
+                    noise / length
+                } else {
+                    f64::INFINITY
+                };
+                let nose = s.nearest_nose_point(xyz);
+                let v: [f64; 3] = std::array::from_fn(|i| xyz[i] - nose[i]);
+                let unc = noise + s.radius * k_xy.min(2.0);
+                check_direction(
+                    &s.get_normal_3d(xyz),
+                    &f64s(exp),
+                    norm3(&v),
+                    unc,
+                    "normal_3d",
+                )?;
+            }
+            Ok(())
         }
         other => panic!("kind {other}"),
     }
@@ -495,13 +602,17 @@ fn cushion_get_normal_xy_table() {
     let table = fixtures::load_table("unit/objects/cushion_get_normal_xy.json");
     fixtures::run_table(&table, |case| {
         let t = &tables[text(&case.input["table"], "table")];
-        let (xy, _, _) = segment_normals(
+        check_segment(
             t,
             text(&case.input["kind"], "kind"),
             text(&case.input["cushion"], "cushion"),
             &vec3(&case.input["xyz"]),
-        );
-        cv3(&xy, case.out.as_ref().unwrap(), Tol::Unit, "normal")
+            Wanted {
+                normal_xy: case.out.as_ref(),
+                normal_3d: None,
+                nearest_nose_point: None,
+            },
+        )
     });
 }
 
@@ -511,13 +622,17 @@ fn cushion_get_normal_3d_table() {
     let table = fixtures::load_table("unit/objects/cushion_get_normal_3d.json");
     fixtures::run_table(&table, |case| {
         let t = &tables[text(&case.input["table"], "table")];
-        let (_, n3, _) = segment_normals(
+        check_segment(
             t,
             text(&case.input["kind"], "kind"),
             text(&case.input["cushion"], "cushion"),
             &vec3(&case.input["xyz"]),
-        );
-        cv3(&n3, case.out.as_ref().unwrap(), Tol::Unit, "normal")
+            Wanted {
+                normal_xy: None,
+                normal_3d: case.out.as_ref(),
+                nearest_nose_point: None,
+            },
+        )
     });
 }
 
@@ -527,17 +642,16 @@ fn circular_cushion_nearest_nose_point_table() {
     let table = fixtures::load_table("unit/objects/circular_cushion_nearest_nose_point.json");
     fixtures::run_table(&table, |case| {
         let t = &tables[text(&case.input["table"], "table")];
-        let (_, _, nose) = segment_normals(
+        check_segment(
             t,
             "circular",
             text(&case.input["cushion"], "cushion"),
             &vec3(&case.input["xyz"]),
-        );
-        cv3(
-            &nose.unwrap(),
-            case.out.as_ref().unwrap(),
-            Tol::Unit,
-            "nose point",
+            Wanted {
+                normal_xy: None,
+                normal_3d: None,
+                nearest_nose_point: case.out.as_ref(),
+            },
         )
     });
 }
@@ -573,24 +687,19 @@ fn geometry_methods_table() {
     fixtures::run_table(&table, |case| {
         let t = table_of(case).map_err(|e| e.to_string())?;
         let xyz = vec3(&case.input["xyz"]);
-        let (xy, n3, nose) = segment_normals(
+        let kind = text(&case.input["segment_kind"], "segment_kind");
+        let out = case.out.as_ref().unwrap();
+        check_segment(
             &t,
-            text(&case.input["segment_kind"], "segment_kind"),
+            kind,
             text(&case.input["cushion"], "cushion"),
             &xyz,
-        );
-        let out = case.out.as_ref().unwrap();
-        cv3(&xy, &out["normal_xy"], Tol::Unit, "normal_xy")?;
-        cv3(&n3, &out["normal_3d"], Tol::Unit, "normal_3d")?;
-        match nose {
-            Some(n) => cv3(
-                &n,
-                &out["nearest_nose_point"],
-                Tol::Unit,
-                "nearest_nose_point",
-            ),
-            None => Ok(()),
-        }
+            Wanted {
+                normal_xy: Some(&out["normal_xy"]),
+                normal_3d: Some(&out["normal_3d"]),
+                nearest_nose_point: (kind == "circular").then(|| &out["nearest_nose_point"]),
+            },
+        )
     });
 }
 
@@ -915,7 +1024,20 @@ fn table_files_round_trip_and_match_the_prebuilt_tables() {
         ("table_sumtothree_wip", TableName::SUMTOTHREE_WIP),
     ] {
         let t: Table = file_round_trip(stem);
-        assert_eq!(t, Table::prebuilt(name).unwrap(), "{stem}");
+        let built = Table::prebuilt(name).unwrap();
+        if REFERENCE_PLATFORM {
+            assert_eq!(t, built, "{stem}");
+        } else {
+            // the geometry is built from angles: node by node, floats within
+            // `Chain` (CONTRACT.md 5.6)
+            check_value_trees(
+                &t.unstructure(SerializeFormat::JSON),
+                &built.unstructure(SerializeFormat::JSON),
+                Tol::Chain,
+                stem,
+            )
+            .unwrap();
+        }
     }
 }
 
