@@ -277,10 +277,9 @@ fn install_aspect_lock(
         .system()
         .map(|s| s.aspect_ratio)
         .unwrap_or_else(|_| pooltool::config::SystemConfig::default().aspect_ratio);
-    use raw_window_handle::RawWindowHandle;
     let raw = handle.get_window_handle();
     #[cfg(windows)]
-    if let RawWindowHandle::Win32(h) = raw {
+    if let raw_window_handle::RawWindowHandle::Win32(h) = raw {
         win32::set_lock(
             ratio,
             window.resize_constraints.min_width as i32,
@@ -292,9 +291,14 @@ fn install_aspect_lock(
         *done = true;
     }
     #[cfg(target_os = "macos")]
-    if let RawWindowHandle::AppKit(h) = raw {
+    if let raw_window_handle::RawWindowHandle::AppKit(h) = raw {
         let locked = lock_macos(h.ns_view.as_ptr(), ratio);
         info!("aspect lock {ratio}: contentAspectRatio set: {locked}");
+        *done = true;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // No lock on this platform: window_task's snap (D14, D15) holds the ratio.
         *done = true;
     }
     let _ = (window, raw, ratio);
