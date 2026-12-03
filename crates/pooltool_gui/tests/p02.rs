@@ -82,11 +82,17 @@ fn the_first_menu_installs_the_widget_tasks_and_lays_out_its_canvas() {
     // the vertical scroll bar sits at the right edge of the frame, not through the middle
     let bar = area.vertical_scroll(world);
     let f = item::get_frame(world, bar.0);
-    assert!((f[1] - 1.0).abs() < 1e-5 && (f[0] - 0.96).abs() < 1e-5, "{f:?}");
+    assert!(
+        (f[1] - 1.0).abs() < 1e-5 && (f[0] - 0.96).abs() < 1e-5,
+        "{f:?}"
+    );
     // the title is inside the frame: z = 0.8 on the canvas is 0.1 on the screen
     let title = find_named(world, canvas, "title_main_menu").expect("the title group");
     let z = title.get_pos_of(world, render2d).z;
-    assert!(z < 0.3 && z > -0.9, "the title is inside the frame, z = {z}");
+    assert!(
+        z < 0.3 && z > -0.9,
+        "the title is inside the frame, z = {z}"
+    );
 }
 
 #[test]

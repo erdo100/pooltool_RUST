@@ -441,7 +441,7 @@ fn clip_triangles(
         (1, rect[2], true),
         (1, rect[3], false),
     ];
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let mut poly: Vec<(GuiVertex, Vec2)> = tri
             .iter()
             .map(|&i| {

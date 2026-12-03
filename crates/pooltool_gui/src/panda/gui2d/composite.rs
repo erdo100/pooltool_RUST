@@ -69,14 +69,8 @@ impl Plugin for CompositePlugin {
         render_app
             .insert_resource(CompositeShader(shader))
             .add_systems(RenderStartup, init_pipeline)
-            .add_systems(
-                Render,
-                prepare_pipelines.in_set(RenderSystems::Prepare),
-            )
-            .add_systems(
-                Core3d,
-                composite_system.in_set(Core3dSystems::PostProcess),
-            );
+            .add_systems(Render, prepare_pipelines.in_set(RenderSystems::Prepare))
+            .add_systems(Core3d, composite_system.in_set(Core3dSystems::PostProcess));
     }
 }
 
