@@ -46,7 +46,8 @@ use pooltool_gui::scene::SceneController;
 #[test]
 fn interface_sets_up_like_python() {
     let mut rig = Rig::new(1.0 / 45.0);
-    let interface = rig.interface(ShowBaseConfig::default());
+    // (not `rig.interface()`: that pins the clock to non-real time again)
+    let interface = Interface::new(&mut rig.ctx(), ShowBaseConfig::default()).unwrap();
 
     // `Global.clock.setMode(MLimited)`, `setFrameRate(settings.graphics.fps)`.
     {

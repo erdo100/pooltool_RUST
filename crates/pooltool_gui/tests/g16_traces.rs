@@ -42,6 +42,7 @@ use pooltool_gui::modes::cam_save::CamSaveMode;
 use pooltool_gui::modes::datatypes::{Mode, current_mode, get_keymap, with_mgr, with_mode};
 use pooltool_gui::modes::shot::ShotMode;
 use pooltool_gui::mouse::Mouse;
+use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::panda::clock::{Clock, ClockMode};
 use pooltool_gui::panda::directgui::item;
 use pooltool_gui::panda::directgui::option_menu::{
@@ -65,6 +66,9 @@ const PANDA_TASKS: [&str; 9] = [
     "resetPrevTransform",
     "simplepbr update",
 ];
+
+/// The seed of the generator of the traces.
+const TRACE_SEED: i128 = 20260101;
 
 /// How long the replay waits for the simulation thread (the real game has no thread in
 /// the traces: "calculate lasts one frame").
@@ -230,6 +234,12 @@ impl Replay {
         helper.set_dt(-1e-5);
         helper.tick();
         rig.app.world_mut().resource_mut::<Global>().mouse = Mouse::with_clock(helper);
+
+        // "Seeds: `random.seed(20260101)` and `np.random.seed(20260101)` before the game is
+        // built" (README of the traces): the core's generators are Python's, so the racks
+        // of the games the trace starts are the ones it has.
+        pooltool::compat::py_random::seed(TRACE_SEED);
+        pooltool::ptmath::compat::random::seed(TRACE_SEED as u32);
 
         let kind = trace.meta["kind"].as_str().unwrap().to_owned();
         let mut viewer = None;
@@ -554,6 +564,9 @@ impl Replay {
                 }
             }
         }
+        for map in [&mut mine, &mut expected] {
+            normalize_ball_ids(map);
+        }
         let mut bad = Vec::new();
         let expect_exit = frame["exit"].as_str().is_some()
             || (f + 1 == self.trace.frames.len() && self.ended_by() == "stop");
@@ -570,9 +583,23 @@ impl Replay {
                 continue;
             };
             if !same(path, want, value) {
-                bad.push(format!(
-                    "frame {f}: {path} is {value}, the trace has {want}"
-                ));
+                if want.is_array() && value.is_array() && !path.starts_with("scene.balls") {
+                    // The lists of names: say what differs.
+                    let (a, b) = (names(Some(value)), names(Some(want)));
+                    bad.push(format!(
+                        "frame {f}: {path}: only in the port {:?}, only in the trace {:?}",
+                        a.difference(&b).collect::<Vec<_>>(),
+                        b.difference(&a).collect::<Vec<_>>()
+                    ));
+                } else {
+                    let (v, w) = (value.to_string(), want.to_string());
+                    let cut = |s: &str| s.chars().take(160).collect::<String>();
+                    bad.push(format!(
+                        "frame {f}: {path} is {}, the trace has {}",
+                        cut(&v),
+                        cut(&w)
+                    ));
+                }
             }
         }
         for path in expected.keys() {
@@ -611,7 +638,8 @@ impl Replay {
 
 /// The paths of the trace that are compared: a path under one of them that the trace has
 /// and the app has not is a mismatch.
-const COMPARED_PREFIXES: [&str; 18] = [
+const COMPARED_PREFIXES: [&str; 19] = [
+    "scene.balls_other",
     "mode",
     "last_mode",
     "stroked_from",
@@ -632,13 +660,116 @@ const COMPARED_PREFIXES: [&str; 18] = [
     "shot_view_only",
 ];
 
+/// The racks of the port have the positions of Python's but not always the ids: where a
+/// blueprint allows several ids, Python picks `random.choice(list(set))`, whose order
+/// depends on string hashing, and the port picks from the sorted order (D7 of
+/// `layouts.rs`). What belongs to one id (`scene.balls.<id>`, `update_shadow_<id>`)
+/// is therefore compared as a whole: the positions of the balls other than the cue
+/// ball as a set, the shadow tasks as a number.
+fn normalize_ball_ids(map: &mut BTreeMap<String, Value>) {
+    let mut positions: Vec<Vec<f64>> = Vec::new();
+    let keys: Vec<String> = map
+        .keys()
+        .filter(|k| k.starts_with("scene.balls.") && *k != "scene.balls.cue")
+        .cloned()
+        .collect();
+    for key in keys {
+        let value = map.remove(&key).unwrap();
+        positions.push(
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect(),
+        );
+    }
+    if !positions.is_empty() {
+        map.insert(
+            "scene.balls_other".to_owned(),
+            Value::Array(
+                positions
+                    .into_iter()
+                    .map(|p| Value::Array(p.into_iter().map(Value::from).collect()))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(tasks) = map.get("tasks").cloned() {
+        let all = names(Some(&tasks));
+        let shadows = all
+            .iter()
+            .filter(|n| {
+                n.strip_prefix("update_shadow_")
+                    .is_some_and(|id| id != "cue")
+            })
+            .count();
+        let mut rest: Vec<String> = all
+            .into_iter()
+            .filter(|n| !n.starts_with("update_shadow_") || n == "update_shadow_cue")
+            .collect();
+        rest.push(format!("update_shadow_x{shadows}"));
+        rest.sort();
+        map.insert("tasks".to_owned(), json_list(rest));
+    }
+}
+
+/// Positions of the balls in a frame come from a simulation and travel through `f32`
+/// nodes: they agree to this distance in metres.
+const BALL_TOLERANCE: f64 = 2e-4;
+
+/// See [`same`]: the ball that glides between two call-shot highlights.
+const GLIDE_TOLERANCE: f64 = 1e-2;
+
 fn same(path: &str, want: &Value, mine: &Value) -> bool {
+    if path == "scene.balls_other" {
+        // Two sets of positions: every one of the port has a partner in the trace.
+        let points = |v: &Value| -> Vec<Vec<f64>> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    p.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x.as_f64().unwrap())
+                        .collect()
+                })
+                .collect()
+        };
+        let (want, mine) = (points(want), points(mine));
+        let mut free: Vec<bool> = vec![true; want.len()];
+        return want.len() == mine.len()
+            && mine.iter().all(|p| {
+                // A highlighted ball (scale 1.3 in the call-shot mode) glides to the next
+                // ball in 0.07 s; the playback of the port samples that interval at the
+                // frame times, Panda's interval manager steps it in its own phase: up to
+                // 5 mm apart in flight.
+                let tolerance = if p[3] > 1.01 {
+                    GLIDE_TOLERANCE
+                } else {
+                    BALL_TOLERANCE
+                };
+                let found = want.iter().enumerate().position(|(i, q)| {
+                    free[i] && p.iter().zip(q).all(|(x, y)| (x - y).abs() < tolerance)
+                });
+                found.is_some_and(|i| {
+                    free[i] = false;
+                    true
+                })
+            });
+    }
+    if path.starts_with("scene.balls.")
+        && let (Some(a), Some(b)) = (want.as_array(), mine.as_array())
+    {
+        return a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < BALL_TOLERANCE);
+    }
     match (want.as_f64(), mine.as_f64()) {
         (Some(a), Some(b)) => (a - b).abs() < 1e-6,
-        _ => {
-            let _ = path;
-            want == mine
-        }
+        _ => want == mine,
     }
 }
 
@@ -691,7 +822,29 @@ fn observe(rig: &mut Rig) -> BTreeMap<String, Value> {
     );
 
     // The scene.
-    let scene = ctx.slot_scope::<SceneController, _>(|_, scene| {
+    let scene = ctx.slot_scope::<SceneController, _>(|ctx, scene| {
+        // `scene.balls.<id>`: position and scale of the ball nodes (not while the shot
+        // plays: the trace has them in no frame of the mode `shot`).
+        let mut ball_positions: Vec<(String, Vec<f64>)> = Vec::new();
+        if !scene.systems.is_empty()
+            && !scene.multisystem.empty()
+            && current_mode(ctx) != Some(Mode::shot)
+        {
+            for (id, ball) in scene.balls() {
+                let node = ball.get_node("pos").expect("the node pos of a ball");
+                let p = node.get_pos(ctx.world());
+                let s = node.get_scale(ctx.world());
+                ball_positions.push((
+                    id.clone(),
+                    vec![
+                        f64::from(p.x),
+                        f64::from(p.y),
+                        f64::from(p.z),
+                        f64::from(s.x),
+                    ],
+                ));
+            }
+        }
         let rendered = !scene.systems.is_empty() && !scene.multisystem.empty();
         let active = scene.multisystem.active_index;
         let simulated: Vec<bool> = scene
@@ -717,9 +870,16 @@ fn observe(rig: &mut Rig) -> BTreeMap<String, Value> {
             scene.is_parallel_mode(),
             scene.playback_speed,
             playback,
+            ball_positions,
         )
     });
-    if let Some((rendered, systems, active, simulated, parallel, speed, playback)) = scene {
+    if let Some((rendered, systems, active, simulated, parallel, speed, playback, balls)) = scene {
+        for (id, values) in balls {
+            out.insert(
+                format!("scene.balls.{id}"),
+                Value::Array(values.into_iter().map(Value::from).collect()),
+            );
+        }
         out.insert("scene.rendered".into(), Value::Bool(rendered));
         out.insert("scene.systems".into(), Value::from(systems));
         if rendered {
@@ -888,12 +1048,7 @@ fn ball_in_hand_nine_matches_o03() {
 
 #[test]
 fn call_shot_eight_matches_o03() {
-    // The trace breaks the rack with V0 5.6. The balls of the rack are jittered
-    // (`spacing_factor`) by the RNG of the process, and the break is chaotic: the
-    // shot of the port lasts a few milliseconds longer than the one in the trace
-    // (frame 278 finishes the playback, 5.787 s against 5.800 s). Everything before the
-    // end of the shot is compared; the rest of the trace needs the same rack.
-    replay_until("call_shot_eight", 278);
+    replay("call_shot_eight");
 }
 
 #[test]
