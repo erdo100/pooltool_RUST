@@ -1,0 +1,6 @@
+{"meta":{"function":"CInterval.clearToInitial / pause","note":"x of the node a LerpPosInterval drives, before and after","n_cases":4,"n_errors":0},"cases":[
+{"in":{"name":"clear_to_initial"},"out":{"x_at_0_6":5.0,"x_after":5.0,"t_after":0.0,"state_after":0}},
+{"in":{"name":"pause"},"out":{"x_at_0_6":5.0,"x_after":5.0,"t_after":0.6,"state_after":2}},
+{"in":{"name":"set_t_then_clear"},"out":{"x_at_0_6":5.0,"x_after":8.0,"t_after":0.0,"state_after":0}},
+{"in":{"name":"finish_then_clear"},"out":{"x_at_0_6":5.0,"x_after":10.0,"t_after":0.0,"state_after":0}}
+]}
