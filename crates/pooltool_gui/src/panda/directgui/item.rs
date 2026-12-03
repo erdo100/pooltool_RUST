@@ -54,6 +54,40 @@ pub struct ModelNode;
 #[derive(Component, Debug, Clone, Copy)]
 pub struct ScissorRect(pub [f32; 4]);
 
+/// The rectangles `[left, right, bottom, top]` cut together: the overlap (empty
+/// when `left > right` or `bottom > top`).
+pub fn intersect_rects(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0].max(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
+/// The scissor of the node `entity` (if it carries one) as a rectangle of
+/// `render2d`. The rectangle is given in the frame of the node's parent: the
+/// canvas parent of a scrolled frame has no transform of its own, and an entry
+/// moves its text under a fixed window.
+pub fn scissor_in_render2d(world: &World, entity: Entity) -> Option<[f32; 4]> {
+    let ScissorRect(r) = *world.get::<ScissorRect>(entity)?;
+    let parent = world.get::<ChildOf>(entity).map(|p| p.parent())?;
+    let m = NodePath::from_entity(parent).net_mat(world);
+    let pts = [
+        Vec3::new(r[0], 0.0, r[2]),
+        Vec3::new(r[1], 0.0, r[2]),
+        Vec3::new(r[0], 0.0, r[3]),
+        Vec3::new(r[1], 0.0, r[3]),
+    ]
+    .map(|p| m.transform_point3(p));
+    Some([
+        pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+        pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
+        pts.iter().map(|p| p.z).fold(f32::INFINITY, f32::min),
+        pts.iter().map(|p| p.z).fold(f32::NEG_INFINITY, f32::max),
+    ])
+}
+
 /// One state definition.
 #[derive(Debug, Clone)]
 pub struct StateDef {

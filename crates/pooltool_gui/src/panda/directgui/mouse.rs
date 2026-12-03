@@ -68,8 +68,14 @@ pub struct Region {
     pub sort: i64,
 }
 
-/// Adds the tasks `pgMouse` and `pgSync` to the task manager.
+/// Adds the tasks `pgMouse` and `pgSync` to the task manager. Calling it again
+/// does nothing: the game does not install them itself, so the first menu does
+/// (without `pgSync` the scrolled area of a menu never lays out its canvas and
+/// scroll bars, and nothing reacts to the mouse).
 pub fn install(world: &mut World) {
+    if world.contains_resource::<PgMouse>() {
+        return;
+    }
     world.init_resource::<PgMouse>();
     let mut rt = world.resource_mut::<PandaRuntime>();
     rt.task_mgr.add(
@@ -99,14 +105,20 @@ pub fn collect_regions(world: &World) -> Vec<Region> {
         return Vec::new();
     };
     let mut regions = Vec::new();
-    // (node, inherited bin, inherited order)
-    let mut stack = vec![(root, ("unsorted".to_string(), 0_i32))];
+    // (node, inherited bin and order, scissor above the node)
+    let mut stack = vec![(root, ("unsorted".to_string(), 0_i32), None::<[f32; 4]>)];
     let mut sort_index: i64 = 0;
-    while let Some((np, inherited_bin)) = stack.pop() {
+    while let Some((np, inherited_bin, outer_clip)) = stack.pop() {
         let Some(e) = np.entity() else { continue };
         if matches!(world.get::<Visibility>(e), Some(Visibility::Hidden)) {
             continue;
         }
+        // A region is cut to the scissors above it: what a scrolled frame hides
+        // cannot be clicked either.
+        let clip = match (outer_clip, item::scissor_in_render2d(world, e)) {
+            (Some(a), Some(b)) => Some(item::intersect_rects(a, b)),
+            (a, b) => a.or(b),
+        };
         let bin = world
             .get::<NodeAttribs>(e)
             .and_then(|a| a.bin.clone())
@@ -135,16 +147,19 @@ pub fn collect_regions(world: &World) -> Vec<Region> {
                 Vec3::new(f[1], 0.0, f[3]),
             ]
             .map(|p| m.transform_point3(p));
-            regions.push(Region {
-                np,
-                rect: [
-                    pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
-                    pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
-                    pts.iter().map(|p| p.z).fold(f32::INFINITY, f32::min),
-                    pts.iter().map(|p| p.z).fold(f32::NEG_INFINITY, f32::max),
-                ],
-                sort,
-            });
+            let mut rect = [
+                pts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+                pts.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max),
+                pts.iter().map(|p| p.z).fold(f32::INFINITY, f32::min),
+                pts.iter().map(|p| p.z).fold(f32::NEG_INFINITY, f32::max),
+            ];
+            if let Some(c) = clip {
+                rect = item::intersect_rects(rect, c);
+            }
+            // sort_index above has advanced already: the order of the others is kept
+            if rect[0] <= rect[1] && rect[2] <= rect[3] {
+                regions.push(Region { np, rect, sort });
+            }
         }
         // children in traversal order: by sort, then attachment
         let mut kids: Vec<(i32, usize, NodePath)> = np
@@ -163,7 +178,7 @@ pub fn collect_regions(world: &World) -> Vec<Region> {
             .collect();
         kids.sort_by_key(|&(s, i, _)| (s, i));
         for (_, _, k) in kids.into_iter().rev() {
-            stack.push((k, bin.clone()));
+            stack.push((k, bin.clone(), clip));
         }
     }
     regions
