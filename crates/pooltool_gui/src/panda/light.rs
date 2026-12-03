@@ -25,7 +25,7 @@ use bevy::prelude::*;
 use super::{NodePath, to_bevy};
 use crate::simplepbr::GpuLight;
 use crate::simplepbr::lights::{SHADOW_DARK, SHADOW_MAP, shadow_matrix};
-use crate::simplepbr::shadows::{ShadowMap, ShadowSettings};
+use crate::simplepbr::shadows::{ShadowDrawOrder, ShadowMap, ShadowSettings};
 
 /// The four light classes of `panda3d.core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,16 +432,15 @@ pub fn ambient_sum(world: &World, lights: &EffectiveLights) -> Vec3 {
 ///
 /// With `enable_shadows` on, `simplepbr.frag` looks up
 /// `p3d_LightSource[i].shadowMap` for every light. The caster spotlights have
-/// their maps. For the others Panda3D binds none, and what the lookup then gives
-/// was measured on the reference machine (`oracle/gen_screenshots.py` 3D-10 to
-/// 3D-15, the shader's factor forced to 1 slot by slot): the four point lights
-/// contribute nothing to the table, the balls and the cue, whose lights hold no
-/// caster, in five of the six stored cameras; the directional light is lit. That
-/// is [`SHADOW_DARK`] for a point light of a rig without a caster. The room and
-/// the floor (rigs with casters) keep their point lights here, as they do in the
-/// oracle in five of the six cameras. The cause (Panda keeps what the previous
-/// draw bound) depends on the draw order, so the rule is the common case only:
-/// see [`crate::simplepbr::shadows`], "Residuals".
+/// their maps, a directional light without caster gets the depth-1 dummy (lit).
+/// A point light without caster gets a *cube* dummy, which the 2D shadow sampler
+/// does not see: it reads what an earlier draw of the frame left on the unit, and
+/// nothing means 0 (dark). That is [`SHADOW_DARK`]. Which of the two groups of
+/// meshes finds its point lights dark depends on the draw order
+/// ([`ShadowDrawOrder`]): the rigs without a caster (table, balls, cue) with
+/// [`ShadowDrawOrder::CastersLast`], the rigs with casters (room, floor) with
+/// [`ShadowDrawOrder::CastersFirst`]. Mechanism and measurements: see
+/// [`crate::simplepbr::shadows`], "What the oracle does".
 pub fn light_rig(world: &World, lights: &EffectiveLights) -> crate::simplepbr::LightRig {
     let mut gpu: Vec<GpuLight> = lights
         .on
@@ -451,7 +450,11 @@ pub fn light_rig(world: &World, lights: &EffectiveLights) -> crate::simplepbr::L
     let enabled = world
         .get_resource::<ShadowSettings>()
         .is_some_and(|s| s.enable_shadows);
-    if enabled && !gpu.iter().any(|l| l.shadow.x == SHADOW_MAP) {
+    let casters_first = world
+        .get_resource::<ShadowDrawOrder>()
+        .is_some_and(|o| *o == ShadowDrawOrder::CastersFirst);
+    let has_caster = gpu.iter().any(|l| l.shadow.x == SHADOW_MAP);
+    if enabled && has_caster == casters_first {
         for light in &mut gpu {
             // A point light: positional, no spot cone.
             if light.position.w == 1.0 && light.attenuation.w < 0.0 {
@@ -629,6 +632,30 @@ mod tests {
             Vec2::new(1.0, 100000.0)
         );
         assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
+    }
+
+    #[test]
+    fn casters_first_turns_the_dark_group_round() {
+        let (mut w, render) = rig_world(true);
+        w.insert_resource(ShadowDrawOrder::CastersFirst);
+        let point = attach_light(render, &mut w, "p", PandaLight::point());
+        let dir = attach_light(render, &mut w, "d", PandaLight::directional());
+        let mut caster = PandaLight::spotlight();
+        caster.set_shadow_caster(512, 512);
+        let spot = attach_light(render, &mut w, "s", caster);
+        w.entity_mut(spot.entity().unwrap()).insert(ShadowMap {
+            slot: 0,
+            image: Handle::default(),
+            camera: Entity::PLACEHOLDER,
+        });
+        // Table, balls, cue: drawn after the room, so the point light is lit.
+        let rig = rig_of(&w, &[point, dir]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_NONE);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
+        // Room, floor: drawn first, so the point light is dark.
+        let rig = rig_of(&w, &[spot, point]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_MAP);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_DARK);
     }
 
     #[test]
