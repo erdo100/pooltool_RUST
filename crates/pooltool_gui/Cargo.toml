@@ -24,6 +24,18 @@ ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
+# The native window handle for the aspect lock (P11): the HWND / NSView of the window.
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
 
 # `ab_glyph`, `zip` and `flate2` are used by G02 and G17; until they land Cargo
 # would warn about them in every build.
