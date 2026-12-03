@@ -6,6 +6,15 @@
 //! that catches clicks outside the popup. A small marker frame to the right of
 //! the button tells that it is a menu.
 //!
+//! **Deviation P10 (CONTRACT.md section 12, D entry "Readable menus"):** with
+//! `OptionMenuOptions::readable` the menu looks and behaves like a normal
+//! dropdown: a box with the value and a down arrow, a popup list directly below
+//! the box (above when there is no room, scrolling when neither fits), as wide as
+//! the box at least, hover highlight, the current value marked by a tint and an
+//! accent bar, click to choose, click outside or Escape to close, Up/Down/Enter
+//! on the keyboard and the mouse wheel for a long list. Without the option the
+//! widget is the `DirectOptionMenu` of Panda3D, which the widget tests compare.
+//!
 //! The constructor order matters for the numbers: the popup items are measured,
 //! then the button's frame is derived from them (or taken from `frameSize`).
 
@@ -49,7 +58,48 @@ pub struct OptionMenuData {
     pub popup_marker_border: (f32, f32),
     pub item_template: WidgetOptions,
     pub prev_item_text_scale: (f32, f32),
+    /// P10: the readable look (see the module doc).
+    pub readable: Option<Readable>,
+    /// P10: the first item shown in the popup, the number of rows shown, the popup
+    /// is open, the accent bar of the selected item, the keys are accepted.
+    pub first_visible: usize,
+    pub visible_rows: usize,
+    pub open: bool,
+    pub accent: NodePath,
+    pub keys_accepted: bool,
 }
+
+/// P10: the colors of the readable dropdown.
+#[derive(Debug, Clone, Copy)]
+pub struct Readable {
+    /// The popup border.
+    pub border_color: [f32; 4],
+    /// An item at rest.
+    pub item_color: [f32; 4],
+    /// The item with the current value.
+    pub selected_color: [f32; 4],
+    /// The accent bar at the left of the current value.
+    pub accent_color: [f32; 4],
+    /// The width of the popup border in popup units.
+    pub border: f32,
+}
+
+impl Default for Readable {
+    fn default() -> Self {
+        Self {
+            border_color: [0.18, 0.18, 0.2, 1.0],
+            item_color: [0.98, 0.98, 0.98, 1.0],
+            selected_color: [0.84, 0.90, 0.98, 1.0],
+            accent_color: [0.12, 0.33, 0.70, 1.0],
+            border: 0.04,
+        }
+    }
+}
+
+/// P10: the keys that work while a readable popup is open.
+const KEY_UP: &str = "arrow_up";
+const KEY_DOWN: &str = "arrow_down";
+const KEY_ENTER: &str = "enter";
 
 /// The keyword arguments of `DirectOptionMenu(...)`.
 #[derive(Clone)]
@@ -65,6 +115,8 @@ pub struct OptionMenuOptions {
     pub popup_marker_pos: Option<Vec3>,
     /// `item_*`: the button options of the items.
     pub item: WidgetOptions,
+    /// P10: `Some` gives the readable look (see the module doc).
+    pub readable: Option<Readable>,
 }
 
 impl Default for OptionMenuOptions {
@@ -86,6 +138,7 @@ impl Default for OptionMenuOptions {
             popup_marker: marker,
             popup_marker_pos: None,
             item: WidgetOptions::button(),
+            readable: None,
         }
     }
 }
@@ -151,6 +204,12 @@ impl Widget {
                 popup_marker_border: o.popup_marker_border,
                 item_template: o.item.clone(),
                 prev_item_text_scale: (1.0, 1.0),
+                readable: o.readable,
+                first_visible: 0,
+                visible_rows: 0,
+                open: false,
+                accent: NodePath::empty(),
+                keys_accepted: false,
             })),
         );
         let np = w.0;
@@ -260,7 +319,15 @@ fn set_items(world: &mut World, np: NodePath) {
     }
     let mut po = WidgetOptions::frame();
     po.parent = Some(np);
-    po.relief = Relief::Raised;
+    let readable = data(world, np).readable;
+    po.relief = if readable.is_some() {
+        Relief::Flat
+    } else {
+        Relief::Raised
+    };
+    if let Some(r) = readable {
+        po.frame_color = vec![r.border_color];
+    }
     let popup = Widget::new_frame(world, po).0;
     popup.set_bin(world, "gui-popup", 0);
     {
@@ -301,6 +368,23 @@ fn set_items(world: &mut World, np: NodePath) {
         min_z.expect("items"),
         max_z.expect("items"),
     );
+    // The marker width and the box (the frame of the button) come first: the readable
+    // popup is at least as wide as the box.
+    let marker = data(world, np).popup_marker;
+    let border = data(world, np).popup_marker_border;
+    let init_frame = data(world, np).init_frame_size;
+    let init_marker_pos = data(world, np).init_popup_marker_pos;
+    let pmw = widget(world, marker).bounds[1] * marker.get_scale(world).x
+        - widget(world, marker).bounds[0] * marker.get_scale(world).x
+        + 2.0 * border.0;
+    let mut bounds = init_frame.unwrap_or([min_x, max_x, min_z, max_z]);
+    let (item_max_x, item_min_x) = (max_x, min_x);
+    let max_x = if readable.is_some() {
+        // P10: as wide as the box including its arrow
+        item_max_x.max(item_min_x + (bounds[1] + pmw - bounds[0]))
+    } else {
+        item_max_x
+    };
     let max_width = max_x - min_x;
     let max_height = max_z - min_z;
     {
@@ -313,10 +397,6 @@ fn set_items(world: &mut World, np: NodePath) {
         d.max_height = max_height;
         d.item_buttons = buttons.clone();
     }
-    let (hl_color, hl_scale) = {
-        let d = data(world, np);
-        (d.highlight_color, d.highlight_scale)
-    };
     for (i, item_np) in buttons.iter().enumerate() {
         let item_w = Widget(*item_np);
         // So the entire extent of the item's slot on the popup is reactive to the mouse
@@ -343,28 +423,34 @@ fn set_items(world: &mut World, np: NodePath) {
             world,
             WITHOUT,
             Box::new(move |ctx, _| {
-                unhighlight_item(ctx.world(), NodePath::from_entity(entity), item_np, &fc)
+                let np = NodePath::from_entity(entity);
+                let fc = rest_color(ctx.world(), np, i).unwrap_or_else(|| fc.clone());
+                unhighlight_item(ctx.world(), np, item_np, &fc)
             }),
         );
     }
-    let _ = (hl_color, hl_scale);
     // Set the popup menu frame size to encompass all items
-    Widget(popup).set_frame_size_option(
-        world,
-        Some([0.0, max_width, -max_height * buttons.len() as f32, 0.0]),
-    );
+    if let Some(r) = readable {
+        // P10: the accent bar of the current value, above the items
+        let mut ao = WidgetOptions::frame();
+        ao.parent = Some(popup);
+        ao.relief = Relief::Flat;
+        ao.frame_color = vec![r.accent_color];
+        ao.frame_size = Some([min_x, min_x + 0.16 * max_height, min_z, max_z]);
+        let accent = Widget::new_frame(world, ao).0;
+        data_mut(world, np).accent = accent;
+        data_mut(world, np).visible_rows = buttons.len();
+        layout_window(world, np);
+    } else {
+        Widget(popup).set_frame_size_option(
+            world,
+            Some([0.0, max_width, -max_height * buttons.len() as f32, 0.0]),
+        );
+    }
     // Determine what initial item to display and set the text accordingly
     let initial = data(world, np).initial_item.unwrap_or(0);
     set_index(world, np, initial);
     // Position the popup marker to the right of the button
-    let marker = data(world, np).popup_marker;
-    let border = data(world, np).popup_marker_border;
-    let init_frame = data(world, np).init_frame_size;
-    let init_marker_pos = data(world, np).init_popup_marker_pos;
-    let pmw = widget(world, marker).bounds[1] * marker.get_scale(world).x
-        - widget(world, marker).bounds[0] * marker.get_scale(world).x
-        + 2.0 * border.0;
-    let mut bounds = init_frame.unwrap_or([min_x, max_x, min_z, max_z]);
     let pm_pos = match init_marker_pos {
         Some(p) => p,
         None => Vec3::new(
@@ -379,6 +465,74 @@ fn set_items(world: &mut World, np: NodePath) {
     Widget(np).set_frame_size_option(world, Some(bounds));
     // Set the initial state
     hide_popup_menu(world, np);
+}
+
+/// P10: the color of an item at rest: the tint of the current value or the item color.
+fn rest_color(world: &World, np: NodePath, index: usize) -> Option<Vec<[f32; 4]>> {
+    let d = data(world, np);
+    let r = d.readable?;
+    Some(vec![if d.selected_index == Some(index) {
+        r.selected_color
+    } else {
+        r.item_color
+    }])
+}
+
+/// P10: shows the rows `first_visible..first_visible + visible_rows` of the readable
+/// popup from its top, sizes the popup (border included) and puts the accent bar at
+/// the current value.
+fn layout_window(world: &mut World, np: NodePath) {
+    let (r, popup, accent, buttons, first, rows, selected, min_x, max_width, max_height, max_z) = {
+        let d = data(world, np);
+        let Some(r) = d.readable else { return };
+        (
+            r,
+            d.popup_menu,
+            d.accent,
+            d.item_buttons.clone(),
+            d.first_visible,
+            d.visible_rows,
+            d.selected_index,
+            d.min_x,
+            d.max_width,
+            d.max_height,
+            d.max_z,
+        )
+    };
+    for (i, b) in buttons.iter().enumerate() {
+        if i >= first && i < first + rows {
+            b.show(world);
+            b.set_pos(
+                world,
+                Vec3::new(-min_x, 0.0, -max_z - (i - first) as f32 * max_height),
+            );
+        } else {
+            b.hide(world);
+        }
+    }
+    Widget(popup).set_frame_size_option(
+        world,
+        Some([
+            -r.border,
+            max_width + r.border,
+            -max_height * rows as f32 - r.border,
+            r.border,
+        ]),
+    );
+    match selected {
+        Some(s) if s >= first && s < first + rows && !accent.is_empty() => {
+            accent.show(world);
+            accent.set_pos(
+                world,
+                Vec3::new(-min_x, 0.0, -max_z - (s - first) as f32 * max_height),
+            );
+        }
+        _ => {
+            if !accent.is_empty() {
+                accent.hide(world);
+            }
+        }
+    }
 }
 
 /// `set(index, fCommand=0)`: records the item and shows its text.
@@ -436,6 +590,10 @@ pub fn show_popup_menu(world: &mut World, np: NodePath) {
         )
     };
     popup.show(world);
+    if data(world, np).readable.is_some() {
+        show_readable_popup(world, np);
+        return;
+    }
     // Make sure it is at the right scale (setScale(self, 1): the popup is a child of the button)
     popup.set_scale(world, Vec3::ONE);
     let b = Widget(np).get_bounds(world, 0);
@@ -506,6 +664,174 @@ pub fn hide_popup_menu(world: &mut World, np: NodePath) {
     };
     popup.hide(world);
     cancel.hide(world);
+    if data(world, np).readable.is_some() {
+        data_mut(world, np).open = false;
+        ignore_keys(world, np);
+    }
+}
+
+/// P10: whether the readable popup of the menu is open.
+pub fn is_popup_open(world: &World, np: NodePath) -> bool {
+    data(world, np).open
+}
+
+/// P10: `showPopupMenu()` of the readable menu: directly below the box, aligned to
+/// its left edge; above when there is no room below; with as many rows as fit when
+/// neither side has room for all.
+fn show_readable_popup(world: &mut World, np: NodePath) {
+    let (popup, cancel, selected, n, h, r) = {
+        let d = data(world, np);
+        (
+            d.popup_menu,
+            d.cancel_frame,
+            d.selected_index.unwrap_or(0),
+            d.items.len(),
+            d.max_height,
+            d.readable.expect("readable"),
+        )
+    };
+    let render2d = world.resource::<crate::globals::Global>().render2d;
+    let b = Widget(np).get_bounds(world, 0);
+    // the box in the screen frame of render2d: z of its lower and upper edge
+    let zb = render2d
+        .get_relative_point(world, np, Vec3::new(0.0, 0.0, b[2]))
+        .z;
+    let zt = render2d
+        .get_relative_point(world, np, Vec3::new(0.0, 0.0, b[3]))
+        .z;
+    let k = ((zt - zb) / (b[3] - b[2])).abs().max(f32::EPSILON);
+    const MARGIN: f32 = 0.03;
+    let space_below = zb - (-1.0 + MARGIN);
+    let space_above = (1.0 - MARGIN) - zt;
+    let full = (n as f32 * h + 2.0 * r.border) * k;
+    let below = full <= space_below || (full > space_above && space_below >= space_above);
+    let space = if below { space_below } else { space_above };
+    let rows = (((space / k - 2.0 * r.border) / h).floor().max(1.0) as usize).min(n);
+    {
+        let d = data_mut(world, np);
+        d.visible_rows = rows;
+        d.first_visible = if selected < rows {
+            0
+        } else {
+            (selected + 1 - rows).min(n - rows)
+        };
+        d.highlighted_index = None;
+        d.open = true;
+    }
+    layout_window(world, np);
+    popup.set_scale(world, Vec3::ONE);
+    let fb = Widget(popup).get_bounds(world, 0);
+    popup.set_x(world, b[0] - fb[0]);
+    if below {
+        popup.set_z(world, b[2] - fb[3]);
+    } else {
+        popup.set_z(world, b[3] - fb[2]);
+    }
+    // restore the colors: the items rest, the current value is tinted
+    let items = data(world, np).item_buttons.clone();
+    for (i, it) in items.iter().enumerate() {
+        if let Some(c) = rest_color(world, np, i) {
+            Widget(*it).set_frame_color(world, &c);
+        }
+    }
+    cancel.show(world);
+    set_to_world_identity(world, cancel, render2d);
+    accept_keys(world, np);
+}
+
+/// P10: Up, Down and Enter while the readable popup is open.
+fn accept_keys(world: &mut World, np: NodePath) {
+    if data(world, np).keys_accepted {
+        return;
+    }
+    data_mut(world, np).keys_accepted = true;
+    let entity = np.entity().expect("menu");
+    for key in [KEY_UP, KEY_DOWN, KEY_ENTER] {
+        let handler: crate::panda::messenger::Handler = Box::new(move |ctx, _| {
+            let np = NodePath::from_entity(entity);
+            if !ctx.world().entities().contains(entity) || !data(ctx.world(), np).open {
+                return;
+            }
+            match key {
+                KEY_UP => move_highlight(ctx.world(), np, -1),
+                KEY_DOWN => move_highlight(ctx.world(), np, 1),
+                _ => select_by_key(ctx, np),
+            }
+        });
+        world
+            .resource_mut::<crate::panda::PandaRuntime>()
+            .messenger
+            .accept(key, handler);
+    }
+}
+
+fn ignore_keys(world: &mut World, np: NodePath) {
+    if !data(world, np).keys_accepted {
+        return;
+    }
+    data_mut(world, np).keys_accepted = false;
+    let m = &mut world.resource_mut::<crate::panda::PandaRuntime>().messenger;
+    for key in [KEY_UP, KEY_DOWN, KEY_ENTER] {
+        m.ignore(key);
+    }
+}
+
+/// P10: moves the highlight of the open readable popup by `delta` items (the first
+/// press without highlight starts at the current value), scrolling the window.
+pub fn move_highlight(world: &mut World, np: NodePath, delta: i32) {
+    let (n, current, selected, first, rows) = {
+        let d = data(world, np);
+        (
+            d.items.len() as i32,
+            d.highlighted_index,
+            d.selected_index.unwrap_or(0),
+            d.first_visible,
+            d.visible_rows,
+        )
+    };
+    if n == 0 {
+        return;
+    }
+    let target = match current {
+        Some(c) => (c as i32 + delta).clamp(0, n - 1) as usize,
+        None => selected,
+    };
+    if let Some(c) = current {
+        let it = data(world, np).item_buttons[c];
+        let fc = rest_color(world, np, c).unwrap_or_default();
+        unhighlight_item(world, np, it, &fc);
+    }
+    if target < first {
+        data_mut(world, np).first_visible = target;
+    } else if target >= first + rows {
+        data_mut(world, np).first_visible = target + 1 - rows;
+    }
+    layout_window(world, np);
+    let it = data(world, np).item_buttons[target];
+    highlight_item(world, np, it, target);
+}
+
+/// P10: Enter or Space: chooses the highlighted item of the open popup.
+fn select_by_key(ctx: &mut Ctx, np: NodePath) {
+    let h = data(ctx.world(), np).highlighted_index;
+    match h {
+        Some(i) => {
+            set_item(ctx, np, i, true);
+            hide_popup_menu(ctx.world(), np);
+        }
+        None => hide_popup_menu(ctx.world(), np),
+    }
+}
+
+/// P10: the wheel over the open readable popup: scrolls the rows by `delta`.
+pub fn scroll_popup(world: &mut World, np: NodePath, delta: i32) {
+    let (n, rows, first) = {
+        let d = data(world, np);
+        (d.items.len(), d.visible_rows, d.first_visible)
+    };
+    let max_first = n.saturating_sub(rows) as i32;
+    data_mut(world, np).first_visible = (first as i32 + delta).clamp(0, max_first) as usize;
+    layout_window(world, np);
 }
 
 /// `_highlightItem(item, index)`: the highlight color, the highlight scale.
