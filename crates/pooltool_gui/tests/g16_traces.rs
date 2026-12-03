@@ -22,6 +22,8 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::prelude::*;
 use common::{Rig, simulated_example};
@@ -37,6 +39,7 @@ use pooltool_gui::globals::Global;
 use pooltool_gui::hud::Hud;
 use pooltool_gui::menu::_datatypes::MenuElement;
 use pooltool_gui::menu::MenuRegistry;
+use pooltool_gui::modes::calculate::SimulationHold;
 use pooltool_gui::modes::cam_load::CamLoadMode;
 use pooltool_gui::modes::cam_save::CamSaveMode;
 use pooltool_gui::modes::datatypes::{Mode, current_mode, get_keymap, with_mgr, with_mode};
@@ -207,6 +210,15 @@ impl Drop for RestoreSettings {
     }
 }
 
+impl Drop for Replay {
+    /// A thread that is still held (a replay that failed early) must not wait for ever.
+    fn drop(&mut self) {
+        if let Some(hold) = &self.hold {
+            hold.0.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
 /// A replay of one trace.
 struct Replay {
     rig: Rig,
@@ -219,6 +231,11 @@ struct Replay {
     stroke_t0: Option<f64>,
     _restore: RestoreSettings,
     viewer: Option<ShotViewer>,
+    /// The scenarios with `sim_delay_frames` hold `run_simulation` back: the gate of the
+    /// simulation thread, closed from the start (see [`Replay::release_simulation`]).
+    hold: Option<SimulationHold>,
+    /// How many frames in a row `run_simulation` existed at their end.
+    simulation_frames: usize,
 }
 
 impl Replay {
@@ -295,6 +312,11 @@ impl Replay {
             .unwrap();
             viewer = Some(v);
         }
+        let hold = (trace.meta["sim_delay_frames"].as_u64().unwrap_or(0) > 0).then(|| {
+            let hold = SimulationHold(Arc::new(AtomicBool::new(true)));
+            rig.ctx().global().register(hold.clone());
+            hold
+        });
         Replay {
             rig,
             trace,
@@ -303,7 +325,26 @@ impl Replay {
             stroke_t0: None,
             _restore: restore,
             viewer,
+            hold,
+            simulation_frames: 0,
         }
+    }
+
+    /// Opens the gate of the simulation thread in the frame where Python's task ends. The
+    /// traces hold `run_simulation` back for `sim_delay_frames` (30) frames of its own
+    /// `task.time`; the task, added in frame 10, is gone at the end of frame 39 in all three
+    /// (`calculate_keys`, `calculate_escape`, `purgatory_calculate`), so the thread is
+    /// released when `sim_delay_frames - 1` frames have ended with the task present.
+    /// Returns whether the thread is free to run.
+    fn release_simulation(&mut self) -> bool {
+        let Some(hold) = &self.hold else {
+            return true;
+        };
+        let delay = self.trace.meta["sim_delay_frames"].as_u64().unwrap() as usize;
+        if self.simulation_frames + 1 >= delay {
+            hold.0.store(false, Ordering::SeqCst);
+        }
+        !hold.0.load(Ordering::SeqCst)
     }
 
     fn ended_by(&self) -> String {
@@ -500,13 +541,18 @@ impl Replay {
             .map(str::to_owned);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.feed(f);
-            if self.rig.has_task("run_simulation") {
+            if self.rig.has_task("run_simulation") && self.release_simulation() {
                 // The simulation of the trace ran in the first poll; a thread needs a
                 // moment.
                 std::thread::sleep(SIMULATION_WAIT);
             }
             self.rig.frames(1);
         }));
+        if self.rig.has_task("run_simulation") {
+            self.simulation_frames += 1;
+        } else {
+            self.simulation_frames = 0;
+        }
         if let Some(exception) = raises {
             // An exception of a task ends the trace in its frame. A panic is the port's
             // exception (the tasks of the modes panic where Python raises).
@@ -1062,6 +1108,23 @@ fn call_shot_eight_matches_o03() {
 #[test]
 fn call_shot_escape_matches_o03() {
     replay("call_shot_escape");
+}
+
+// The three traces that hold the simulation back for 30 frames (`sim_delay_frames`).
+
+#[test]
+fn calculate_keys_matches_o03() {
+    replay("calculate_keys");
+}
+
+#[test]
+fn calculate_escape_matches_o03() {
+    replay("calculate_escape");
+}
+
+#[test]
+fn purgatory_calculate_matches_o03() {
+    replay("purgatory_calculate");
 }
 
 #[test]

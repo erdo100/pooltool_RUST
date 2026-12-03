@@ -13,7 +13,8 @@
 //!   spelling that `general.yaml` uses, and the defaults of the settings it states;
 //! * `docs/parity-status.md` names the test file of every package of the core.
 //!
-//! * no `PREWORK(X03)` marker is left in the documentation;
+//! * no prework marker (the word `PREWORK` and an opening parenthesis) is left in the
+//!   documentation or in the Rust sources of the workspace;
 //! * the options of `run-pooltool` in `docs/building.md` are those of its `main.rs`;
 //! * `docs/parity-status.md` names the test file of every package of the GUI.
 
@@ -380,17 +381,41 @@ fn parity_page_names_every_gui_test_file() {
     );
 }
 
+/// The Rust files below `dir` (repo-relative), as (path, text).
+fn rust_files(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let rel = path
+                .strip_prefix(repo().join("crates"))
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// A package that has to be written before the packages it needs are merged leaves a
+/// marker (the word and an opening parenthesis with the package name) where it waits.
+/// None is left in the documentation or in the Rust sources. The marker is spelled in two
+/// pieces here so that this file does not contain it.
 #[test]
 fn no_prework_markers_remain() {
+    let marker = concat!("PREWORK", "(");
+    let mut files = doc_files();
+    rust_files(&repo().join("crates"), &mut files);
     let mut found = Vec::new();
-    for (file, text) in doc_files() {
+    for (file, text) in files {
         for (i, line) in text.lines().enumerate() {
-            if line.contains("PREWORK(X03)") {
+            if line.contains(marker) {
                 found.push(format!("{file}:{}", i + 1));
             }
         }
     }
-    assert!(found.is_empty(), "PREWORK markers left: {found:?}");
+    assert!(found.is_empty(), "prework markers left: {found:?}");
 }
 
 /// The options `run_pooltool/src/main.rs` accepts are the ones `docs/building.md` names.

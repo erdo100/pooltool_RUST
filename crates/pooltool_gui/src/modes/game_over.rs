@@ -75,11 +75,11 @@ pub struct GameSummary {
 
 /// `Global.game` as far as this mode needs it.
 ///
-/// PREWORK(G12): needs G16 (and G11): `Box<dyn Ruleset>` is not `Send + Sync`,
-/// so it cannot be a slot of `Global` as it is; the real agent reads whatever
-/// slot G16 registers for the game (`game.base().shot_info()` for the winner,
-/// `game.base().players` and `game.base().score.get(name)` for the points) and
-/// builds the summary from it. Until then the summary is a slot of its own.
+/// `Box<dyn Ruleset>` is not `Send + Sync`, so it cannot be a slot of `Global`; the
+/// ruleset lives in `animate` (`with_game`). The game's wrapper of this mode
+/// (`animate::GameOverWithSummary`) builds the summary from it when the mode is entered
+/// (`animate::game_summary`: `shot_info.winner`, `players` and `score.get(name)`) and
+/// registers it as the slot this function reads.
 pub fn read_game(ctx: &mut Ctx) -> GameSummary {
     ctx.global()
         .get::<GameSummary>()

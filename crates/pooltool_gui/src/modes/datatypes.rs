@@ -22,8 +22,8 @@
 //! A nested call that reaches the mode that is currently running (Q-GU12:
 //! `ShotMode.exit` changes into `game_over` while `change_mode(aim)` is in
 //! progress) finds its slot empty; the state changes are made, the call into
-//! the mode is skipped. PREWORK(G12): the real agent checks this against the
-//! trace `game_over` of package O03 when G15 lands.
+//! the mode is skipped. The trace `game_over` of O03 (`tests/g16_traces.rs`,
+//! `game_over_matches_o03`) replays exactly this sequence.
 //!
 //! ## The keymap
 //!
@@ -226,9 +226,8 @@ pub trait BaseMode: Send + Sync {
 }
 
 /// Builds a mode (the Python class in `all_modes`). The scene a mode works on
-/// is reached through the `Global` slots, not passed in.
-/// PREWORK(G12): needs G11: `BaseMode.__init__(scene)`; the modes of G12 need
-/// no scene, the real agent adds it to the factories that do.
+/// is reached through the `Global` slots (`Global.visual` is the slot of the
+/// scene controller), not passed in as `BaseMode.__init__(scene)` does.
 pub type ModeFactory = fn(&mut Ctx) -> Box<dyn BaseMode>;
 
 /// `ModeManager`: which mode is running and which was before. Register it with

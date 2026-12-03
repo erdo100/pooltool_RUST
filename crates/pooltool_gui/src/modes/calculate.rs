@@ -15,10 +15,12 @@
 //! * **`run_simulation` ends in the frame after the thread finished**, not on the thread,
 //!   so `tasks.has("run_simulation")` flips one frame later than in Python, where the
 //!   thread removes the task at once. The real duration depends on the machine anyway
-//!   (`sim_delay_frames` in the traces).
+//!   (`sim_delay_frames` in the traces: a replay closes a [`SimulationHold`] and opens it
+//!   in the frame where the trace's simulation ends).
 //! * **The simulation panics** (`expect`) where Python raises out of the task.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pooltool::evolution::engine::SimulationEngine;
@@ -111,6 +113,13 @@ pub fn calculate_view_step(
 
 /// Name of the task that stands for the thread of the simulation.
 pub const SIMULATION_TASK: &str = "run_simulation";
+
+/// The slot of `Global` that holds the simulation thread back while it is `true`. The game
+/// never registers it; a replay of a trace with `sim_delay_frames` does, because the
+/// duration of a real simulation depends on the machine and the trace's does not (Python
+/// holds `run_simulation` back for that many frames).
+#[derive(Debug, Clone, Default)]
+pub struct SimulationHold(pub Arc<AtomicBool>);
 
 /// `CalculateMode.run_simulation(system)`: the simulation of one system, with the engine
 /// the gameplay settings ask for.
@@ -226,10 +235,21 @@ impl BaseMode for CalculateMode {
                 scene.multisystem.active().expect("active system").clone(),
             )
         });
+        let hold = ctx
+            .global()
+            .get::<SimulationHold>()
+            .map(|hold| Arc::clone(&hold.0));
         tasks::add_threaded(
             ctx,
             SIMULATION_TASK,
-            move || run_simulation(system).expect("run_simulation"),
+            move || {
+                if let Some(hold) = hold {
+                    while hold.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                run_simulation(system).expect("run_simulation")
+            },
             move |ctx, simulated| {
                 // A scene that was closed meanwhile has nobody to give the result to.
                 let _ = ctx.slot_scope::<SceneController, _>(|_, scene| {

@@ -753,7 +753,19 @@ pub fn build_app(config: ShowBaseConfig) -> App {
     ))
     .insert_resource(SimplePbrSettings::default())
     .insert_resource(ConfigResource(config));
+    install_startup_tasks(app.world_mut());
     app
+}
+
+/// What Panda's `ShowBase` has running before any pooltool code does: the tasks of the
+/// widgets (`PGTop` and the mouse watcher: `pgMouse`, `pgSync`). Without them the HUD,
+/// the overlays and every widget outside a menu are dead, and the first menu used to
+/// install them (`BaseMenu::new`, which still calls [`mouse::install`], so the second
+/// call is the no-op it is documented to be).
+///
+/// [`mouse::install`]: crate::panda::directgui::mouse::install
+pub fn install_startup_tasks(world: &mut World) {
+    crate::panda::directgui::mouse::install(world);
 }
 
 /// The startup system of `run-pooltool`: `Game(config)`.
