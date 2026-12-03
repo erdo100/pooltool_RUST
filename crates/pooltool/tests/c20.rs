@@ -3,8 +3,9 @@
 //! ball_off_table}.rs`).
 //!
 //! * the oracle's tables under `unit/detect/` (every case, tolerance class
-//!   `Unit`: one detector time; the quartic goes through the bit-exact
-//!   `ptmath::roots`),
+//!   `Iter`: one detector time is a polynomial root, and off the reference
+//!   platform a root near a double root moves by far more than an ulp when a
+//!   coefficient moves by one),
 //! * the upstream pytest files `test_ball_cushion.py`, `test_ball_pocket.py`
 //!   and `test_ball_off_table.py`, case by case, with the same names in
 //!   snake_case. The tests that run a whole simulation (`simulate`,
@@ -124,8 +125,9 @@ fn rvw_of(v: &J) -> [[f64; 3]; 3] {
     fixtures::mat3(v)
 }
 
+/// A detector time is the root of a polynomial: class `Iter` (CONTRACT.md 5.6).
 fn same_time(actual: f64, expected: &J, what: &str) -> Check {
-    check_slice(&[actual], &[f(expected)], Tol::Unit, what)
+    check_slice(&[actual], &[f(expected)], Tol::Iter, what)
 }
 
 /// `{"event_type", "time", "ids"}` of the oracle (`dump_event_brief`).

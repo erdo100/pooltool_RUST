@@ -30,7 +30,8 @@ use pooltool::physics::resolve::ball_cushion::mathavan_2010::{
 };
 use pooltool::physics::resolve::models::{BallCCushionModel, BallLCushionModel};
 use pooltool::testkit::fixtures::{
-    Case, Value, check_outcome, f64_of, f64s, i64_of, load_table, mat3, run_table, str_of,
+    Case, Value, agrees_given_sensitivity, check_outcome, f64_of, f64s, i64_of, load_table, mat3,
+    run_table, str_of,
 };
 use pooltool::testkit::tol::Tol;
 
@@ -96,10 +97,36 @@ fn tuple6(t: &(f64, f64, f64, f64, f64, f64)) -> [f64; 6] {
     [t.0, t.1, t.2, t.3, t.4, t.5]
 }
 
+/// The flattened expected outputs of a list-valued case.
+fn expected_list(out: &Value) -> Vec<f64> {
+    if out.is_array() {
+        f64s(out)
+    } else {
+        vec![f64_of(out)]
+    }
+}
+
+/// Mathavan's loops sit on thresholds (the crossing test of the compression
+/// phase and its binary refinement), and the slip angle flips discontinuously
+/// when the slip speed passes zero: a one-ulp change of an input moves the
+/// result by up to a step of the integration. Off the reference platform a
+/// mismatch is therefore accepted when the case shows that spread itself
+/// (`agrees_given_sensitivity`, CONTRACT.md 5.6); on it nothing is accepted.
 fn list_table<const N: usize>(rel: &str, tol: Tol, call: impl Fn(&Value) -> Result<[f64; N]>) {
     let t = load_table(rel);
     run_table(&t, |case: &Case| {
-        check_outcome(case, call(&case.input), |v, out| check_list(v, out, tol))
+        check_outcome(case, call(&case.input), |v, out| {
+            let plain = check_list(v, out, tol);
+            if plain.is_ok() || tol != Tol::Iter {
+                return plain;
+            }
+            let run = |i: &Value| call(i).ok().map(|a| a.to_vec());
+            if agrees_given_sensitivity(&case.input, v, &expected_list(out), &run) {
+                Ok(())
+            } else {
+                plain
+            }
+        })
     });
 }
 
@@ -392,30 +419,51 @@ fn cushion_table(rel: &str, circular: bool) {
         let i = &row["in"];
         let table = tables.get(str_of(&i["table"]));
         let cushion_id = str_of(&i["cushion"]);
-        let mut ball = ball_of(&i["ball"]);
-        let outcome: Result<()> = if circular {
-            let seg = &table.cushion_segments.circular[cushion_id];
-            Mathavan2010Circular::new(max_steps, delta_p).solve(&mut ball, seg)
-        } else {
-            let seg = &table.cushion_segments.linear[cushion_id];
-            Mathavan2010Linear::new(max_steps, delta_p).solve(&mut ball, seg)
+        let run_solve = |i: &Value| -> Result<Ball> {
+            let mut ball = ball_of(&i["ball"]);
+            if circular {
+                let seg = &table.cushion_segments.circular[cushion_id];
+                Mathavan2010Circular::new(max_steps, delta_p).solve(&mut ball, seg)?;
+            } else {
+                let seg = &table.cushion_segments.linear[cushion_id];
+                Mathavan2010Linear::new(max_steps, delta_p).solve(&mut ball, seg)?;
+            }
+            Ok(ball)
         };
+        let outcome: Result<Ball> = run_solve(i);
         let solve = &row["solve"];
         let verdict: std::result::Result<(), String> =
             match (outcome, solve.get("out"), solve.get("error")) {
-                (Ok(()), Some(out), None) => {
+                (Ok(ball), Some(out), None) => {
                     let pair = out.as_array().unwrap();
                     if str_of(&pair[0]["id"]) != ball.id {
                         Err("ball id".to_string())
                     } else if str_of(&pair[1]["id"]) != cushion_id {
                         Err("cushion id".to_string())
                     } else {
-                        check_ball_state(&ball, &pair[0]["state"], Tol::Iter)
+                        check_ball_state(&ball, &pair[0]["state"], Tol::Iter).or_else(|m| {
+                            let want: Vec<f64> = mat3(&pair[0]["state"]["rvw"])
+                                .iter()
+                                .flatten()
+                                .copied()
+                                .collect();
+                            let got: Vec<f64> = ball.state.rvw.iter().flatten().copied().collect();
+                            let run = |i: &Value| {
+                                run_solve(i)
+                                    .ok()
+                                    .map(|b| b.state.rvw.iter().flatten().copied().collect())
+                            };
+                            if agrees_given_sensitivity(i, &got, &want, &run) {
+                                Ok(())
+                            } else {
+                                Err(m)
+                            }
+                        })
                     }
                 }
                 (Err(e), None, Some(name)) if e.python_name() == name.as_str().unwrap() => Ok(()),
                 (Err(e), _, _) => Err(format!("raised {} ({e})", e.python_name())),
-                (Ok(()), _, _) => Err("returned, expected an error".to_string()),
+                (Ok(_), _, _) => Err("returned, expected an error".to_string()),
             };
         if let Err(m) = verdict {
             failures.push(format!("  case {index}: {m}"));
@@ -470,8 +518,7 @@ fn fixture_circular_cushion_300_steps_delta_p_0p005() {
 // fixtures/c16/edge_cases.json
 // ---------------------------------------------------------------------------
 
-fn solve_mathavan_case(tables: &mut Tables, a: &Value) -> Result<Ball> {
-    let table = tables.get(str_of(&a["table"]));
+fn solve_mathavan_case(table: &Table, a: &Value) -> Result<Ball> {
     let cushion_id = str_of(&a["cushion"]);
     let mut ball = ball_of(&a["ball"]);
     let max_steps = max_steps_of(a);
@@ -505,6 +552,126 @@ fn edge_tol(fn_name: &str) -> Tol {
     }
 }
 
+/// The function `fn_name` of `model.py` on the arguments `a` of an edge case.
+fn edge_values(fn_name: &str, a: &Value) -> Result<Vec<f64>> {
+    match fn_name {
+        "get_sin_and_cos_theta" => {
+            get_sin_and_cos_theta(g(a, "h"), g(a, "R")).map(|(s, c)| vec![s, c])
+        }
+        "calculate_slip_speeds_and_angles" => {
+            let (p, q, r, s) = calculate_slip_speeds_and_angles(
+                g(a, "R"),
+                g(a, "sin_theta"),
+                g(a, "cos_theta"),
+                g(a, "vx"),
+                g(a, "vy"),
+                g(a, "omega_x"),
+                g(a, "omega_y"),
+                g(a, "omega_z"),
+            );
+            Ok(vec![p, q, r, s])
+        }
+        "update_velocity" => update_velocity(
+            g(a, "M"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "sin_theta"),
+            g(a, "cos_theta"),
+            g(a, "vx"),
+            g(a, "vy"),
+            g(a, "slip_angle"),
+            g(a, "slip_angle_prime"),
+            g(a, "delta_p"),
+        )
+        .map(|(x, y)| vec![x, y]),
+        "update_angular_velocity" => update_angular_velocity(
+            g(a, "M"),
+            g(a, "R"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "sin_theta"),
+            g(a, "cos_theta"),
+            g(a, "omega_x"),
+            g(a, "omega_y"),
+            g(a, "omega_z"),
+            g(a, "slip_angle"),
+            g(a, "slip_angle_prime"),
+            g(a, "delta_p"),
+        )
+        .map(|(x, y, z)| vec![x, y, z]),
+        "calculate_work_done" => Ok(vec![calculate_work_done(
+            g(a, "vy"),
+            g(a, "cos_theta"),
+            g(a, "delta_p"),
+        )]),
+        "compression_phase" => compression_phase(
+            g(a, "M"),
+            g(a, "R"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "sin_theta"),
+            g(a, "cos_theta"),
+            g(a, "vx"),
+            g(a, "vy"),
+            g(a, "omega_x"),
+            g(a, "omega_y"),
+            g(a, "omega_z"),
+            max_steps_of(a),
+            delta_p_of(a),
+        )
+        .map(|t| tuple6(&t).to_vec()),
+        "restitution_phase" => restitution_phase(
+            g(a, "M"),
+            g(a, "R"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "sin_theta"),
+            g(a, "cos_theta"),
+            g(a, "vx"),
+            g(a, "vy"),
+            g(a, "omega_x"),
+            g(a, "omega_y"),
+            g(a, "omega_z"),
+            g(a, "target_work_rebound"),
+            max_steps_of(a),
+            delta_p_of(a),
+        )
+        .map(|t| tuple5(&t).to_vec()),
+        "solve" => solve(
+            g(a, "M"),
+            g(a, "R"),
+            g(a, "h"),
+            g(a, "ee"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "vx"),
+            g(a, "vy"),
+            g(a, "omega_x"),
+            g(a, "omega_y"),
+            g(a, "omega_z"),
+            max_steps_of(a),
+            delta_p_of(a),
+        )
+        .map(|t| tuple5(&t).to_vec()),
+        "solve_paper" => solve_paper(
+            g(a, "M"),
+            g(a, "R"),
+            g(a, "h"),
+            g(a, "ee"),
+            g(a, "mu_s"),
+            g(a, "mu_w"),
+            g(a, "v0"),
+            g(a, "alpha"),
+            g(a, "omega0S"),
+            g(a, "omega0T"),
+            max_steps_of(a),
+            delta_p_of(a),
+        )
+        .map(|t| tuple5(&t).to_vec()),
+        other => panic!("unknown function {other}"),
+    }
+}
+
 #[test]
 fn edge_cases() {
     let t = load_table("c16/edge_cases.json");
@@ -516,131 +683,45 @@ fn edge_cases() {
         *counts.entry(fn_name.clone()).or_default() += 1;
         let tol = edge_tol(&fn_name);
         if fn_name == "solve_mathavan" {
-            let outcome = solve_mathavan_case(&mut tables, a);
+            let table = tables.get(str_of(&a["table"]));
+            let outcome = solve_mathavan_case(table, a);
             return check_outcome(case, outcome, |ball, out| {
                 if ball.id != str_of(&out["id"]) {
                     return Err("ball id".to_string());
                 }
-                check_ball_state(ball, &out["state"], tol)
+                check_ball_state(ball, &out["state"], tol).or_else(|m| {
+                    let want: Vec<f64> = mat3(&out["state"]["rvw"])
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let got: Vec<f64> = ball.state.rvw.iter().flatten().copied().collect();
+                    let run = |args: &Value| {
+                        solve_mathavan_case(table, args)
+                            .ok()
+                            .map(|b| b.state.rvw.iter().flatten().copied().collect())
+                    };
+                    if agrees_given_sensitivity(a, &got, &want, &run) {
+                        Ok(())
+                    } else {
+                        Err(m)
+                    }
+                })
             });
         }
-        let values: Result<Vec<f64>> = match fn_name.as_str() {
-            "get_sin_and_cos_theta" => {
-                get_sin_and_cos_theta(g(a, "h"), g(a, "R")).map(|(s, c)| vec![s, c])
+        let values = edge_values(&fn_name, a);
+        check_outcome(case, values, |v, out| {
+            let plain = check_list(v, out, tol);
+            if plain.is_ok() || tol != Tol::Iter {
+                return plain;
             }
-            "calculate_slip_speeds_and_angles" => {
-                let (p, q, r, s) = calculate_slip_speeds_and_angles(
-                    g(a, "R"),
-                    g(a, "sin_theta"),
-                    g(a, "cos_theta"),
-                    g(a, "vx"),
-                    g(a, "vy"),
-                    g(a, "omega_x"),
-                    g(a, "omega_y"),
-                    g(a, "omega_z"),
-                );
-                Ok(vec![p, q, r, s])
+            let run = |args: &Value| edge_values(&fn_name, args).ok();
+            if agrees_given_sensitivity(a, v, &expected_list(out), &run) {
+                Ok(())
+            } else {
+                plain
             }
-            "update_velocity" => update_velocity(
-                g(a, "M"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "sin_theta"),
-                g(a, "cos_theta"),
-                g(a, "vx"),
-                g(a, "vy"),
-                g(a, "slip_angle"),
-                g(a, "slip_angle_prime"),
-                g(a, "delta_p"),
-            )
-            .map(|(x, y)| vec![x, y]),
-            "update_angular_velocity" => update_angular_velocity(
-                g(a, "M"),
-                g(a, "R"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "sin_theta"),
-                g(a, "cos_theta"),
-                g(a, "omega_x"),
-                g(a, "omega_y"),
-                g(a, "omega_z"),
-                g(a, "slip_angle"),
-                g(a, "slip_angle_prime"),
-                g(a, "delta_p"),
-            )
-            .map(|(x, y, z)| vec![x, y, z]),
-            "calculate_work_done" => Ok(vec![calculate_work_done(
-                g(a, "vy"),
-                g(a, "cos_theta"),
-                g(a, "delta_p"),
-            )]),
-            "compression_phase" => compression_phase(
-                g(a, "M"),
-                g(a, "R"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "sin_theta"),
-                g(a, "cos_theta"),
-                g(a, "vx"),
-                g(a, "vy"),
-                g(a, "omega_x"),
-                g(a, "omega_y"),
-                g(a, "omega_z"),
-                max_steps_of(a),
-                delta_p_of(a),
-            )
-            .map(|t| tuple6(&t).to_vec()),
-            "restitution_phase" => restitution_phase(
-                g(a, "M"),
-                g(a, "R"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "sin_theta"),
-                g(a, "cos_theta"),
-                g(a, "vx"),
-                g(a, "vy"),
-                g(a, "omega_x"),
-                g(a, "omega_y"),
-                g(a, "omega_z"),
-                g(a, "target_work_rebound"),
-                max_steps_of(a),
-                delta_p_of(a),
-            )
-            .map(|t| tuple5(&t).to_vec()),
-            "solve" => solve(
-                g(a, "M"),
-                g(a, "R"),
-                g(a, "h"),
-                g(a, "ee"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "vx"),
-                g(a, "vy"),
-                g(a, "omega_x"),
-                g(a, "omega_y"),
-                g(a, "omega_z"),
-                max_steps_of(a),
-                delta_p_of(a),
-            )
-            .map(|t| tuple5(&t).to_vec()),
-            "solve_paper" => solve_paper(
-                g(a, "M"),
-                g(a, "R"),
-                g(a, "h"),
-                g(a, "ee"),
-                g(a, "mu_s"),
-                g(a, "mu_w"),
-                g(a, "v0"),
-                g(a, "alpha"),
-                g(a, "omega0S"),
-                g(a, "omega0T"),
-                max_steps_of(a),
-                delta_p_of(a),
-            )
-            .map(|t| tuple5(&t).to_vec()),
-            other => panic!("unknown function {other}"),
-        };
-        check_outcome(case, values, |v, out| check_list(v, out, tol))
+        })
     });
     // Every function of model.py is exercised by the edge cases.
     for name in [

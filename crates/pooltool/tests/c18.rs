@@ -52,7 +52,7 @@ use pooltool::serialize::{
 };
 use pooltool::system::datatypes::{_convert_balls, MultiSystem, System};
 use pooltool::testkit::fixtures::{self, Case, load_json, load_table};
-use pooltool::testkit::tol::Tol;
+use pooltool::testkit::tol::{REFERENCE_PLATFORM, Tol, check_value_trees};
 use serde_json::Value as J;
 
 // ---------------------------------------------------------------------------
@@ -753,15 +753,44 @@ fn system_example_matches_the_oracle_files() {
             std::fs::read(fixture_systems_dir().join(format!("example_unsimulated.{ext}")))
                 .unwrap();
         let written = file_bytes(&system, ext);
-        assert!(
-            written == expected,
-            "{ext}: {}",
-            first_diff(&written, &expected)
-        );
+        if REFERENCE_PLATFORM {
+            assert!(
+                written == expected,
+                "{ext}: {}",
+                first_diff(&written, &expected)
+            );
+        } else {
+            // The table geometry of the example goes through `sin`/`cos`: off
+            // the reference platform the files agree node by node, floats
+            // within `Chain` (CONTRACT.md 5.6).
+            let written_path = tmp_path(ext);
+            let expected_path = tmp_path(ext);
+            std::fs::write(&written_path, &written).unwrap();
+            std::fs::write(&expected_path, &expected).unwrap();
+            let result = check_value_trees(
+                &raw_value(&written_path),
+                &raw_value(&expected_path),
+                Tol::Chain,
+                ext,
+            );
+            let _ = std::fs::remove_file(&written_path);
+            let _ = std::fs::remove_file(&expected_path);
+            result.unwrap();
+        }
     }
     // ... and the file reads back to the same system.
     let loaded = load_example_fixture("example_unsimulated.json");
-    assert_eq!(loaded, system);
+    if REFERENCE_PLATFORM {
+        assert_eq!(loaded, system);
+    } else {
+        check_value_trees(
+            &loaded.unstructure(SerializeFormat::JSON),
+            &system.unstructure(SerializeFormat::JSON),
+            Tol::Chain,
+            "system",
+        )
+        .unwrap();
+    }
     assert!(!system.simulated());
     assert!(!system.continuized());
 }

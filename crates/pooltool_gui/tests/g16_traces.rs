@@ -953,6 +953,12 @@ fn replay(name: &str) {
 
 /// [`replay`] of the first `frames` frames of the trace.
 fn replay_until(name: &str, frames: usize) {
+    // The random streams of the core are process-global and a replay seeds
+    // them before it builds its game: two replays at the same time would
+    // draw each other's racks (`call_shot_eight` failed that way when the
+    // test threads overlapped). Replays run one at a time.
+    static REPLAY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = REPLAY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut replay = Replay::new(name);
     replay.trace.frames.truncate(frames);
     let bad = replay.run();

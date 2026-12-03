@@ -1,7 +1,8 @@
 //! Tests of work package C19: ball-ball, ball-table and stick-ball detection
 //! (`evolution/event_based/detect/{ball_ball, ball_table, stick_ball}`).
 //!
-//! * Fixtures of the oracle, every case, class `Unit` (one detector time) or
+//! * Fixtures of the oracle, every case, class `Iter` (one detector time: a
+//!   polynomial root), `Unit` (selecting a root) or
 //!   `Exact` (event types, ids): `unit/detect/get_smallest_approaching_root`,
 //!   `get_smallest_approaching_root_realistic`, `ball_ball_collision_time`,
 //!   `ball_ball_collision_time_2d`, `ball_table_collision_time`, and the system
@@ -165,12 +166,15 @@ fn check_brief(event: &Event, out: &J) -> std::result::Result<(), String> {
             event.ids()
         ));
     }
-    check_slice(&[event.time], &[f(&out["time"])], Tol::Unit, "time")
+    check_slice(&[event.time], &[f(&out["time"])], Tol::Iter, "time")
 }
 
+/// A detector time is the root of a quartic or quadratic polynomial: class
+/// `Iter` (a root near a double root moves by far more than an ulp when the
+/// coefficients move by one, CONTRACT.md 5.6).
 fn check_f64_out(case: &Case, actual: Result<f64>) -> std::result::Result<(), String> {
     fixtures::check_outcome(case, actual, |t, out| {
-        check_slice(&[*t], &[f(out)], Tol::Unit, "time")
+        check_slice(&[*t], &[f(out)], Tol::Iter, "time")
     })
 }
 

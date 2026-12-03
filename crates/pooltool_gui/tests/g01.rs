@@ -1409,8 +1409,50 @@ fn the_default_window_is_1400_by_875() {
     assert_eq!(g.win.title, "pooltool");
 }
 
+/// The frame system ticks the limiter once per update: on a simulated clock the
+/// rate is exact on every platform.
 #[test]
 fn frame_limiter_holds_45_and_5_fps_through_the_frame_system() {
+    for (fps, frames) in [(45.0_f64, 30usize), (5.0, 6)] {
+        let mut app = App::new();
+        app.add_plugins(PandaRuntimePlugin);
+        {
+            let mut rt = app.world_mut().resource_mut::<PandaRuntime>();
+            let clock = rt.task_mgr.clock_mut();
+            *clock = Clock::manual();
+            clock.set_mode(ClockMode::Limited);
+            clock.set_frame_rate(fps);
+        }
+        app.update();
+        let start = app
+            .world_mut()
+            .resource_mut::<PandaRuntime>()
+            .task_mgr
+            .clock_mut()
+            .real_time();
+        for _ in 0..frames {
+            app.update();
+        }
+        let end = app
+            .world_mut()
+            .resource_mut::<PandaRuntime>()
+            .task_mgr
+            .clock_mut()
+            .real_time();
+        let measured = frames as f64 / (end - start);
+        assert!(
+            (measured - fps).abs() <= 1e-9 * fps,
+            "{fps} fps requested, {measured:.6} simulated"
+        );
+    }
+}
+
+/// The same against the system clock: held within 10 % on the reference
+/// platform; on another platform a shared CI runner can wake up late, so the
+/// test only demands that the limiter is not faster than requested
+/// (CONTRACT.md 5.6, timing tests).
+#[test]
+fn frame_limiter_sleeps_in_real_time_through_the_frame_system() {
     for (fps, frames) in [(45.0_f64, 30usize), (5.0, 6)] {
         let mut app = App::new();
         app.add_plugins(PandaRuntimePlugin);
@@ -1426,10 +1468,17 @@ fn frame_limiter_holds_45_and_5_fps_through_the_frame_system() {
             app.update();
         }
         let measured = frames as f64 / start.elapsed().as_secs_f64();
-        assert!(
-            (measured - fps).abs() <= 0.1 * fps,
-            "{fps} fps requested, {measured:.2} measured"
-        );
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            assert!(
+                (measured - fps).abs() <= 0.1 * fps,
+                "{fps} fps requested, {measured:.2} measured"
+            );
+        } else {
+            assert!(
+                measured <= 1.1 * fps,
+                "{fps} fps requested, {measured:.2} measured (too fast)"
+            );
+        }
     }
 }
 

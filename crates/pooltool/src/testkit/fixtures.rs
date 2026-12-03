@@ -84,23 +84,39 @@ pub fn load_table(rel: &str) -> Table {
 /// Run `check` on every case and fail with a summary of the first mismatches.
 /// `check` returns `Err(message)` for a mismatch.
 #[track_caller]
-pub fn run_table(table: &Table, mut check: impl FnMut(&Case) -> Result<(), String>) {
+pub fn run_table(table: &Table, check: impl FnMut(&Case) -> Result<(), String>) {
+    if let Some(msg) = table_failures(table, check) {
+        panic!("{msg}");
+    }
+}
+
+/// Like [`run_table`], but returns the failure report instead of panicking, for
+/// tests that run several tables and report them together.
+pub fn table_failures(
+    table: &Table,
+    mut check: impl FnMut(&Case) -> Result<(), String>,
+) -> Option<String> {
     let mut failures = Vec::new();
     for case in &table.cases {
         if let Err(msg) = check(case) {
             failures.push(format!("  case {}: {msg}", case.index));
         }
     }
-    if !failures.is_empty() {
-        let n = failures.len();
-        failures.truncate(10);
-        panic!(
-            "{}: {n} of {} cases failed\n{}",
-            table.name,
-            table.cases.len(),
-            failures.join("\n")
-        );
+    if failures.is_empty() {
+        return None;
     }
+    let n = failures.len();
+    failures.truncate(10);
+    Some(format!(
+        "{}: {n} of {} cases failed
+{}",
+        table.name,
+        table.cases.len(),
+        failures.join(
+            "
+"
+        )
+    ))
 }
 
 /// Compare an outcome with a case: `Ok` must match `"out"` via `check_out`,
@@ -240,4 +256,112 @@ fn parse_npy(bytes: &[u8], p: &Path) -> (Vec<usize>, Vec<f64>) {
     let expected: usize = shape.iter().product::<usize>() * if complex { 2 } else { 1 };
     assert_eq!(values.len(), expected, "{}: data length", p.display());
     (shape, values)
+}
+
+// ---------------------------------------------------------------------------
+// Sensitivity witness (CONTRACT.md 5.6, "chaotic cases")
+// ---------------------------------------------------------------------------
+
+/// The factor by which a platform difference may exceed the spread that the
+/// case itself shows under ulp perturbations of its inputs.
+pub const SENSITIVITY_FACTOR: f64 = 4.0;
+
+/// The ulp steps applied to one float of the input at a time.
+const SENSITIVITY_STEPS: [i32; 4] = [-2, -1, 1, 2];
+
+fn count_float_leaves(v: &Value) -> usize {
+    match v {
+        Value::Number(n) => usize::from(n.is_f64()),
+        Value::Array(a) => a.iter().map(count_float_leaves).sum(),
+        Value::Object(o) => o.values().map(count_float_leaves).sum(),
+        _ => 0,
+    }
+}
+
+fn nudge(x: f64, steps: i32) -> f64 {
+    let mut y = x;
+    for _ in 0..steps.abs() {
+        y = if steps > 0 {
+            y.next_up()
+        } else {
+            y.next_down()
+        };
+    }
+    y
+}
+
+/// A copy of `v` in which the `leaf`-th float (depth first) moved by `steps` ulp.
+fn nudged_leaf(v: &Value, leaf: usize, steps: i32, seen: &mut usize) -> Value {
+    match v {
+        Value::Number(n) if n.is_f64() => {
+            let here = *seen;
+            *seen += 1;
+            if here == leaf {
+                let x = nudge(n.as_f64().unwrap(), steps);
+                serde_json::Number::from_f64(x)
+                    .map(Value::Number)
+                    .unwrap_or_else(|| v.clone())
+            } else {
+                v.clone()
+            }
+        }
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|x| nudged_leaf(x, leaf, steps, seen))
+                .collect(),
+        ),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), nudged_leaf(x, leaf, steps, seen)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
+/// Whether a platform difference of a *sensitive* case is expected, for a
+/// case whose kernel sits on a threshold or amplifies rounding (Mathavan's
+/// Euler loop with its crossing tests, CONTRACT.md 5.6).
+///
+/// Never true on the reference platform. Elsewhere: `run` recomputes the case
+/// from its input document; every float of the input is moved by one and two
+/// ulp in both directions, one at a time, and the largest change of each
+/// output relative to `max(1, |output|)` is the sensitivity `r` of the case
+/// (the outputs of such a case move together: one integration step more or
+/// less changes every one of them). The case answers differently to a one-ulp
+/// change of its input, so it may answer differently to a one-ulp change
+/// inside a platform math function: every output must be within
+/// [`Tol::Iter`](super::tol::Tol::Iter) of the expected value or within
+/// `SENSITIVITY_FACTOR * r * max(1, |expected|)`. A case that is not sensitive has `r` of rounding size
+/// and is held to `Iter`. `run` returns the flattened outputs, or `None` when
+/// the call raised.
+pub fn agrees_given_sensitivity(
+    input: &Value,
+    actual: &[f64],
+    expected: &[f64],
+    run: &dyn Fn(&Value) -> Option<Vec<f64>>,
+) -> bool {
+    use super::tol::{REFERENCE_PLATFORM, Tol};
+    if REFERENCE_PLATFORM || actual.len() != expected.len() {
+        return false;
+    }
+    let mut r = 0.0_f64;
+    for leaf in 0..count_float_leaves(input) {
+        for steps in SENSITIVITY_STEPS {
+            let moved = nudged_leaf(input, leaf, steps, &mut 0);
+            if let Some(out) = run(&moved)
+                && out.len() == actual.len()
+            {
+                for (o, a) in out.iter().zip(actual) {
+                    let d = (o - a).abs() / a.abs().max(1.0);
+                    if d.is_finite() && d > r {
+                        r = d;
+                    }
+                }
+            }
+        }
+    }
+    actual.iter().zip(expected).all(|(a, e)| {
+        Tol::Iter.accepts(*a, *e) || (a - e).abs() <= SENSITIVITY_FACTOR * r * e.abs().max(1.0)
+    })
 }
