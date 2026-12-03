@@ -813,6 +813,9 @@ mod game {
 
     /// The rack the oracle's game started with (`ScreenSpec::rack`), for [`install_rack`].
     static RACK: OnceLock<SceneSpec> = OnceLock::new();
+    /// The system the oracle's game held at the screen (`ScreenSpec::scene`), for
+    /// [`patch_system`].
+    static SYSTEM_AT_SCREEN: OnceLock<SceneSpec> = OnceLock::new();
     /// The shots the oracle took (`ScreenSpec::shots`), for [`prepare_first_shot`] and
     /// [`prepare_second_shot`].
     static SHOTS: OnceLock<Vec<OracleShot>> = OnceLock::new();
@@ -843,6 +846,29 @@ mod game {
             let system = multisystem.active_mut().expect("the active system");
             apply_oracle_scene(system.balls.values_mut().collect(), rack)
                 .expect("the oracle's rack");
+        });
+    }
+
+    /// The balls of the scene as the oracle's game held them when it took the screen,
+    /// after the aim mode started (the scene's own copy of the balls, which the modes
+    /// read; in Python it is the system's ball itself): the nodes of the balls stay where
+    /// `Game._enter_game` put them, only the balls' state changes. The oracle's calculate mode (O-1) left a
+    /// simulation running on the active system, which finished in its thread: from then on
+    /// the cue ball of the system is at its resting place after the shot while the
+    /// nodes show it at the start. Ball in hand (O-7) picks the ball closest to the
+    /// fixation by the state, so it picks another ball than the port's untouched one.
+    fn patch_system(ctx: &mut Ctx) {
+        let Some(scene) = SYSTEM_AT_SCREEN.get() else {
+            return;
+        };
+        let _ = ctx.slot_scope::<SceneController, _>(|_, controller| {
+            let balls = controller
+                .system_mut()
+                .balls
+                .values_mut()
+                .map(|render| render.ball_mut())
+                .collect();
+            apply_oracle_scene(balls, scene).expect("the oracle's system at the screen");
         });
     }
 
@@ -1233,6 +1259,45 @@ mod game {
 
     // ------------------------------------------------------------ the scripts
 
+    /// How many frames with the tasks running the oracle's game had behind it at each
+    /// screen, counted from the aim mode (`ctx.settle` steps the tasks, `render_only` does
+    /// not): the text "BALL IN HAND" pulses with `task.time` of its task
+    /// (`BallInHand.animate_glow`, one cycle a second), so the phase is part of the picture.
+    /// H-1 5; H-2 5+3; H-4 5+5+8; then 2 more after H-4; the overlays O-1 to O-4 are
+    /// rendered without tasks and left by `back_to_aim` (2 frames) each; O-6, O-7: 3 frames
+    /// and 2 back; O-8: 2 frames.
+    fn oracle_task_frames(id: &str) -> u32 {
+        match id {
+            "H-1" => 5,
+            "H-2" => 8,
+            "H-4" => 18,
+            "O-1" => 20,
+            "O-2" => 22,
+            "O-3" => 24,
+            "O-4" => 26,
+            "O-6" => 31,
+            "O-7" => 36,
+            "O-8" => 40,
+            _ => 5,
+        }
+    }
+
+    /// Frames to run after the aim mode's own 5 so that `task.time` of the glow is the
+    /// oracle's.
+    fn glow(frames_in_all: u32) -> u32 {
+        frames_in_all - 5
+    }
+
+    /// [`glow`] for an overlay screen, less the frames the script runs in the mode
+    /// itself.
+    fn glow_before(id: &str) -> u32 {
+        let after = match id {
+            "O-6" | "O-7" => 3,
+            _ => 2,
+        };
+        oracle_task_frames(id) - 5 - after
+    }
+
     fn script(id: &str) -> Result<(Subject, Vec<Op>), String> {
         use Op::*;
         let aim = || {
@@ -1242,6 +1307,7 @@ mod game {
                 Do(install_rack),
                 Do(enter_game),
                 Settle(5),
+                Do(patch_system),
             ]
         };
         let take_shot = |prepare: fn(&mut Ctx), pin: fn(&mut Ctx)| {
@@ -1303,19 +1369,19 @@ mod game {
             ],
             "H-1" => with(aim(), &[]),
             "H-2" => with(aim(), &[Do(toggle_help), Settle(3)]),
-            "H-4" => with(aim(), &[Do(ball_in_hand_anywhere), Settle(8)]),
+            "H-4" => with(aim(), &[Do(ball_in_hand_anywhere), Settle(glow(18))]),
             "H-3" => with(aim(), &two_shots()),
             "O-5" => with(
                 aim(),
                 &[&two_shots()[..], &[Do(go_game_over), Settle(3)]].concat(),
             ),
-            "O-1" => with(aim(), &[Do(go_calculate), Settle(2)]),
-            "O-2" => with(aim(), &[Do(go_purgatory), Settle(2)]),
-            "O-3" => with(aim(), &[Do(go_cam_save), Settle(2)]),
-            "O-4" => with(aim(), &[Do(go_cam_load), Settle(2)]),
-            "O-6" => with(aim(), &[Do(go_call_shot), Settle(3)]),
-            "O-7" => with(aim(), &[Do(go_ball_in_hand), Settle(3)]),
-            "O-8" => with(aim(), &[Do(go_stroke), Settle(2)]),
+            "O-1" => with(aim(), &[Settle(glow_before("O-1")), Do(go_calculate), Settle(2)]),
+            "O-2" => with(aim(), &[Settle(glow_before("O-2")), Do(go_purgatory), Settle(2)]),
+            "O-3" => with(aim(), &[Settle(glow_before("O-3")), Do(go_cam_save), Settle(2)]),
+            "O-4" => with(aim(), &[Settle(glow_before("O-4")), Do(go_cam_load), Settle(2)]),
+            "O-6" => with(aim(), &[Settle(glow_before("O-6")), Do(go_call_shot), Settle(3)]),
+            "O-7" => with(aim(), &[Settle(glow_before("O-7")), Do(go_ball_in_hand), Settle(3)]),
+            "O-8" => with(aim(), &[Settle(glow_before("O-8")), Do(go_stroke), Settle(2)]),
             "V-1" => {
                 return Ok((
                     Subject::Viewer,
@@ -1504,6 +1570,11 @@ mod game {
             let _ = RACK.set(rack.clone());
         }
         let _ = SHOTS.set(spec.shots.clone());
+        if spec.shots.is_empty()
+            && let Some(scene) = &spec.scene
+        {
+            let _ = SYSTEM_AT_SCREEN.set(scene.clone());
+        }
         // Never the user's settings: an isolated config directory with the defaults.
         pooltool::testkit::isolate_config();
         settings()
