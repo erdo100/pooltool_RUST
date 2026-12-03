@@ -18,10 +18,11 @@
 //! cannot be rendered; with `--strict` also when a screen is pending or has no
 //! oracle PNG.
 //!
-//! Done now: 3D-1 to 3D-9 (scene, table, rack, room, lights, stored camera) and
-//! C-1 to C-12 (carom tables, no oracle, rendered only).
-//! PREWORK(G19): needs G16: M-1 to M-5, H-1 to H-4, O-1 to O-9, V-1, S-1 are
-//! reported as pending until the game, menus, HUD, modes and viewer exist.
+//! 3D-1 to 3D-9 and C-1 to C-12 are built from the parts (table, balls, room, one
+//! camera) into an offscreen image. M-*, H-*, O-*, V-1 and S-1 are the real game and
+//! the real viewer of G16 in an on-screen window of 1400x875, driven by a script of
+//! steps per screen (the module `game` below, the steps of the oracle's index) and
+//! captured from the window.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -201,13 +202,6 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
         side_by_side: None,
         port_png: None,
     };
-    if spec.kind() == ScreenKind::NeedsGame {
-        // PREWORK(G19): needs G16: the game (menus, HUD, modes, viewer, playback) is
-        // what these screens show; once it exists, render it from `spec.mode`,
-        // the oracle's recorded steps and the same camera.
-        result.outcome = Outcome::Pending("needs G16 (game, menus, HUD, modes)".into());
-        return result;
-    }
     let port_file = format!("{}.png", spec.id);
     let port_path = args.out.join(&port_file);
     let status = Command::new(std::env::current_exe().expect("current exe"))
@@ -420,6 +414,9 @@ fn render_one(id: &str, index: &Path, png: &Path) -> i32 {
             return 2;
         }
     };
+    if spec.kind() == ScreenKind::NeedsGame {
+        return game::render_game(&spec, png);
+    }
     let job = match job_for(&spec) {
         Ok(j) => j,
         Err(m) => {
@@ -573,4 +570,616 @@ fn main() {
         _ => driver(args),
     };
     std::process::exit(code);
+}
+
+// ---------------------------------------------------------------------------
+// the game screens: M-*, H-*, O-*, V-1, S-1
+// ---------------------------------------------------------------------------
+
+/// The real game (or the real viewer) of G16 in a window of 1400x875, driven by the
+/// steps the oracle took (`oracle/gen_screenshots.py`, `run_game` and `run_viewer`),
+/// and captured from the window.
+///
+/// Differences from the oracle that cannot be removed, each listed in the report
+/// of the tool:
+///
+/// * The oracle renders offscreen with a clock of `MNonRealTime` at 1/60 s and no
+///   mouse. Here the clock is fixed the same way for the steps ("3 frames" are three
+///   frames of 1/60 s) and then nearly stopped (1e-6 s per frame) while the
+///   pipelines compile and the capture is taken, so animations stay where the steps
+///   put them. A mouse cursor that rests over the window can still highlight a
+///   button.
+/// * A window that does not have the focus makes the game enter purgatory
+///   (`window_task`); the driver keeps `Global.win.foreground` set.
+mod game {
+    use std::path::{Path, PathBuf};
+
+    use bevy::prelude::*;
+    use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+    use bevy::winit::WinitSettings;
+    use pooltool::compat::py_random;
+    use pooltool::config::settings;
+    use pooltool::ptmath::compat::random;
+    use pooltool::ruleset::datatypes::BallInHandOptions;
+    use pooltool::system::System;
+    use pooltool_gui::action::Action;
+    use pooltool_gui::animate::{
+        DEFAULT_TITLE, Game, ShotViewer, ShowBaseConfig, build_app, start_game, with_game,
+    };
+    use pooltool_gui::camera::{Camera as PandaCamera, camera_states};
+    use pooltool_gui::menu::_datatypes::MenuElement;
+    use pooltool_gui::menu::MenuRegistry;
+    use pooltool_gui::modes::calculate::{OVERLAY_TITLE, SIMULATION_TASK};
+    use pooltool_gui::modes::datatypes::{Mode, ModeArgs, Overlay, change_mode, current_mode};
+    use pooltool_gui::panda::Ctx;
+    use pooltool_gui::panda::clock::ClockMode;
+    use pooltool_gui::panda::messenger;
+    use pooltool_gui::scene::SceneController;
+    use pooltool_gui::tasks;
+
+    use super::ScreenSpec;
+
+    /// The frame of the steps: 1/60 s (the oracle's `CLOCK_DT`).
+    const STEP_DT: f64 = 1.0 / 60.0;
+    /// While the capture waits, the clock hardly moves.
+    const FROZEN_DT: f64 = 1e-6;
+    /// Wall-clock seconds before the first step (the window, the fonts, the menus).
+    const WARM_UP_SECONDS: f32 = 3.0;
+    /// Wall-clock seconds the frozen scene is given to compile its pipelines.
+    const FREEZE_SECONDS: f32 = 6.0;
+    /// Frames of the frozen scene before the capture.
+    const FREEZE_FRAMES: u32 = 60;
+    /// The script gives up after this long.
+    const GIVE_UP_SECONDS: f32 = 240.0;
+    /// `V0` and the like are chosen like the oracle's `take_shot`.
+    const SEED: u32 = 7;
+
+    #[derive(Clone, Copy)]
+    enum Op {
+        /// This many frames with the tasks running (`ctx.settle(n)`).
+        Settle(u32),
+        Do(fn(&mut Ctx)),
+        /// Frames until the condition holds (at most `WAIT_LIMIT`).
+        WaitUntil(fn(&mut Ctx) -> bool),
+        /// Freeze the clock, let the pipelines compile, capture, exit.
+        Capture,
+    }
+
+    const WAIT_LIMIT: u32 = 6000;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Subject {
+        Game,
+        Viewer,
+    }
+
+    enum State {
+        WarmUp,
+        Running,
+        Settling(u32),
+        Waiting(fn(&mut Ctx) -> bool, u32),
+        Freezing { since: f32, frames: u32 },
+        Requested,
+    }
+
+    #[derive(Resource)]
+    struct Drive {
+        ops: Vec<Op>,
+        next: usize,
+        state: State,
+        frames: u32,
+        png: PathBuf,
+    }
+
+    #[derive(Resource)]
+    struct ViewerRequest(u32);
+
+    // ------------------------------------------------------------------ steps
+
+    fn seed_all(_ctx: &mut Ctx) {
+        random::seed(SEED);
+        py_random::seed(i128::from(SEED));
+    }
+
+    fn enter_game(ctx: &mut Ctx) {
+        Game::enter_game(ctx).expect("Game._enter_game");
+    }
+
+    fn show_settings(ctx: &mut Ctx) {
+        MenuRegistry::show_menu(ctx, "settings").expect("settings menu");
+    }
+
+    fn show_game_setup(ctx: &mut Ctx) {
+        MenuRegistry::show_menu(ctx, "game_setup").expect("game setup menu");
+    }
+
+    /// `menu._display_button_info(description of the first element, mouse on its info
+    /// button)`.
+    fn settings_tooltip(ctx: &mut Ctx) {
+        let world = ctx.world();
+        let render2d = world.resource::<pooltool_gui::globals::Global>().render2d;
+        let menu = MenuRegistry::get_current_menu(world).expect("a menu on show");
+        let elements = menu.base().elements.elements.clone();
+        let hover = menu.base().hover();
+        let (info, description) = elements
+            .iter()
+            .find_map(|e| match e {
+                MenuElement::Button(b) => b.info_button.map(|i| (i, b.description.clone())),
+                MenuElement::Dropdown(b) => b.info_button.map(|i| (i, b.description.clone())),
+                MenuElement::Checkbox(b) => b.info_button.map(|i| (i, b.description.clone())),
+                MenuElement::Input(b) => b.info_button.map(|i| (i, b.description.clone())),
+                _ => None,
+            })
+            .expect("an element with an info button");
+        let pos = render2d.get_relative_point(world, info.0, Vec3::ZERO);
+        hover.display_button_info(world, &description, Vec2::new(pos.x, pos.z));
+    }
+
+    /// The first `MenuDropdown` (the game type) opens its popup, what a click does.
+    fn open_game_type_dropdown(ctx: &mut Ctx) {
+        let world = ctx.world();
+        let menu = MenuRegistry::get_current_menu(world).expect("a menu on show");
+        let dropdown = menu
+            .base()
+            .elements
+            .elements
+            .iter()
+            .find_map(|e| match e {
+                MenuElement::Dropdown(d) => Some(d.clone()),
+                _ => None,
+            })
+            .expect("a dropdown");
+        dropdown.dropdown.show_popup_menu(world);
+    }
+
+    fn toggle_help(ctx: &mut Ctx) {
+        messenger::send(ctx, "toggle-help", &[]);
+    }
+
+    fn ball_in_hand_anywhere(_ctx: &mut Ctx) {
+        with_game(|game| {
+            game.expect("a game")
+                .base_mut()
+                .shot_constraints
+                .ball_in_hand = BallInHandOptions::ANYWHERE;
+        });
+    }
+
+    fn go_calculate(ctx: &mut Ctx) {
+        change_mode(ctx, Mode::calculate, ModeArgs::none(), ModeArgs::none());
+        // `shot_sim_overlay.show()` by hand, and the simulation and the view task of the
+        // mode out of the way, as the oracle removes `run_simulation`: the mode would
+        // go on to the shot mode in the next frame.
+        tasks::remove(ctx, SIMULATION_TASK);
+        tasks::remove(ctx, "calculate_view_task");
+        let mut overlay = Overlay::new(ctx, OVERLAY_TITLE, [0.0, 0.0, 0.0, 0.4], [0.0, 0.0, -0.2]);
+        overlay.show(ctx);
+        // keep it alive: the overlay lives in the world, the value is not needed
+        std::mem::forget(overlay);
+    }
+
+    fn go_purgatory(ctx: &mut Ctx) {
+        change_mode(ctx, Mode::purgatory, ModeArgs::none(), ModeArgs::none());
+    }
+
+    /// `cam.states[save_1/2/5] = camera_states[...]`.
+    fn fill_camera_slots(ctx: &mut Ctx) {
+        for (slot, name) in [(1, "7_foot_overhead"), (2, "7_foot_offcenter"), (5, "rack")] {
+            let state = camera_states()[name];
+            ctx.slot_scope::<PandaCamera, _>(|_, cam| {
+                cam.states.insert(format!("save_{slot}"), state);
+            })
+            .expect("the camera");
+        }
+    }
+
+    fn go_cam_save(ctx: &mut Ctx) {
+        fill_camera_slots(ctx);
+        change_mode(ctx, Mode::cam_save, ModeArgs::none(), ModeArgs::none());
+    }
+
+    fn go_cam_load(ctx: &mut Ctx) {
+        fill_camera_slots(ctx);
+        change_mode(ctx, Mode::cam_load, ModeArgs::none(), ModeArgs::none());
+    }
+
+    fn go_call_shot(ctx: &mut Ctx) {
+        with_game(|game| game.expect("a game").base_mut().shot_constraints.call_shot = true);
+        change_mode(ctx, Mode::call_shot, ModeArgs::none(), ModeArgs::none());
+    }
+
+    fn go_ball_in_hand(ctx: &mut Ctx) {
+        change_mode(ctx, Mode::ball_in_hand, ModeArgs::none(), ModeArgs::none());
+    }
+
+    fn go_stroke(ctx: &mut Ctx) {
+        with_game(|game| game.expect("a game").base_mut().shot_constraints.call_shot = true);
+        change_mode(ctx, Mode::stroke, ModeArgs::none(), ModeArgs::none());
+        let keymap = pooltool_gui::modes::datatypes::get_keymap(ctx);
+        keymap.set(Action::stroke, true);
+    }
+
+    /// The viewer: `playback.pause(); playback.seek(t)`.
+    fn pause_and_seek_0(ctx: &mut Ctx) {
+        pause_and_seek(ctx, 0.0);
+    }
+
+    fn pause_and_seek_half(ctx: &mut Ctx) {
+        pause_and_seek(ctx, 0.5);
+    }
+
+    fn pause_and_seek(ctx: &mut Ctx, t: f64) {
+        let now = ctx.clock().frame_time();
+        ctx.slot_scope::<SceneController, _>(|_, scene| {
+            let playback = scene.playback.as_mut().expect("a playback");
+            playback.pause();
+            playback.seek(now, t);
+        })
+        .expect("the scene");
+    }
+
+    /// The first `(target, V0)` whose trial shot on a copy pockets an object ball and
+    /// not the cue ball, as the oracle's `choose_shot`; the camera is turned towards
+    /// the target and `cue.V0` set, like the oracle's `take_shot`.
+    fn prepare_shot(ctx: &mut Ctx, targets: &[&str], speeds: &[f64]) {
+        use pooltool::objects::cue::datatypes::CueState;
+        let aim_at = |active: &System, target: &str| -> f64 {
+            let cb = active.balls[&active.cue.cue_ball_id].xyz();
+            let tb = active.balls[target].xyz();
+            (tb[1] - cb[1]).atan2(tb[0] - cb[0]).to_degrees()
+        };
+        let active = ctx
+            .slot_scope::<SceneController, _>(|_, scene| {
+                scene
+                    .multisystem
+                    .active()
+                    .expect("active system")
+                    .copy()
+                    .expect("copy")
+            })
+            .expect("the scene");
+        let mut choice = None;
+        'search: for target in targets {
+            let Some(ball) = active.balls.get(*target) else {
+                continue;
+            };
+            if ball.state.s == pooltool::constants::POCKETED {
+                continue;
+            }
+            for v0 in speeds {
+                let mut trial = active.copy().expect("copy");
+                let phi = aim_at(&active, target).rem_euclid(360.0);
+                trial.cue.set_state(CueState {
+                    phi: Some(phi),
+                    V0: Some(*v0),
+                    ..Default::default()
+                });
+                pooltool::evolution::event_based::simulate::simulate_in_place(
+                    &mut trial,
+                    &Default::default(),
+                )
+                .expect("simulate");
+                let potted =
+                    pooltool::ruleset::utils::get_pocketed_ball_ids_during_shot(&trial, None)
+                        .expect("pocketed");
+                if !potted.is_empty() && !potted.iter().any(|b| b == "cue") {
+                    choice = Some((aim_at(&active, target), *v0));
+                    break 'search;
+                }
+            }
+        }
+        let (phi, v0) = choice.expect("no shot pockets a ball");
+        ctx.slot_scope::<PandaCamera, _>(|ctx, cam| {
+            cam.rotate(ctx.world(), Some(phi), None).expect("rotate");
+        })
+        .expect("the camera");
+        ctx.slot_scope::<SceneController, _>(|_, scene| {
+            scene
+                .multisystem
+                .active_mut()
+                .expect("active")
+                .cue
+                .set_state(CueState {
+                    V0: Some(v0),
+                    ..Default::default()
+                });
+        })
+        .expect("the scene");
+    }
+
+    fn prepare_first_shot(ctx: &mut Ctx) {
+        prepare_shot(ctx, &["1"], &[6.0, 4.0, 8.0]);
+    }
+
+    fn prepare_second_shot(ctx: &mut Ctx) {
+        prepare_shot(ctx, &["2", "3", "5", "6", "7", "8", "9"], &[2.0, 3.0, 4.0]);
+    }
+
+    /// `modes[aim].keymap[exec_shot] = True`.
+    fn press_exec_shot(ctx: &mut Ctx) {
+        let keymap = pooltool_gui::modes::datatypes::get_keymap(ctx);
+        keymap.set(Action::exec_shot, true);
+    }
+
+    fn in_shot_mode(ctx: &mut Ctx) -> bool {
+        current_mode(ctx) == Some(Mode::shot)
+    }
+
+    /// `modes[shot].keymap[aim] = True` (key `a`).
+    fn press_aim(ctx: &mut Ctx) {
+        let keymap = pooltool_gui::modes::datatypes::get_keymap(ctx);
+        keymap.set(Action::aim, true);
+    }
+
+    fn in_aim_mode(ctx: &mut Ctx) -> bool {
+        current_mode(ctx) == Some(Mode::aim)
+    }
+
+    /// `shot_info.game_over = True, winner = Player 1`, score 3 : 1, `change_mode(game_over)`.
+    fn go_game_over(ctx: &mut Ctx) {
+        with_game(|game| {
+            let base = game.expect("a game").base_mut();
+            let winner = base.players[0].clone();
+            if let Some(info) = base.shot_info.as_mut() {
+                info.game_over = true;
+                info.winner = Some(winner);
+            }
+            let (a, b) = (base.players[0].name.clone(), base.players[1].name.clone());
+            base.score = pooltool::compat::python::Counter::from_pairs([(a, 3), (b, 1)]);
+        });
+        change_mode(ctx, Mode::game_over, ModeArgs::none(), ModeArgs::none());
+    }
+
+    // ------------------------------------------------------------ the scripts
+
+    fn script(id: &str) -> Result<(Subject, Vec<Op>), String> {
+        use Op::*;
+        let aim = || vec![Settle(3), Do(seed_all), Do(enter_game), Settle(5)];
+        let take_shot = |prepare: fn(&mut Ctx)| {
+            vec![
+                Settle(3),
+                Do(prepare),
+                Settle(3),
+                Do(press_exec_shot),
+                WaitUntil(in_shot_mode),
+                Settle(2),
+                Do(press_aim),
+                WaitUntil(in_aim_mode),
+                Settle(2),
+            ]
+        };
+        let two_shots = || {
+            let mut v = take_shot(prepare_first_shot);
+            v.extend(take_shot(prepare_second_shot));
+            // the log fades last 0.6 s: 40 frames of 1/60 s finish them
+            v.extend([Settle(40), Settle(2)]);
+            v
+        };
+        let with = |mut v: Vec<Op>, rest: &[Op]| {
+            v.extend_from_slice(rest);
+            v.push(Capture);
+            v
+        };
+        let ops = match id {
+            "M-1" => vec![Settle(3), Capture],
+            "M-3" => vec![Settle(3), Do(show_settings), Settle(3), Capture],
+            "M-4" => vec![
+                Settle(3),
+                Do(show_settings),
+                Settle(3),
+                Do(settings_tooltip),
+                Settle(3),
+                Capture,
+            ],
+            "M-2" => vec![Settle(3), Do(show_game_setup), Settle(3), Capture],
+            "M-5" => vec![
+                Settle(3),
+                Do(show_game_setup),
+                Settle(3),
+                Do(open_game_type_dropdown),
+                Settle(3),
+                Capture,
+            ],
+            "O-9" => vec![Settle(3), Do(seed_all), Do(enter_game), Capture],
+            "H-1" => with(aim(), &[]),
+            "H-2" => with(aim(), &[Do(toggle_help), Settle(3)]),
+            "H-4" => with(aim(), &[Do(ball_in_hand_anywhere), Settle(8)]),
+            "H-3" => with(aim(), &two_shots()),
+            "O-5" => with(
+                aim(),
+                &[&two_shots()[..], &[Do(go_game_over), Settle(3)]].concat(),
+            ),
+            "O-1" => with(aim(), &[Do(go_calculate), Settle(2)]),
+            "O-2" => with(aim(), &[Do(go_purgatory), Settle(2)]),
+            "O-3" => with(aim(), &[Do(go_cam_save), Settle(2)]),
+            "O-4" => with(aim(), &[Do(go_cam_load), Settle(2)]),
+            "O-6" => with(aim(), &[Do(go_call_shot), Settle(3)]),
+            "O-7" => with(aim(), &[Do(go_ball_in_hand), Settle(3)]),
+            "O-8" => with(aim(), &[Do(go_stroke), Settle(2)]),
+            "V-1" => {
+                return Ok((
+                    Subject::Viewer,
+                    vec![Do(pause_and_seek_0), Settle(3), Capture],
+                ));
+            }
+            "S-1" => {
+                return Ok((
+                    Subject::Viewer,
+                    vec![Do(pause_and_seek_half), Settle(3), Capture],
+                ));
+            }
+            other => return Err(format!("no steps for {other} yet")),
+        };
+        Ok((Subject::Game, ops))
+    }
+
+    // ----------------------------------------------------------------- driver
+
+    fn drive(world: &mut World) {
+        let Some(mut d) = world.remove_resource::<Drive>() else {
+            return;
+        };
+        d.frames += 1;
+        let now = world.resource::<Time<Real>>().elapsed_secs();
+        {
+            let mut ctx = Ctx::new(world);
+            // a window without the focus would send the game to purgatory
+            ctx.global().win.foreground = true;
+        }
+        if now > GIVE_UP_SECONDS {
+            error!("look_parity: the script did not finish; no capture");
+            world.write_message(AppExit::error());
+            world.insert_resource(d);
+            return;
+        }
+        loop {
+            match &mut d.state {
+                State::WarmUp => {
+                    if d.frames == 1 {
+                        let mut ctx = Ctx::new(world);
+                        let mut clock = ctx.clock();
+                        clock.set_mode(ClockMode::NonRealTime);
+                        clock.set_dt(STEP_DT);
+                    }
+                    if now >= WARM_UP_SECONDS && d.frames >= 30 {
+                        d.state = State::Running;
+                        continue;
+                    }
+                }
+                State::Running => {
+                    let Some(op) = d.ops.get(d.next).copied() else {
+                        d.state = State::Requested;
+                        continue;
+                    };
+                    d.next += 1;
+                    match op {
+                        Op::Settle(n) => {
+                            d.state = State::Settling(n);
+                            continue;
+                        }
+                        Op::Do(f) => {
+                            f(&mut Ctx::new(world));
+                            continue;
+                        }
+                        Op::WaitUntil(f) => {
+                            d.state = State::Waiting(f, 0);
+                            continue;
+                        }
+                        Op::Capture => {
+                            let mut ctx = Ctx::new(world);
+                            let dt = std::env::var("LOOK_PARITY_FROZEN_DT")
+                                .ok()
+                                .and_then(|v| v.parse().ok())
+                                .unwrap_or(FROZEN_DT);
+                            ctx.clock().set_dt(dt);
+                            d.state = State::Freezing {
+                                since: now,
+                                frames: 0,
+                            };
+                        }
+                    }
+                }
+                State::Settling(n) => {
+                    // this frame (the one the Panda frame system just ran) counts
+                    if *n <= 1 {
+                        d.state = State::Running;
+                        continue;
+                    }
+                    *n -= 1;
+                }
+                State::Waiting(f, frames) => {
+                    let f = *f;
+                    *frames += 1;
+                    if *frames > WAIT_LIMIT {
+                        error!("look_parity: a wait did not end");
+                        world.write_message(AppExit::error());
+                    } else if f(&mut Ctx::new(world)) {
+                        d.state = State::Running;
+                        continue;
+                    }
+                }
+                State::Freezing { since, frames } => {
+                    *frames += 1;
+                    if now - *since >= FREEZE_SECONDS && *frames >= FREEZE_FRAMES {
+                        world
+                            .commands()
+                            .spawn(Screenshot::primary_window())
+                            .observe(save_to_disk(d.png.clone()))
+                            .observe(exit_when_saved);
+                        world.flush();
+                        d.state = State::Requested;
+                    }
+                }
+                State::Requested => {}
+            }
+            break;
+        }
+        world.insert_resource(d);
+    }
+
+    fn exit_when_saved(_captured: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>) {
+        exit.write(AppExit::Success);
+    }
+
+    fn start_viewer(world: &mut World) {
+        let seed = world.resource::<ViewerRequest>().0;
+        random::seed(seed);
+        py_random::seed(i128::from(seed));
+        let mut system = System::example().expect("System::example");
+        pooltool::evolution::event_based::simulate::simulate_in_place(
+            &mut system,
+            &Default::default(),
+        )
+        .expect("simulate");
+        let mut ctx = Ctx::new(world);
+        let result = ShotViewer::new(&mut ctx, None).and_then(|mut viewer| {
+            viewer.show(&mut ctx, (&system).into(), DEFAULT_TITLE, None)?;
+            Ok(viewer)
+        });
+        match result {
+            Ok(viewer) => world.insert_resource(viewer),
+            Err(error) => panic!("the viewer did not start: {error}"),
+        }
+    }
+
+    /// `--render ID --png PATH` for a game screen: one process per screen, because
+    /// the window loop of Bevy starts once per process. Returns the exit code.
+    pub fn render_game(spec: &ScreenSpec, png: &Path) -> i32 {
+        let (subject, ops) = match script(&spec.id) {
+            Ok(s) => s,
+            Err(m) => {
+                eprintln!("look_parity: {}: {m}", spec.id);
+                return 2;
+            }
+        };
+        // Never the user's settings: an isolated config directory with the defaults.
+        pooltool::testkit::isolate_config();
+        settings()
+            .write(|s| s.system.show_frame_rate = false)
+            .expect("settings");
+        let mut app = build_app(ShowBaseConfig::default());
+        // `build_app` of G16 does not add the 2D layer (the camera of `render2d` and
+        // `aspect2d`): without it the window shows no menu, HUD or overlay. Reported in the
+        // handoff as a gap of G16; the tool adds it here.
+        app.add_plugins(pooltool_gui::panda::gui2d::Gui2dPlugin);
+        app.insert_resource(WinitSettings::continuous())
+            .insert_resource(Drive {
+                ops,
+                next: 0,
+                state: State::WarmUp,
+                frames: 0,
+                png: png.to_path_buf(),
+            })
+            .add_systems(Update, drive.after(pooltool_gui::panda::frame));
+        match subject {
+            Subject::Game => {
+                app.add_systems(Startup, start_game);
+            }
+            Subject::Viewer => {
+                app.insert_resource(ViewerRequest(spec.seed.unwrap_or(SEED)))
+                    .add_systems(Startup, start_viewer);
+            }
+        }
+        i32::from(!matches!(app.run(), AppExit::Success))
+    }
 }

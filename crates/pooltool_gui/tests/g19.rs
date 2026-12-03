@@ -85,16 +85,23 @@ fn carom_screens_have_no_python_counterpart() {
     }
 }
 
-/// The pairs of the oracle PNGs and the port's renders on the reference machine.
+/// M-1..M-5, H-1..H-4, O-1..O-9, V-1, S-1: the screens the real game and viewer draw.
+/// `examples/look_parity.rs` has a script of steps for each of them (the tool exits with
+/// code 2 for an id without one, which `--list` makes visible).
 #[test]
-#[ignore = "needs the oracle PNGs (oracle/run.ps1 oracle/gen_screenshots.py) and a GPU; run `look_parity` instead"]
-fn the_scene_screens_pass_the_image_class() {
-    unreachable!("run the example: cargo run -p pooltool_gui --example look_parity --release");
-}
-
-/// H-1..H-4, O-1..O-9, M-1..M-5, V-1, S-1 need the game.
-#[test]
-#[ignore = "prework: needs G16: the game, menus, HUD, modes and viewer to render the screens"]
-fn the_game_screens_are_rendered_and_measured() {
-    todo!("PREWORK(G19): render M-*, H-*, O-*, V-1, S-1 once G16 is merged");
+fn the_game_screens_of_the_index_are_the_twenty_of_the_contract() {
+    let mut ids: Vec<String> = index()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_string())
+        .filter(|id| spec(id).kind() == ScreenKind::NeedsGame)
+        .collect();
+    ids.sort();
+    let mut want: Vec<String> = (1..=5)
+        .map(|n| format!("M-{n}"))
+        .chain((1..=4).map(|n| format!("H-{n}")))
+        .chain((1..=9).map(|n| format!("O-{n}")))
+        .chain(["V-1".to_string(), "S-1".to_string()])
+        .collect();
+    want.sort();
+    assert_eq!(ids, want);
 }
