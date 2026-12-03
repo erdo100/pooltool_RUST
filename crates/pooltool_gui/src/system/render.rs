@@ -93,12 +93,15 @@ impl SystemRender {
     pub fn pose_cue(&mut self, world: &mut World) -> Result<(), RenderError> {
         self.cue.set_cue(&self.system.cue);
         if !self.cue.has_focus {
-            let ball_render = self.balls.get(&self.system.cue.cue_ball_id).ok_or_else(|| {
-                RenderError::Core(pooltool::error::Error::Key(format!(
-                    "'{}'",
-                    self.system.cue.cue_ball_id
-                )))
-            })?;
+            let ball_render = self
+                .balls
+                .get(&self.system.cue.cue_ball_id)
+                .ok_or_else(|| {
+                    RenderError::Core(pooltool::error::Error::Key(format!(
+                        "'{}'",
+                        self.system.cue.cue_ball_id
+                    )))
+                })?;
             self.cue.init_focus(world, ball_render)?;
         }
         self.cue.set_render_state_as_object_state(world)

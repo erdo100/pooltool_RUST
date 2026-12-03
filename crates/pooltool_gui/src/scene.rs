@@ -67,8 +67,8 @@ use crate::objects::datatypes::{Render, RenderError};
 use crate::panda::Ctx;
 use crate::panda::task::{SORT_IVAL_LOOP, Task, TaskOptions, TaskStatus};
 use crate::playback::{
-    BallTrack, CueStroke, EventFilter, HookId, PlaybackState, ShotPlayback, ShotTree,
-    StrokeEntry, StrokeSample,
+    BallTrack, CueStroke, EventFilter, HookId, PlaybackState, ShotPlayback, ShotTree, StrokeEntry,
+    StrokeSample,
 };
 use crate::settings::GraphicsConfig;
 use crate::system::render::SystemRender;
@@ -621,12 +621,16 @@ impl SceneController {
                 for ball in system_render.balls.values_mut() {
                     ball.set_alpha(ctx.world(), 1.0)?;
                 }
-                system_render.cue.show_node(ctx.world(), "cue_stick_model")?;
+                system_render
+                    .cue
+                    .show_node(ctx.world(), "cue_stick_model")?;
             } else {
                 for ball in system_render.balls.values_mut() {
                     ball.set_alpha(ctx.world(), PARALLEL_INACTIVE_ALPHA)?;
                 }
-                system_render.cue.hide_node(ctx.world(), "cue_stick_model")?;
+                system_render
+                    .cue
+                    .hide_node(ctx.world(), "cue_stick_model")?;
             }
         }
         Ok(())
@@ -989,15 +993,17 @@ pub mod spike {
                     .disable::<WinitPlugin>(),
             );
         } else {
-            app.add_plugins(plugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "pooltool".into(),
-                    resolution:
-                        WindowResolution::new(args.size.0, args.size.1).with_scale_factor_override(1.0),
+            app.add_plugins(
+                plugins.set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "pooltool".into(),
+                        resolution: WindowResolution::new(args.size.0, args.size.1)
+                            .with_scale_factor_override(1.0),
+                        ..default()
+                    }),
                     ..default()
                 }),
-                ..default()
-            }));
+            );
         }
         app.add_plugins((PandaRuntimePlugin, SimplePbrPlugin))
             .insert_resource(SimplePbrSettings {

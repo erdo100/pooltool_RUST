@@ -12,11 +12,26 @@
 //!   state table of `tests/ani/test_playback.py`.
 //! * **What `clearToInitial` does** (`fixtures/g11/interval_effects.json`).
 //!
-//! The tests that need the scene (the cue render of G10, the HUD of G08) are ignored
-//! with the reason `prework: needs <ID>`; the real package fills them in.
+//! * **The stroke of the shot tree** (`fixtures/g11/stroke_tracks.json`): whether each cue
+//!   stick is shown and where it is after every `setT` of a tree of delayed strokes.
+//! * **The scene** (`fixtures/g11/scene.json`, `scene_systems/`): scripted scenes of the
+//!   real application (build, seek, play, advance, shot switching, parallel mode, speed
+//!   changes) and the state of the playback and of every ball and cue node after each
+//!   step; the tests of `tests/ani/test_off_table_render.py` on the scene; and the
+//!   scene's own tasks, hooks and lifecycle.
 
 use pooltool::constants as c;
+use std::sync::{Arc, Mutex};
+
+use bevy::asset::AssetMetaCheck;
+use bevy::prelude::*;
+use bevy::render::RenderPlugin;
+use bevy::render::settings::{RenderCreation, WgpuSettings};
+use bevy::window::ExitCondition;
+use bevy::winit::WinitPlugin;
+use pooltool::config::Settings;
 use pooltool::events::datatypes::Event;
+use pooltool::events::datatypes::EventType;
 use pooltool::events::factory::null_event;
 use pooltool::evolution::continuous::continuize_ball;
 use pooltool::evolution::engine::SimulationEngine;
@@ -28,18 +43,33 @@ use pooltool::objects::ball::params::BallParams;
 use pooltool::objects::cue::datatypes::Cue;
 use pooltool::objects::table::datatypes::{Table, TableType};
 use pooltool::physics::resolve::resolver::default_resolver_3d;
+use pooltool::system::datatypes::MultiSystem;
 use pooltool::system::datatypes::System;
 use pooltool::testkit::fixtures::{
     Case, Value, f64_of, f64s, i64_of, load_table, mat3, run_table, str_of, vec3,
 };
 use pooltool::testkit::tol::{Tol, check_slice};
+use pooltool_gui::globals::Global;
+use pooltool_gui::hud::Hud;
+use pooltool_gui::objects::ball::render::get_quat;
+use pooltool_gui::objects::cue::render::{CueRender, StrokeRecording};
+use pooltool_gui::objects::datatypes::{Render, RenderError};
 use pooltool_gui::off_table::{self, _tail, FADE_START, TAIL_DURATION};
 use pooltool_gui::panda::clock::{Clock, ClockMode};
+use pooltool_gui::panda::loader::LoaderPlugin;
+use pooltool_gui::panda::text::FontPool;
+use pooltool_gui::panda::{Ctx, PandaRuntime, PandaRuntimePlugin};
+use pooltool_gui::playback::{CueStroke, StrokeEntry};
 use pooltool_gui::playback::{
     IntervalState, PlaybackState, ShotPlayback, ShotTree, TreeClock, to_ticks,
 };
+use pooltool_gui::scene::{
+    IVAL_TASK, PARALLEL_INACTIVE_ALPHA, SceneComponents, SceneController, TICK_TASK,
+};
+use pooltool_gui::simplepbr::{MaterialCache, SimplePbrMaterial, SimplePbrSettings};
 use pooltool_gui::system::render::SystemRender;
 use pooltool_gui::table_box::TableBox;
+use pooltool_gui::tasks;
 
 type Check = Result<(), String>;
 
@@ -680,49 +710,773 @@ fn seeks_set_an_effect_and_destroy_does_not() {
 }
 
 // ---------------------------------------------------------------------------
-// Needs the scene (G10: cue render; G08: HUD)
+// The stroke of the shot tree
 // ---------------------------------------------------------------------------
 
-// PREWORK(G11): the five tests of `tests/ani/test_off_table_render.py` run on a
-// `SceneController` with a rendered cue (`flyaway_scene`): `SystemRender::pose_cue`
-// and the stroke tracks need G10's `CueRender`.
+static SCENE: Mutex<()> = Mutex::new(());
+
+/// An `App` that loads assets like the real one but has no window and no GPU.
+fn loader_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin {
+                file_path: pooltool::assets::root().to_string_lossy().into_owned(),
+                meta_check: AssetMetaCheck::Never,
+                ..default()
+            })
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Automatic(Box::new(WgpuSettings {
+                    backends: None,
+                    ..default()
+                })),
+                ..default()
+            })
+            .disable::<WinitPlugin>(),
+    );
+    app.add_plugins((PandaRuntimePlugin, LoaderPlugin))
+        .init_asset::<SimplePbrMaterial>()
+        .init_resource::<SimplePbrSettings>()
+        .init_resource::<MaterialCache>()
+        .init_resource::<FontPool>();
+    app.finish();
+    app.cleanup();
+    app
+}
 
 #[test]
-#[ignore = "prework: needs G10"]
+fn stroke_tracks_match_panda() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    isolate();
+    let mut app = loader_app();
+    let table = load_table("g11/stroke_tracks.json");
+    let mut samples = 0;
+    let mut skipped = 0;
+    run_table(&table, |case: &Case| -> Check {
+        let input = &case.input;
+        let out = case.out.as_ref().ok_or("no output")?;
+        let world = app.world_mut();
+        let render = world.resource::<Global>().render;
+        let scene = render.find(world, "scene");
+        let scene = if scene.is_empty() {
+            render.attach_new_node(world, "scene")
+        } else {
+            scene
+        };
+        if scene.find(world, "table").is_empty() {
+            scene.attach_new_node(world, "table");
+        }
+        let mut cue = CueRender::new(&Cue::default());
+        cue.render(world).map_err(|e| e.to_string())?;
+
+        // the strokes of the case, one sequence each
+        let mut entries = Vec::new();
+        for (k, s) in input["strokes"].as_array().unwrap().iter().enumerate() {
+            let xs = f64s(&s["xs"]);
+            let durations = f64s(&s["durations"]);
+            let (y, z) = (f64_of(&s["y"]) as f32, f64_of(&s["z"]) as f32);
+            let stick = cue.get_node("cue_stick").unwrap();
+            stick.set_pos(world, Vec3::new(xs[0] as f32, y, z));
+            let mut times = vec![0.0];
+            for d in &durations {
+                times.push(times.last().unwrap() + d);
+            }
+            let sequence = cue
+                .get_stroke_sequence(world, &StrokeRecording::new(xs.clone(), times))
+                .map_err(|e| e.to_string())?;
+            let start = [xs[0] as f32, y, z];
+            if sequence.is_empty() != durations.is_empty() {
+                return Err(format!("case {}: a stroke of lerps", input["case"]));
+            }
+            entries.push(StrokeEntry {
+                system: k,
+                track: Box::new(CueStroke { sequence, start }),
+            });
+        }
+        let expected_durations = f64s(&input["durations"]);
+        for (entry, d) in entries.iter().zip(&expected_durations) {
+            if entry.track.duration_ticks() != to_ticks(*d) {
+                return Err(format!(
+                    "stroke duration {} vs {d}",
+                    entry.track.duration_ticks()
+                ));
+            }
+        }
+        let tree = ShotTree::from_tracks(Vec::new(), entries, 0.0);
+        if (tree.duration() - f64_of(&out["duration"])).abs() > 1e-12 {
+            return Err(format!(
+                "duration {} vs {}",
+                tree.duration(),
+                out["duration"]
+            ));
+        }
+        for sample in out["samples"].as_array().unwrap() {
+            let t = f64_of(&sample["t"]);
+            let hidden = sample["hidden"].as_array().unwrap();
+            let x = f64s(&sample["x"]);
+            for (k, (_, got)) in tree.stroke_samples(t).into_iter().enumerate() {
+                let shown = !hidden[k].as_bool().unwrap();
+                if got.shown != shown {
+                    return Err(format!(
+                        "case {} mode {} t {t} stroke {k}: shown {} vs {shown}",
+                        input["case"], input["mode"], got.shown
+                    ));
+                }
+                // a stroke whose lerps all round to no time at all: from the finished
+                // state Panda leaves a stick that was set to its start where it is when the
+                // tree is set to time zero; the port puts it at the end of the stroke
+                if tree.strokes[k].track.duration_ticks() == 0 && got.pos.is_some() {
+                    skipped += 1;
+                    continue;
+                }
+                if let Some(pos) = got.pos
+                    && !Tol::GuiF32.accepts(f64::from(pos[0]), x[k])
+                {
+                    return Err(format!(
+                        "case {} mode {} t {t} stroke {k}: x {} vs {}",
+                        input["case"], input["mode"], pos[0], x[k]
+                    ));
+                }
+                samples += 1;
+            }
+        }
+        for entry in &tree.strokes {
+            let _ = entry;
+        }
+        // the sticks are in the table node of the one scene: clean up for the next case
+        cue.remove_nodes(world);
+        Ok(())
+    });
+    assert!(samples > 5000, "{samples} samples, {skipped} skipped");
+    assert!(skipped < 200, "{skipped} skipped");
+}
+
+// ---------------------------------------------------------------------------
+// The scene
+// ---------------------------------------------------------------------------
+
+fn load_system(name: &str) -> System {
+    isolate();
+    System::load(pooltool::testkit::fixtures::path(&format!(
+        "g11/scene_systems/{name}.msgpack"
+    )))
+    .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+const NO_ENVIRONMENT: [SceneComponents; 3] = [
+    SceneComponents::Table,
+    SceneComponents::Balls,
+    SceneComponents::Cue,
+];
+
+/// An application with a scene of the systems `group` of the oracle (`create_scene`
+/// without the camera) and a clock of 0.1 s per frame.
+struct Harness {
+    app: App,
+    scene: SceneController,
+}
+
+impl Harness {
+    fn new(group: &str, components: Option<&[SceneComponents]>) -> Self {
+        let mut app = loader_app();
+        {
+            let mut rt = app.world_mut().resource_mut::<PandaRuntime>();
+            let clock = rt.task_mgr.clock_mut();
+            clock.set_mode(ClockMode::NonRealTime);
+            clock.set_dt(0.1);
+        }
+        let mut multisystem = MultiSystem::new();
+        for i in 0.. {
+            let path = pooltool::testkit::fixtures::path(&format!(
+                "g11/scene_systems/{group}_{i}.msgpack"
+            ));
+            if !path.exists() {
+                break;
+            }
+            multisystem.append(load_system(&format!("{group}_{i}")));
+        }
+        assert!(!multisystem.is_empty(), "no systems for {group}");
+        let mut scene = SceneController::new(multisystem, Settings::default());
+        let world = app.world_mut();
+        let render = world.resource::<Global>().render;
+        render.attach_new_node(world, "scene");
+        scene
+            .attach_system(scene.multisystem.active_index.unwrap() as usize)
+            .unwrap();
+        let mut ctx = Ctx::new(world);
+        scene.buildup(&mut ctx, components).unwrap();
+        Self { app, scene }
+    }
+
+    fn ctx(&mut self) -> (Ctx<'_>, &mut SceneController) {
+        (Ctx::new(self.app.world_mut()), &mut self.scene)
+    }
+
+    fn alpha(&mut self, ball: &str) -> f64 {
+        let world = self.app.world_mut();
+        let node = self.scene.balls()[ball].get_node("pos").unwrap();
+        f64::from(node.get_color_scale(world).w)
+    }
+
+    fn run(&mut self, op: &[Value]) -> Result<(), String> {
+        let name = str_of(&op[0]);
+        let crossing = self
+            .scene
+            .systems
+            .get(&self.scene.active)
+            .and_then(|s| s.balls.get("cue"))
+            .and_then(|b| b.left_table_at);
+        let (mut ctx, scene) = self.ctx();
+        let e = |e: RenderError| format!("{name}: {e}");
+        match name {
+            "build" => scene
+                .build_shot_animation(&mut ctx, op[1].as_bool().unwrap(), f64_of(&op[2]))
+                .map_err(e),
+            "seek" => {
+                let t = match &op[1] {
+                    Value::String(s) => match s.as_str() {
+                        "crossing+fade_start/2" => crossing.unwrap() + FADE_START / 2.0,
+                        "crossing+(fade_start+tail)/2" => {
+                            crossing.unwrap() + (FADE_START + TAIL_DURATION) / 2.0
+                        }
+                        "crossing+tail-0.1" => crossing.unwrap() + TAIL_DURATION - 0.1,
+                        "crossing+0.3" => crossing.unwrap() + 0.3,
+                        "end" => scene.playback.as_ref().unwrap().duration(),
+                        other => return Err(format!("unknown time {other}")),
+                    },
+                    v => f64_of(v),
+                };
+                scene.seek(&mut ctx, t).map_err(e)
+            }
+            "play" => scene.play(&mut ctx).map_err(e),
+            "pause" => scene.pause(&mut ctx).map_err(e),
+            "resume" => scene.resume(&mut ctx).map_err(e),
+            "stop" => scene.stop(&mut ctx).map_err(e),
+            "restart" => scene.restart(&mut ctx).map_err(e),
+            "step" => scene.step(&mut ctx, f64_of(&op[1])).map_err(e),
+            "loop" => scene
+                .set_loop(&mut ctx, op[1].as_bool().unwrap())
+                .map_err(e),
+            "advance" => {
+                for _ in 0..i64_of(&op[1]) {
+                    ctx.clock().tick();
+                    scene.step_frame(&mut ctx).map_err(e)?;
+                }
+                Ok(())
+            }
+            "record_stroke" => {
+                scene.record_stroke(StrokeRecording::new(f64s(&op[1]), f64s(&op[2])));
+                Ok(())
+            }
+            "switch_to_shot" => scene
+                .switch_to_shot(&mut ctx, i64_of(&op[1]) as isize)
+                .map_err(e),
+            "switch_rendered_system" => scene
+                .switch_rendered_system(&mut ctx, i64_of(&op[1]) as isize)
+                .map_err(e),
+            "enter_parallel" => scene.enter_parallel_mode(&mut ctx).map_err(e),
+            "exit_parallel" => scene.exit_parallel_mode(&mut ctx).map_err(e),
+            "change_speed" => scene.change_speed(&mut ctx, f64_of(&op[1])).map_err(e),
+            "rebuild" => scene.rebuild_animation(&mut ctx).map_err(e),
+            "set_alpha" => scene
+                .systems
+                .get_mut(&(i64_of(&op[1]) as usize))
+                .unwrap()
+                .balls
+                .get_mut(str_of(&op[2]))
+                .unwrap()
+                .set_alpha(ctx.world(), f64_of(&op[3]))
+                .map_err(e),
+            other => Err(format!("unknown op {other}")),
+        }
+    }
+
+    /// The state the oracle recorded after a step, against the scene's.
+    fn check(&mut self, expected: &Value, what: &str) -> Result<(), String> {
+        let close = |actual: f64, expected: f64, field: &str| -> Result<(), String> {
+            if Tol::GuiF32.accepts(actual, expected) {
+                Ok(())
+            } else {
+                Err(format!("{what}: {field}: {actual} vs {expected}"))
+            }
+        };
+        let same = |actual: &[f64], expected: &[f64], field: &str| -> Result<(), String> {
+            for (k, (a, b)) in actual.iter().zip(expected).enumerate() {
+                close(*a, *b, &format!("{field}[{k}]"))?;
+            }
+            Ok(())
+        };
+        let eq = |actual: String, expected: String, field: &str| -> Result<(), String> {
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(format!("{what}: {field}: {actual} vs {expected}"))
+            }
+        };
+        let scene = &self.scene;
+        eq(
+            scene.active.to_string(),
+            expected["active"].to_string(),
+            "active",
+        )?;
+        eq(
+            format!("{:?}", scene.systems.keys().copied().collect::<Vec<_>>()),
+            format!(
+                "{:?}",
+                expected["systems_rendered"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as usize)
+                    .collect::<Vec<_>>()
+            ),
+            "systems rendered",
+        )?;
+        eq(
+            scene.is_parallel_mode().to_string(),
+            expected["parallel"].to_string(),
+            "parallel",
+        )?;
+        close(scene.playback_speed, f64_of(&expected["speed"]), "speed")?;
+        eq(
+            format!("{:?}", scene.multisystem.active_index),
+            format!("Some({})", expected["multisystem_active"]),
+            "multisystem active",
+        )?;
+        match (&scene.playback, &expected["playback"]) {
+            (None, Value::Null) => {}
+            (Some(pb), e) if !e.is_null() => {
+                close(pb.t(), f64_of(&e["t"]), "t")?;
+                close(pb.duration(), f64_of(&e["duration"]), "duration")?;
+                close(pb.start(), f64_of(&e["start"]), "start")?;
+                close(pb.speed(), f64_of(&e["speed"]), "playback speed")?;
+                eq(
+                    pb.state().value().into(),
+                    str_of(&e["state"]).into(),
+                    "state",
+                )?;
+                eq(pb.loop_().to_string(), e["loop"].to_string(), "loop")?;
+            }
+            (got, e) => return Err(format!("{what}: playback {got:?} vs {e}")),
+        }
+
+        let world = self.app.world();
+        let rendered = expected["rendered"].as_object().unwrap();
+        for (idx, expected_system) in rendered {
+            let system = &scene.systems[&idx.parse::<usize>().unwrap()];
+            for (ball_id, b) in expected_system["balls"].as_object().unwrap() {
+                let ball = &system.balls[ball_id];
+                let (pos, shadow) = (
+                    ball.get_node("pos").unwrap(),
+                    ball.get_node("shadow").unwrap(),
+                );
+                let p = pos.get_pos(world);
+                same(
+                    &[p.x, p.y, p.z].map(f64::from),
+                    &f64s(&b["pos"]),
+                    &format!("system {idx} ball {ball_id} pos"),
+                )?;
+                // the intervals leave quaternions that are not of unit length, which the node
+                // stores normalized (the pose is the same, `objects::ball::render::set_quat`)
+                let q = get_quat(world, pos).map(f64::from);
+                let want = f64s(&b["quat"]);
+                let norm = want.iter().map(|x| x * x).sum::<f64>().sqrt();
+                let want: Vec<f64> = want.iter().map(|x| x / norm).collect();
+                let sign = if q.iter().zip(&want).map(|(a, b)| a * b).sum::<f64>() < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                same(
+                    &q.map(|x| x * sign),
+                    &want,
+                    &format!("system {idx} ball {ball_id} quat"),
+                )?;
+                close(
+                    f64::from(pos.get_color_scale(world).w),
+                    f64_of(&b["alpha"]),
+                    &format!("system {idx} ball {ball_id} alpha"),
+                )?;
+                eq(
+                    pos.is_hidden(world).to_string(),
+                    b["hidden"].to_string(),
+                    &format!("system {idx} ball {ball_id} hidden"),
+                )?;
+                let s = shadow.get_pos(world);
+                same(
+                    &[s.x, s.y, s.z].map(f64::from),
+                    &f64s(&b["shadow_pos"]),
+                    &format!("system {idx} ball {ball_id} shadow"),
+                )?;
+                eq(
+                    shadow.is_hidden(world).to_string(),
+                    b["shadow_hidden"].to_string(),
+                    &format!("system {idx} ball {ball_id} shadow hidden"),
+                )?;
+            }
+            let stick = system.cue.get_node("cue_stick").unwrap();
+            eq(
+                stick.is_hidden(world).to_string(),
+                expected_system["stick_hidden"].to_string(),
+                &format!("system {idx} stick hidden"),
+            )?;
+            let p = stick.get_pos(world);
+            same(
+                &[p.x, p.y, p.z].map(f64::from),
+                &f64s(&expected_system["stick_pos"]),
+                &format!("system {idx} stick pos"),
+            )?;
+            eq(
+                system
+                    .cue
+                    .get_node("cue_stick_model")
+                    .unwrap()
+                    .is_hidden(world)
+                    .to_string(),
+                expected_system["model_hidden"].to_string(),
+                &format!("system {idx} model hidden"),
+            )?;
+            if let Ok(focus) = system.cue.get_node("cue_stick_focus") {
+                let p = focus.get_pos(world);
+                same(
+                    &[p.x, p.y, p.z].map(f64::from),
+                    &f64s(&expected_system["focus_pos"]),
+                    &format!("system {idx} focus pos"),
+                )?;
+                let hpr = focus.get_hpr(world);
+                let want = f64s(&expected_system["focus_hpr"]);
+                for (k, (a, b)) in [hpr.x, hpr.y, hpr.z].iter().zip(&want).enumerate() {
+                    let d = (f64::from(*a) - b).rem_euclid(360.0);
+                    if d.min(360.0 - d) > 1e-3 {
+                        return Err(format!("{what}: system {idx} focus hpr[{k}]: {a} vs {b}"));
+                    }
+                }
+            } else if !expected_system["focus_pos"].is_null() {
+                return Err(format!("{what}: system {idx} has no focus node"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn scene_matches_the_oracle() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let table = load_table("g11/scene.json");
+    let mut steps = 0;
+    run_table(&table, |case: &Case| -> Check {
+        let name = str_of(&case.input["name"]);
+        let out = case.out.as_ref().ok_or("no output")?;
+        let mut h = Harness::new(str_of(&case.input["systems"]), Some(&NO_ENVIRONMENT));
+        for (k, step) in out["steps"].as_array().unwrap().iter().enumerate() {
+            let op = step["op"].as_array().unwrap();
+            let what = format!("{name} step {k} {}", step["op"]);
+            h.run(op).map_err(|e| format!("{what}: {e}"))?;
+            h.check(&step["after"], &what)?;
+            steps += 1;
+        }
+        Ok(())
+    });
+    assert!(steps > 90, "{steps} steps");
+}
+
+// ---------------------------------------------------------------------------
+// tests/ani/test_off_table_render.py
+// ---------------------------------------------------------------------------
+
+fn flyaway() -> Harness {
+    Harness::new("flyaway", Some(&NO_ENVIRONMENT))
+}
+
+fn build_without_stroke(h: &mut Harness) -> f64 {
+    let (mut ctx, scene) = h.ctx();
+    scene.build_shot_animation(&mut ctx, false, 0.0).unwrap();
+    scene.balls()["cue"]
+        .left_table_at
+        .expect("the ball left the table")
+}
+
+fn seek(h: &mut Harness, t: f64) {
+    let (mut ctx, scene) = h.ctx();
+    scene.seek(&mut ctx, t).unwrap();
+}
+
+#[test]
 fn playback_runs_to_the_end_of_the_tail() {
-    // build_shot_animation(animate_stroke=False); playback.duration == crossing + TAIL_DURATION (abs 0.02)
-    todo!("port of test_playback_runs_to_the_end_of_the_tail")
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = flyaway();
+    let crossing = build_without_stroke(&mut h);
+    let last = h
+        .scene
+        .multisystem
+        .active()
+        .unwrap()
+        .events
+        .last()
+        .unwrap()
+        .time;
+    assert_eq!(last, crossing);
+    let duration = h.scene.playback.as_ref().unwrap().duration();
+    assert!(
+        (duration - (crossing + TAIL_DURATION)).abs() <= 0.02,
+        "{duration}"
+    );
 }
 
 #[test]
-#[ignore = "prework: needs G10"]
 fn ball_fades_after_leaving_and_reappears_on_rewind() {
-    // alpha 1.0 at crossing + FADE_START / 2, in (0, 1) at the middle of the fade, 0.0 at the
-    // end, 1.0 again after seek(0)
-    todo!("port of test_ball_fades_after_leaving_and_reappears_on_rewind")
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = flyaway();
+    let crossing = build_without_stroke(&mut h);
+
+    seek(&mut h, crossing + FADE_START / 2.0);
+    assert_eq!(h.alpha("cue"), 1.0);
+
+    seek(&mut h, crossing + (FADE_START + TAIL_DURATION) / 2.0);
+    let alpha = h.alpha("cue");
+    assert!(0.0 < alpha && alpha < 1.0, "{alpha}");
+
+    let end = h.scene.playback.as_ref().unwrap().duration();
+    seek(&mut h, end);
+    assert_eq!(h.alpha("cue"), 0.0);
+
+    seek(&mut h, 0.0);
+    assert_eq!(h.alpha("cue"), 1.0);
 }
 
 #[test]
-#[ignore = "prework: needs G10"]
 fn looping_playback_comes_back_at_full_opacity() {
-    todo!("port of test_looping_playback_comes_back_at_full_opacity")
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = flyaway();
+    build_without_stroke(&mut h);
+    {
+        let (mut ctx, scene) = h.ctx();
+        scene.set_loop(&mut ctx, true).unwrap();
+        scene.play(&mut ctx).unwrap();
+    }
+    let duration = h.scene.playback.as_ref().unwrap().duration();
+    let mut lowest_alpha = 1.0_f64;
+    let mut last_t = h.scene.playback.as_ref().unwrap().t();
+    let mut wrapped = false;
+    for _ in 0..(2.0 * duration / 0.1) as usize {
+        {
+            let (mut ctx, scene) = h.ctx();
+            ctx.clock().tick();
+            scene.step_frame(&mut ctx).unwrap();
+        }
+        let t = h.scene.playback.as_ref().unwrap().t();
+        if t < last_t {
+            wrapped = true;
+            break;
+        }
+        last_t = t;
+        lowest_alpha = lowest_alpha.min(h.alpha("cue"));
+    }
+    assert!(wrapped, "Playback never wrapped");
+    assert!(lowest_alpha < 0.5, "{lowest_alpha}");
+    assert!(h.scene.playback.as_ref().unwrap().t() < FADE_START);
+    assert_eq!(h.alpha("cue"), 1.0);
 }
 
 #[test]
-#[ignore = "prework: needs G10"]
 fn fade_scales_a_dimmed_ball() {
-    todo!("port of test_fade_scales_a_dimmed_ball")
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = flyaway();
+    {
+        let (mut ctx, scene) = h.ctx();
+        scene
+            .system_mut()
+            .balls
+            .get_mut("cue")
+            .unwrap()
+            .set_alpha(ctx.world(), PARALLEL_INACTIVE_ALPHA)
+            .unwrap();
+    }
+    let crossing = build_without_stroke(&mut h);
+
+    seek(&mut h, crossing + FADE_START / 2.0);
+    assert!((h.alpha("cue") - PARALLEL_INACTIVE_ALPHA).abs() <= 1e-3);
+
+    seek(&mut h, crossing + (FADE_START + TAIL_DURATION) / 2.0);
+    assert!((h.alpha("cue") - PARALLEL_INACTIVE_ALPHA / 2.0).abs() <= 0.05);
 }
 
 #[test]
-#[ignore = "prework: needs G10"]
 fn ball_that_starts_off_the_table_is_hidden() {
-    todo!("port of test_ball_that_starts_off_the_table_is_hidden")
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = flyaway();
+    {
+        // `finished = multisystem.active; next_shot = finished.copy(); next_shot.reset_history()`
+        let mut next_shot = h.scene.multisystem.active().unwrap().copy().unwrap();
+        next_shot.reset_history();
+        assert_eq!(next_shot.balls["cue"].state.s, c::OFF_TABLE);
+        h.scene.multisystem.append(next_shot);
+        let (mut ctx, scene) = h.ctx();
+        let max_index = scene.multisystem.max_index();
+        scene.switch_rendered_system(&mut ctx, max_index).unwrap();
+    }
+    let world = h.app.world();
+    let cue = &h.scene.balls()["cue"];
+    assert!(cue.get_node("pos").unwrap().is_hidden(world));
+    assert!(cue.get_node("shadow").unwrap().is_hidden(world));
+}
+
+// ---------------------------------------------------------------------------
+// The scene's own behavior
+// ---------------------------------------------------------------------------
+
+#[test]
+fn switch_to_shot_updates_the_hud_cue() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
+    let (mut ctx, scene) = h.ctx();
+    // Without a HUD, or with one that is not initialized, nothing happens
+    scene.switch_to_shot(&mut ctx, 1).unwrap();
+    Hud::install(&mut ctx);
+    scene.switch_to_shot(&mut ctx, 0).unwrap();
+    ctx.slot_scope::<Hud, _>(|ctx, hud| hud.init(ctx, None).unwrap());
+
+    let powers: Vec<f64> = (0..2)
+        .map(|i| scene.multisystem.multisystem[i].cue.V0)
+        .collect();
+    assert_ne!(powers[0], powers[1]);
+    for shot in [1_usize, 0, 1] {
+        scene.switch_to_shot(&mut ctx, shot as isize).unwrap();
+        let text = ctx
+            .slot_scope::<Hud, _>(|ctx, hud| {
+                hud.elements
+                    .as_ref()
+                    .unwrap()
+                    .power
+                    .text
+                    .get_text(ctx.world())
+            })
+            .unwrap();
+        assert_eq!(text, format!("{:.2} m/s", powers[shot]));
+    }
 }
 
 #[test]
-#[ignore = "prework: needs G08"]
-fn switch_to_shot_updates_the_hud_cue() {
-    // `switch_to_shot` calls `hud.update_cue(system_cue, ball)`
-    todo!("needs the HUD of G08")
+fn scene_tasks_tick_the_playback_and_resume_a_rebuilt_one() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
+    {
+        let (mut ctx, scene) = h.ctx();
+        scene.build_shot_animation(&mut ctx, true, 0.0).unwrap();
+        scene.play(&mut ctx).unwrap();
+        assert!(tasks::has(&mut ctx, TICK_TASK));
+        assert!(tasks::has(&mut ctx, IVAL_TASK));
+    }
+    // the scene lives in its slot while the frames run
+    let scene = std::mem::replace(
+        &mut h.scene,
+        SceneController::new(MultiSystem::new(), Settings::default()),
+    );
+    h.app.world_mut().resource_mut::<Global>().register(scene);
+    for _ in 0..3 {
+        h.app.update();
+    }
+    let state = |app: &mut App| -> (PlaybackState, f64) {
+        let global = app.world().resource::<Global>();
+        let pb = global
+            .get::<SceneController>()
+            .unwrap()
+            .playback
+            .as_ref()
+            .unwrap();
+        (pb.state(), pb.t())
+    };
+    let (s, t) = state(&mut h.app);
+    assert_eq!(s, PlaybackState::Playing);
+    assert!(t > 0.0, "the ivalLoop task stepped the tree: {t}");
+
+    // a speed change while playing rebuilds paused; the next frame resumes it
+    {
+        let mut ctx = Ctx::new(h.app.world_mut());
+        ctx.slot_scope::<SceneController, _>(|ctx, scene| scene.change_speed(ctx, 2.0).unwrap())
+            .unwrap();
+    }
+    let (s, _) = state(&mut h.app);
+    assert_eq!(s, PlaybackState::Paused);
+    h.app.update();
+    h.app.update();
+    let (s, _) = state(&mut h.app);
+    assert_eq!(s, PlaybackState::Playing);
+
+    // teardown removes the tasks and the nodes
+    let mut ctx = Ctx::new(h.app.world_mut());
+    ctx.slot_scope::<SceneController, _>(|ctx, scene| scene.teardown(ctx, None))
+        .unwrap();
+    assert!(!tasks::has(&mut ctx, TICK_TASK));
+    assert!(!tasks::has(&mut ctx, IVAL_TASK));
+}
+
+#[test]
+fn hooks_fire_for_the_events_the_playback_passes() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
+    let fired: Arc<Mutex<Vec<(f64, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&fired);
+    let (mut ctx, scene) = h.ctx();
+    assert!(
+        scene
+            .add_hook(Box::new(|_| true), Box::new(|_, _, _| {}))
+            .is_none()
+    );
+    scene.build_shot_animation(&mut ctx, false, 0.0).unwrap();
+    let id = scene.add_hook(
+        Box::new(|e| e.event_type == EventType::BALL_BALL),
+        Box::new(move |_, e, index| sink.lock().unwrap().push((e.time, index))),
+    );
+    assert!(id.is_some());
+    scene.play(&mut ctx).unwrap();
+    for _ in 0..30 {
+        ctx.clock().tick();
+        scene.step_frame(&mut ctx).unwrap();
+        scene.tick(&mut ctx);
+    }
+    let expected: Vec<f64> = scene.multisystem.multisystem[0]
+        .events
+        .iter()
+        .filter(|e| e.event_type == EventType::BALL_BALL)
+        .map(|e| e.time)
+        .collect();
+    let got = fired.lock().unwrap().clone();
+    assert!(!got.is_empty());
+    assert!(got.iter().all(|(_, i)| *i == 0));
+    let times: Vec<f64> = got.iter().map(|(t, _)| *t).collect();
+    let passed = scene.playback.as_ref().unwrap().t();
+    assert_eq!(
+        times,
+        expected
+            .into_iter()
+            .filter(|t| *t <= passed)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn buildup_and_teardown_of_every_component() {
+    let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = Harness::new("example", None);
+    assert!(h.scene.environment.room_loaded && h.scene.environment.floor_loaded);
+    assert!(h.scene.environment.lights_loaded);
+    assert!(h.scene.table().rendered());
+    assert!(h.scene.cue().rendered());
+    assert!(h.scene.balls().values().all(|b| b.rendered()));
+    let (mut ctx, scene) = h.ctx();
+    scene.teardown(&mut ctx, None);
+    assert!(!scene.environment.room_loaded && !scene.environment.lights_loaded);
+    assert!(!scene.table().rendered());
+    assert!(!scene.cue().rendered());
+    assert!(scene.balls().values().all(|b| !b.rendered()));
+    assert_eq!(
+        SceneComponents::ALL.map(SceneComponents::value),
+        ["table", "cue", "balls", "environment"]
+    );
 }

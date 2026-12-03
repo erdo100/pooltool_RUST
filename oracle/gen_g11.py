@@ -437,6 +437,9 @@ def stroke_tracks(out: Path) -> None:
         for _ in range(n_strokes):
             n = int(rng.integers(0, 9))
             durations = [float(x) for x in rng.choice([0.0004, 0.0136, 0.0333333, 0.0777, 0.1234, 0.25, 0.4], size=n)]
+            while sum(durations) > 0.95:  # a recording is trimmed to the last second (MAX_STROKE_SECONDS)
+                durations.pop()
+            n = len(durations)
             xs = [0.0] + [float(x) for x in rng.uniform(-0.05, 0.3, size=n)]
             strokes.append({"durations": durations, "xs": xs, "y": float(rng.uniform(-0.1, 0.0)), "z": float(rng.uniform(0, 0.03))})
         nodes = [NodePath(f"stick{i}") for i in range(n_strokes)]
@@ -500,11 +503,335 @@ def stroke_tracks(out: Path) -> None:
     )
 
 
+# --------------------------------------------------------------------------------------
+# The scene: SceneController against the real application (offscreen)
+# --------------------------------------------------------------------------------------
+
+_INTERFACE: dict[str, Any] = {}
+
+SCENE_DT = 0.1
+"""Seconds per frame of the non-real-time clock the scenarios advance by (``tests/ani/_helpers.py``)."""
+
+STROKE = {
+    "positions": [0.0, 0.03, 0.08, 0.15, 0.2, 0.15, 0.1, 0.05, 0.0, -0.02],
+    "times": [0.0, 0.05, 0.11, 0.18, 0.26, 0.34, 0.41, 0.46, 0.5, 0.52],
+}
+
+
+def _interface() -> Any:
+    if "interface" in _INTERFACE:
+        return _INTERFACE["interface"]
+    import os
+
+    from panda3d.core import loadPrcFileData
+
+    display = os.environ.get("ORACLE_PANDA_DISPLAY")
+    if display:
+        loadPrcFileData("", f"load-display {display}")
+
+    from pooltool.ani.animate import DEFAULT_FBF_CONFIG, Interface
+    from pooltool.ani.globals import Global
+
+    interface = Interface(DEFAULT_FBF_CONFIG)
+    Global.mode_mgr.update_event_baseline()
+    _INTERFACE["interface"] = interface
+    return interface
+
+
+def _flyaway_shot():
+    import pooltool.constants as const
+    from pooltool.evolution.engine import SimulationEngine
+    from pooltool.evolution.event_based.simulate import simulate
+    from pooltool.objects.ball.datatypes import Ball
+    from pooltool.objects.cue.datatypes import Cue
+    from pooltool.objects.table.datatypes import Table
+    from pooltool.physics.resolve.resolver import default_resolver_3d
+    from pooltool.system.datatypes import System
+
+    table = Table.default()
+    ball = Ball.create("cue")
+    ball.state.rvw[0] = [0.1, table.l / 4, ball.params.R + 0.2]
+    ball.state.rvw[1] = [-2.0, 0.3, 1.0]
+    ball.state.s = const.airborne
+    shot = System(cue=Cue(cue_ball_id="cue"), table=table, balls=(ball,))
+    engine = SimulationEngine(is_3d=True, resolver=default_resolver_3d())
+    simulate(shot, engine=engine, inplace=True)
+    return shot
+
+
+def _example_shots():
+    from pooltool.evolution import simulate
+    from pooltool.system.datatypes import System
+
+    shots = []
+    for V0 in (1.5, 3.0):
+        shot = System.example()
+        shot.cue.set_state(V0=V0)
+        simulate(shot, inplace=True)
+        shots.append(shot)
+    return shots
+
+
+def _scene_scenarios() -> list[dict[str, Any]]:
+    seeks = lambda *ts: [["seek", float(t)] for t in ts]  # noqa: E731
+    example = [
+        ["build", True, 0.0],
+        *seeks(0.0, 0.1, 0.3, 1.0, 2.5, 100.0, 0.0),
+        ["record_stroke", STROKE["positions"], STROKE["times"]],
+        ["build", True, 0.0],
+        *seeks(-0.52, -0.5, -0.3, -0.25, -0.01, 0.0, 0.4, 0.0, -0.4, 100.0, -100.0),
+        ["play"],
+        ["advance", 3],
+        ["pause"],
+        ["advance", 2],
+        ["step", 0.25],
+        ["step", -0.5],
+        ["resume"],
+        ["advance", 4],
+        ["loop", True],
+        ["advance", 40],
+        ["stop"],
+        ["restart"],
+        ["switch_to_shot", 1],
+        *seeks(0.0, 0.5, 2.0),
+        ["switch_to_shot", 0],
+        *seeks(-0.5, -0.3, 0.0, 1.0),
+        ["play"],
+        ["advance", 2],
+        ["change_speed", 2.0],
+        ["advance", 1],
+        *seeks(-0.3, 0.0, 1.0),
+        ["change_speed", 0.25],
+        *seeks(-0.1, 0.5),
+        ["enter_parallel"],
+        *seeks(0.0, 0.2, 1.0, 100.0),
+        ["switch_to_shot", 1],
+        *seeks(0.0, 0.2, 1.0),
+        ["switch_to_shot", 0],
+        ["exit_parallel"],
+        *seeks(0.0, 0.7),
+        ["rebuild"],
+        ["build", False, 0.4],
+        *seeks(0.0, 0.4, 100.0),
+        ["switch_rendered_system", 1],
+        ["build", True, 0.0],
+        *seeks(0.0, 0.8),
+    ]
+    flyaway = [
+        ["build", False, 0.0],
+        ["seek", "crossing+fade_start/2"],
+        ["seek", "crossing+(fade_start+tail)/2"],
+        ["seek", "crossing+tail-0.1"],
+        ["seek", "end"],
+        ["seek", 0.0],
+        ["loop", True],
+        ["play"],
+        ["advance", 5],
+        ["advance", 5],
+        ["advance", 5],
+        ["advance", 5],
+        ["advance", 5],
+        ["advance", 5],
+        ["advance", 5],
+        ["set_alpha", 0, "cue", 0.3],
+        ["build", False, 0.0],
+        ["seek", "crossing+fade_start/2"],
+        ["seek", "crossing+(fade_start+tail)/2"],
+        ["seek", "end"],
+        ["record_stroke", STROKE["positions"], STROKE["times"]],
+        ["build", True, 0.0],
+        ["seek", -0.3],
+        ["seek", "crossing+0.3"],
+        ["enter_parallel"],
+        ["seek", 0.5],
+    ]
+    starts_off = [
+        ["switch_rendered_system", 1],
+        ["build", False, 0.0],
+        ["seek", 0.0],
+        ["seek", "end"],
+        ["switch_to_shot", 0],
+        ["seek", "crossing+fade_start/2"],
+    ]
+    return [
+        {"name": "example_two_shots", "systems": "example", "ops": example},
+        {"name": "flyaway", "systems": "flyaway", "ops": flyaway},
+        {"name": "ball_starts_off_the_table", "systems": "flyaway_then_reset", "ops": starts_off},
+    ]
+
+
+def scene(out: Path) -> None:
+    from direct.interval.IntervalGlobal import ivalMgr
+    from panda3d.core import ClockObject
+
+    import pooltool.constants as const
+    from pooltool.ani.globals import Global
+    from pooltool.ani.off_table import FADE_START, TAIL_DURATION
+    from pooltool.ani.scene import visual
+    from pooltool.objects.cue.render import StrokeRecording
+    from pooltool.system.datatypes import multisystem
+
+    import random
+
+    random.seed(11)
+    np.random.seed(11)  # the initial orientation of the balls is random
+    interface = _interface()
+    clock = ClockObject.get_global_clock()
+    clock.set_mode(ClockObject.M_non_real_time)
+    clock.set_dt(SCENE_DT)
+
+    shots = _example_shots()
+    flyaway = _flyaway_shot()
+    next_shot = flyaway.copy()
+    next_shot.reset_history()
+    assert next_shot.balls["cue"].state.s == const.off_table
+    systems = {
+        "example": shots,
+        "flyaway": [flyaway],
+        "flyaway_then_reset": [flyaway, next_shot],
+    }
+    sysdir = out / SUB / "scene_systems"
+    sysdir.mkdir(parents=True, exist_ok=True)
+    for name, group in systems.items():
+        for i, s in enumerate(group):
+            s.save(sysdir / f"{name}_{i}.msgpack")
+
+    def vec(v: Any) -> list[float]:
+        return [float(x) for x in v]
+
+    def snap() -> dict[str, Any]:
+        pb = visual.playback
+        state: dict[str, Any] = {
+            "active": visual.active,
+            "systems_rendered": sorted(visual.systems),
+            "parallel": visual.is_parallel_mode,
+            "speed": float(visual.playback_speed),
+            "multisystem_active": multisystem.active_index,
+            "playback": None
+            if pb is None
+            else {
+                "t": float(pb.t),
+                "state": pb.state.value,
+                "duration": float(pb.duration),
+                "start": float(pb.start),
+                "loop": bool(pb.loop),
+                "speed": float(pb.speed),
+            },
+        }
+        rendered = {}
+        for idx, sr in visual.systems.items():
+            balls = {}
+            for ball_id, b in sr.balls.items():
+                pos = b.get_node("pos")
+                shadow = b.get_node("shadow")
+                balls[ball_id] = {
+                    "pos": vec(pos.getPos()),
+                    "quat": vec(pos.getQuat()),
+                    "alpha": float(pos.getColorScale()[3]),
+                    "hidden": bool(pos.is_hidden()),
+                    "shadow_pos": vec(shadow.getPos()),
+                    "shadow_hidden": bool(shadow.is_hidden()),
+                }
+            stick = sr.cue.get_node("cue_stick")
+            focus = sr.cue.nodes.get("cue_stick_focus")
+            rendered[str(idx)] = {
+                "balls": balls,
+                "stick_hidden": bool(stick.is_hidden()),
+                "stick_pos": vec(stick.getPos()),
+                "model_hidden": bool(sr.cue.get_node("cue_stick_model").is_hidden()),
+                "focus_hpr": None if focus is None else vec(focus.getHpr()),
+                "focus_pos": None if focus is None else vec(focus.getPos()),
+            }
+        state["rendered"] = rendered
+        return state
+
+    cases = []
+    for sc in _scene_scenarios():
+        multisystem.reset()
+        for s in systems[sc["systems"]]:
+            multisystem.append(s.copy())
+        interface.create_scene()
+        steps = []
+        crossing = None
+        try:
+            for op in sc["ops"]:
+                name = op[0]
+                if name == "build":
+                    visual.build_shot_animation(animate_stroke=op[1], trailing_buffer=op[2])
+                elif name == "seek":
+                    t = op[1]
+                    if isinstance(t, str):
+                        pb = visual.playback
+                        crossing = visual.balls["cue"].left_table_at
+                        assert crossing is not None or t == "end"
+                        t = {
+                            "crossing+fade_start/2": lambda: crossing + FADE_START / 2,
+                            "crossing+(fade_start+tail)/2": lambda: crossing + (FADE_START + TAIL_DURATION) / 2,
+                            "crossing+tail-0.1": lambda: crossing + TAIL_DURATION - 0.1,
+                            "crossing+0.3": lambda: crossing + 0.3,
+                            "end": lambda: pb.duration,
+                        }[t]()
+                    visual.playback.seek(float(t))
+                elif name == "play":
+                    visual.playback.play()
+                elif name == "pause":
+                    visual.playback.pause()
+                elif name == "resume":
+                    visual.playback.resume()
+                elif name == "stop":
+                    visual.playback.stop()
+                elif name == "restart":
+                    visual.playback.restart()
+                elif name == "step":
+                    visual.playback.step(op[1])
+                elif name == "loop":
+                    visual.playback.loop = op[1]
+                elif name == "advance":
+                    for _ in range(op[1]):
+                        clock.tick()
+                        ivalMgr.step()
+                elif name == "record_stroke":
+                    visual.record_stroke(StrokeRecording(positions=list(op[1]), times=list(op[2])))
+                elif name == "switch_to_shot":
+                    visual.switch_to_shot(op[1])
+                elif name == "switch_rendered_system":
+                    visual.switch_rendered_system(op[1])
+                elif name == "enter_parallel":
+                    visual.enter_parallel_mode()
+                elif name == "exit_parallel":
+                    visual.exit_parallel_mode()
+                elif name == "change_speed":
+                    visual.change_speed(op[1])
+                elif name == "rebuild":
+                    visual.rebuild_animation()
+                elif name == "set_alpha":
+                    visual.systems[op[1]].balls[op[2]].set_alpha(op[3])
+                else:
+                    raise ValueError(name)
+                steps.append({"op": op, "after": snap(), "crossing": crossing})
+        finally:
+            Global.mode_mgr.end_mode()
+            interface.close_scene()
+        cases.append({"in": {"name": sc["name"], "systems": sc["systems"], "ops": sc["ops"]}, "out": {"steps": steps}})
+    c.write_table(
+        out / SUB / "scene.json",
+        {
+            "function": "pooltool.ani.scene.SceneController",
+            "note": "scripted scenes in the offscreen Interface (clock non-real-time, dt 0.1 per advance): the state of the "
+            "playback and of the nodes after every operation; the systems are in scene_systems/<name>_<i>.msgpack",
+            "n_cases": len(cases),
+            "n_errors": 0,
+        },
+        [c.to_data(x) for x in cases],
+    )
+
+
 def generate(out: Path) -> None:
     off_table(out)
     playback(out)
     interval_effects(out)
     stroke_tracks(out)
+    scene(out)
 
 
 if __name__ == "__main__":
