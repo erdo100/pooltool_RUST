@@ -161,6 +161,11 @@ impl NodePath {
     }
 
     /// `detach_node()`: takes the node out of the tree (it stays alive).
+    ///
+    /// Do not follow it with `reparent_to` in the same frame under a hidden node: Bevy's
+    /// visibility propagation treats the `ChildOf` that was removed as "no parent" and
+    /// makes an inherited node visible. Reparent directly instead (`reparent_to` replaces
+    /// the parent without a removal).
     pub fn detach_node(&self, world: &mut World) {
         world.entity_mut(self.e()).remove::<ChildOf>();
     }
@@ -487,24 +492,14 @@ impl NodePath {
 
     // -- visibility --------------------------------------------------------
 
-    /// `hide()`: hides the node and its whole subtree (Panda's `NodePath::hide`).
-    ///
-    /// Bevy's visibility propagation walks into the children of a node only when the
-    /// `InheritedVisibility` of that node changes, so a subtree that was reparented or
-    /// built in the same frame can keep a stale `true` under a hidden node (observed
-    /// with the cue: the `cue_stick` node `Hidden`, the cylinder of its model drawn).
-    /// The subtree is brought up to date here, in the order Bevy computes it.
+    /// `hide()`.
     pub fn hide(&self, world: &mut World) {
         world.entity_mut(self.e()).insert(Visibility::Hidden);
-        refresh_inherited_visibility(world, self.e());
     }
 
-    /// `show()`: the node follows its parent again; the subtree is brought up to date as
-    /// in [`NodePath::hide`] (a `hide` and a `show` between two frames must not leave
-    /// the subtree hidden).
+    /// `show()`.
     pub fn show(&self, world: &mut World) {
         world.entity_mut(self.e()).insert(Visibility::Inherited);
-        refresh_inherited_visibility(world, self.e());
     }
 
     /// `is_hidden()`: the node or any ancestor is hidden.
@@ -672,39 +667,6 @@ fn find_in(world: &World, node: Entity, segments: &[&str]) -> Option<Entity> {
     find_all(world, node, segments).into_iter().next()
 }
 
-/// Writes the `InheritedVisibility` of `root` and of everything below it the way
-/// Bevy's `visibility_propagate_system` defines it: `Visible` is visible, `Hidden` is
-/// hidden, `Inherited` follows the parent (a node without a parent is visible).
-fn refresh_inherited_visibility(world: &mut World, root: Entity) {
-    let parent_visible = world
-        .get::<ChildOf>(root)
-        .and_then(|p| world.get::<InheritedVisibility>(p.parent()))
-        .is_none_or(|v| v.get());
-    let mut stack = vec![(root, parent_visible)];
-    while let Some((entity, parent_visible)) = stack.pop() {
-        let Some(visibility) = world.get::<Visibility>(entity).copied() else {
-            continue;
-        };
-        let visible = match visibility {
-            Visibility::Visible => true,
-            Visibility::Hidden => false,
-            Visibility::Inherited => parent_visible,
-        };
-        if let Some(mut inherited) = world.get_mut::<InheritedVisibility>(entity)
-            && inherited.get() != visible
-        {
-            *inherited = if visible {
-                InheritedVisibility::VISIBLE
-            } else {
-                InheritedVisibility::HIDDEN
-            };
-        }
-        if let Some(children) = world.get::<Children>(entity) {
-            stack.extend(children.iter().map(|c| (c, visible)));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,47 +774,5 @@ mod tests {
         // In the parent's frame the half scale shows.
         let (pmin, _) = render.get_tight_bounds(&w).unwrap();
         assert!(pmin.abs_diff_eq(Vec3::new(-0.5, -1.0, -1.5), 1e-6));
-    }
-
-    /// The cue: `cue_stick` hidden, the cylinder of its model kept a stale
-    /// `InheritedVisibility(true)` (Bevy walks into the children only when the parent's
-    /// value changes). `hide` brings the subtree up to date; `show` brings it back.
-    #[test]
-    fn hide_hides_the_whole_subtree_even_with_stale_inherited_visibility() {
-        let (mut w, render) = world_with_root();
-        let stick = render.attach_new_node(&mut w, "cue_stick");
-        let model = stick.attach_new_node(&mut w, "cue_stick_model");
-        let cylinder = model.attach_new_node(&mut w, "Cylinder");
-        for n in [render, stick, model, cylinder] {
-            *w.get_mut::<InheritedVisibility>(n.e()).unwrap() = InheritedVisibility::VISIBLE;
-        }
-        stick.hide(&mut w);
-        for n in [stick, model, cylinder] {
-            assert!(!w.get::<InheritedVisibility>(n.e()).unwrap().get());
-        }
-        assert!(w.get::<InheritedVisibility>(render.e()).unwrap().get());
-        stick.show(&mut w);
-        for n in [stick, model, cylinder] {
-            assert!(w.get::<InheritedVisibility>(n.e()).unwrap().get());
-        }
-    }
-
-    /// A node of the subtree that is hidden itself stays hidden after the parent is shown
-    /// again, and `hide` followed by `show` in one frame does not leave anything hidden.
-    #[test]
-    fn show_follows_the_parent_and_keeps_hidden_children_hidden() {
-        let (mut w, render) = world_with_root();
-        let a = render.attach_new_node(&mut w, "a");
-        let b = a.attach_new_node(&mut w, "b");
-        let c = a.attach_new_node(&mut w, "c");
-        for n in [render, a, b, c] {
-            *w.get_mut::<InheritedVisibility>(n.e()).unwrap() = InheritedVisibility::VISIBLE;
-        }
-        b.hide(&mut w);
-        a.hide(&mut w);
-        a.show(&mut w);
-        assert!(w.get::<InheritedVisibility>(a.e()).unwrap().get());
-        assert!(w.get::<InheritedVisibility>(c.e()).unwrap().get());
-        assert!(!w.get::<InheritedVisibility>(b.e()).unwrap().get());
     }
 }
