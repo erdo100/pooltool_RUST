@@ -13,8 +13,9 @@
 //!   spelling that `general.yaml` uses, and the defaults of the settings it states;
 //! * `docs/parity-status.md` names the test file of every package of the core.
 //!
-//! `no_prework_markers_remain` is ignored until G16 is merged: it fails while a
-//! `PREWORK(X03)` marker is left in the documentation.
+//! * no `PREWORK(X03)` marker is left in the documentation;
+//! * the options of `run-pooltool` in `docs/building.md` are those of its `main.rs`;
+//! * `docs/parity-status.md` names the test file of every package of the GUI.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -362,7 +363,24 @@ fn parity_page_names_every_core_test_file() {
 }
 
 #[test]
-#[ignore = "prework: needs G16"]
+fn parity_page_names_every_gui_test_file() {
+    let page = read("docs/parity-status.md");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(repo().join("crates/pooltool_gui/tests")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if let Some(stem) = name.strip_suffix(".rs")
+            && !page.contains(&format!("tests/{stem}.rs"))
+        {
+            missing.push(name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "docs/parity-status.md does not mention {missing:?}"
+    );
+}
+
+#[test]
 fn no_prework_markers_remain() {
     let mut found = Vec::new();
     for (file, text) in doc_files() {
@@ -375,14 +393,38 @@ fn no_prework_markers_remain() {
     assert!(found.is_empty(), "PREWORK markers left: {found:?}");
 }
 
+/// The options `run_pooltool/src/main.rs` accepts are the ones `docs/building.md` names.
 #[test]
-#[ignore = "prework: needs G16"]
 fn gui_pages_name_the_run_pooltool_options() {
-    // After G16 the docs state the options of `run-pooltool`; they must be the ones
-    // the binary accepts. PREWORK(X03): needs G16: parse `crates/run_pooltool/src/main.rs`
-    // (or its `--help` text) and compare with `docs/building.md`.
+    let main = read("crates/run_pooltool/src/main.rs");
     let page = read("docs/building.md");
     assert!(page.contains("run-pooltool --help"));
+    let mut options = BTreeSet::new();
+    for arm in main
+        .lines()
+        .filter(|l| l.contains("=>") && l.contains("\"--"))
+    {
+        let arm = arm.split("=>").next().unwrap();
+        for part in arm.split('"') {
+            if part.starts_with("--") {
+                options.insert(part.to_string());
+            }
+        }
+    }
+    assert_eq!(
+        options,
+        ["--help", "--monitor"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        "run-pooltool options changed: update docs/building.md and this test"
+    );
+    for option in &options {
+        assert!(
+            page.contains(option.as_str()),
+            "docs/building.md names {option}"
+        );
+    }
 }
 
 /// The checkable paths among `tokens` that do not exist, as `file: path`.

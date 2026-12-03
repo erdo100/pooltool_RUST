@@ -96,7 +96,10 @@ CONTRACT.md 10.3 (every style and cloth from two views) are reviewed by the user
 three-cushion and sum to three are compared with Python's `null` model with
 `graphics.table = false`.
 
-<!-- PREWORK(X03): needs G16: add a short "In the game" section with the real menu path,
-     a screenshot of the carom styles from `pooltool_gui/examples/g18_carom_screens.rs`
-     and the settings menu once the menus are wired into `run-pooltool`
-     (G07 and G16). -->
+## In the game
+
+The menu path is **Settings**, then Graphics: "Carom Table" and "Carom Cloth" come after
+"HUD Elements" and write `table_style` and `cloth` into `general.yaml`. They are read when a
+game is started (**New Game**, **Start Game**) and only change billiard tables
+(three-cushion and sum to three). `crates/pooltool_gui/examples/g18_carom_screens.rs`
+renders every style and cloth.

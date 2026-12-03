@@ -97,7 +97,28 @@ pass through `f32` node transforms are compared with the `GuiF32` tolerance clas
 screens are compared with the oracle's screenshots in the `Image` class
 (CONTRACT.md 5.6 and 10.3).
 
-<!-- PREWORK(X03): needs G16: the GUI architecture section (the game loop in animate.rs,
-     the mode machine and the interact/viewer entry points, the `run-pooltool` command
-     line and its options) is written after G16 is merged; this page then gets one
-     section "The game" below this line. -->
+### The game
+
+`pooltool_gui::animate` is `ani/animate.py`. Python's `ShowBase` is the Bevy `App`; the
+`Interface` is built when the window exists and registers the singletons that Python has from
+its imports (`visual`, `hud`, `cue_avoid`, `cam`) as slots of `Global`. Three users sit on it:
+
+* `Game`: `run-pooltool`; starts in the menu mode (`run_game` runs the Bevy app);
+* `ShotViewer`: `pooltool_gui::interact::show(&System)` for one or more simulated shots, closed
+  with escape;
+* `FrameStepper`: renders a shot frame by frame offscreen (the image export of G20).
+
+Behavior lives in **modes** (`crates/pooltool_gui/src/modes/`): menu, aim, view, stroke,
+calculate, shot, call shot, ball in hand, pick ball, camera save and load, purgatory (the
+window lost focus) and game over. The mode machine changes between them on keys and on
+events; the transitions and the keys of every mode are in
+[`port/keys.md`](../port/keys.md) (appendix B). The menus are in `menu/`, the heads-up display
+in `hud.rs`, the camera in `camera/`, the scene and its playback in `scene.rs` and
+`playback.rs`, balls, table and cue in `objects/`. Modes are tested through traces: O03 drove
+the real Python game and recorded the state after every step, and `g16_traces.rs` replays the
+21 scenarios.
+
+Differences you may notice: the game is a Bevy window loop (`show` can open the viewer once
+per process), a handler that fails ends the program with an error where Python's exception
+ends Panda's task manager, the simulation is not warmed up by a compile step (D3), and
+the cue-ball pick mode `q` prints a message and returns instead of crashing (D4).

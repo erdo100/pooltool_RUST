@@ -74,8 +74,8 @@ Windows (use `oracle/run.sh` with the same arguments on Linux and macOS):
 `--only` takes the keys of `GENERATORS` in `oracle/gen_all.py`. At the time of writing:
 `ptmath`, `physics`, `detect`, `resolve`, `objects`, `simulation`, `rules`, `playback`,
 `layouts`, `serialization`, `gui_layout`, `upstream_tests`, `c01`, `c02`, `c05`, `c06`,
-`c07`, `c08`, `c11`, `c14`, `c15`, `c16`, `c21`, `c26`, `c28`, `g01`, `g02`, `g04`, `g06`,
-`g09`, `g17`, `o03` (mode traces) and `inventory` (last: it writes `INVENTORY.md` and
+`c07`, `c08`, `c11`, `c14`, `c15`, `c16`, `c21`, `c26`, `c28`, `g01`, `g02`, `g04`, `g05`, `g06`,
+`g09`, `g10`, `g11`, `g13`, `g17`, `o03` (mode traces) and `inventory` (last: it writes `INVENTORY.md` and
 copies `oracle/fixtures_readme.md` to `fixtures/README.md`). A generator is a module
 `gen_*.py` with `generate(out: Path)`; everything random is seeded, so the output does not
 depend on the order or on the other generators.

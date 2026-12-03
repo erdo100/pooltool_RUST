@@ -87,14 +87,52 @@ Debug-build numbers are meaningless; compare release builds on a machine on main
 
 ## The GUI
 
-<!-- PREWORK(X03): needs G16 (and its inputs G05, G07, G08, G10 to G15): the GUI status
-     table. Merged on main when this page was written: G01 (runtime and module tree),
-     G02 (2D layer, text, fonts), G03 (simplepbr, environment), G04 (scene numerics),
-     G06 (camera), G09 (ball and table render), G17 (image formats), G18 (carom tables).
-     The final page lists, per screen of CONTRACT.md 10.3, the Image metrics of
-     `crates/pooltool_gui/examples/look_parity.rs` (G19) and the mode traces of O03.
-     Until then: `cargo test -p pooltool_gui` runs the headless tests of the merged packages. -->
+`cargo test -p pooltool_gui -p run_pooltool -p carom_tables` runs headless: no window and no
+GPU. All of it passes; the numbers below are the state when this page was written
+(about 550 tests; the ones marked "ignored" are listed after the table). Reference data comes
+from the real pooltool driven through Panda3D 1.11 on the reference machine: layout dumps
+(`fixtures/gui/layout`), mode traces (`fixtures/gui/traces`, 26 scenarios), scene dumps and
+the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are compared in the
+`GuiF32` class ([CONTRACT.md](../CONTRACT.md) 5.6).
 
-Not yet written: the screen-by-screen look-parity table, the mode-trace status and the
-list of remaining differences (the look-parity tool and the P-packages come after the
-game itself).
+| Package | What | Test file | Passed | Reference data |
+|---|---|---|---:|---|
+| G01 | Panda runtime on Bevy: HPR, tasks, messenger, clock, mouse, window | `tests/g01.rs` | 30 | `gui/g01` |
+| G02 | 2D layer, text, fonts, frame-rate meter | `tests/g02.rs` | 23 | `gui/g02`, `gui/layout` |
+| G03 | simplepbr, loader, lights, environment | `tests/g03.rs` | 12 | `gui/layout` (scene dumps) |
+| G04 | scene numerics, table box, utils | `tests/g04.rs` | 20 | `g04` |
+| G05 | DirectGui widgets, `alignTo`, text overlay | `tests/g05.rs` | 20 | `g05`, `gui/layout` |
+| G06 | camera and its six states | `tests/g06.rs` | 11 | `g06` |
+| G07 | the three menus and the settings writes | `tests/g07.rs` | 24 | `gui/layout` (`menu_*`) |
+| G08 | HUD: all eight elements, log window | `tests/g08.rs` | 17 | `gui/layout` (`hud_*`) |
+| G09 | ball and table render | `tests/g09.rs` | 25 | `g09` |
+| G10 | cue render, collision solids | `tests/g10.rs` | 19 | `g10` |
+| G11 | scene, playback, off-table tail | `tests/g11.rs` | 57 | `g11`, `playback` |
+| G12 | menu, purgatory, camera slots, game over, mode machinery | `tests/g12.rs` | 19 | `gui/traces` |
+| G13 | aim, view, stroke, cue avoidance | `tests/g13.rs` | 18 | `g13`, `gui/traces` |
+| G14 | call shot, ball in hand, pick ball | `tests/g14.rs` | 25 | `gui/traces` |
+| G15 | calculate and shot modes | `tests/g15.rs` | 19 | `gui/traces` |
+| G16 | game, viewer, entry point; `run-pooltool` | `tests/g16.rs`, `tests/g16_traces.rs`, `crates/run_pooltool/src/main.rs` | 38 + 21 + 4 | `gui/traces` (21 scenarios replayed) |
+| G17 | image file formats | `tests/g17.rs` | 29 | `gui/g17` |
+| G18 | carom tables in the game | `tests/g18.rs` and `crates/carom_tables/tests/carom_tables.rs` | 10 + 6 | none (deviation D1) |
+
+The unit tests inside `crates/pooltool_gui/src` add 103 tests.
+
+Not run by `cargo test`: five tests are `ignored` with a reason: two open a window and need a
+display and a GPU (`g16.rs`: the menu-to-aim-to-menu flow and `interact::show`; run them with
+`cargo test -p pooltool_gui --test g16 -- --ignored` on the reference machine); three are
+placeholders in `g12.rs` and `g15.rs` that stayed ignored although the packages they waited
+for are merged (the replays are done by `g16_traces.rs`).
+
+### What is not done
+
+* **Look parity.** The screens of CONTRACT.md 10.3 are not yet rendered next to the oracle's
+  screenshots (`fixtures/gui/screens`); the look-parity tool (G19), the offscreen image export
+  (G20) and the fixes that the comparison will ask for (P-packages) come after the game
+  itself. Until then the look is checked by the layout dumps and the examples in
+  `crates/pooltool_gui/examples/` (`g08_hud_screen`, `g09_rack_screens`,
+  `g18_carom_screens`, `scene_spike`, ...), which a person looks at.
+* **Mode flows that need a GPU** run only on the reference machine (above).
+* **Deliberate differences**: no warm-up compile (D3), `pick ball` (`q`) prints a message instead
+  of crashing (D4), key `i` logs instead of starting a debugger (D5; CONTRACT.md 12.2), and
+  `interact::show` opens its window once per process (a Bevy limit, noted in `interact.rs`).

@@ -20,12 +20,35 @@ model ([docs/settings.md](docs/settings.md)).
 
 **Status:** work in progress. The core (physics, simulation, rules, AI, layouts, file
 formats, settings) is ported and verified against the oracle; the interactive game is
-being built. Details: [`docs/parity-status.md`](docs/parity-status.md). The plan and the
+ported package by package; the look-parity check against the original screenshots
+is still to come. Details: [`docs/parity-status.md`](docs/parity-status.md). The plan and the
 rules for the port are in [`CONTRACT.md`](CONTRACT.md); the pinned upstream version is in
 [`UPSTREAM.md`](UPSTREAM.md).
 
-<!-- PREWORK(X03): needs G16: "Playing" section (starting the game, keys, menus, one
-     screenshot) and the final status sentence once the game is merged. -->
+## Playing
+
+```
+cargo run --release --bin run-pooltool
+```
+
+The window opens on the main menu with the buttons **New Game**, **Settings** and **Quit**.
+**New Game** (shortcut `n`) opens the game options; **Start Game** racks the table and
+puts you in aim mode. The keys are the ones of pooltool; the ones you need first:
+
+| Key | Does |
+|---|---|
+| mouse move | turn the camera around the cue ball (aim mode) |
+| `e`, `b`, `x` (held) | mouse changes english, cue elevation, shot power |
+| `s` | stroke mode: move the mouse to draw back and push the cue |
+| `space` | take the shot with the current power |
+| `v` | view mode: move the fixation point |
+| `h` | show or hide the help |
+| `1` / `2` | save / load a camera state |
+| `escape` | back to the menu |
+
+Every key of every mode is in [`port/keys.md`](port/keys.md). Options of the program:
+[docs/building.md](docs/building.md). Where the settings live and how the carom tables are
+chosen: [docs/settings.md](docs/settings.md).
 
 ## Documentation
 

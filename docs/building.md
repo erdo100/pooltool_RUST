@@ -27,9 +27,20 @@ The program finds `assets/` by itself: `$POOLTOOL_RUST_ASSETS`, else `assets/` n
 the executable, else `../Resources/assets` (inside a macOS `.app`), else the repository's
 `assets/` (CONTRACT.md 2.13).
 
-<!-- PREWORK(X03): needs G16: the options of `run-pooltool` (the game, `--monitor`, the
-     viewer for a saved system, screenshot mode) are documented here after G16 is merged;
-     today the binary starts the rendering spike scene (see crates/run_pooltool/src/main.rs). -->
+### Options of `run-pooltool`
+
+```
+run-pooltool --help
+run-pooltool --monitor
+```
+
+The command line is the one of upstream's `click` command: `--monitor` prints per-frame
+information about the game ("Spit out per-frame info about game"), `--help` shows the usage
+and exits. An unknown option or an extra argument is a usage error with exit code 2. There is
+no other option; screenshots and image stacks are made through the library
+(`pooltool_gui::image`), the viewer for a system through
+`pooltool_gui::interact::show(&system)`, which opens the window once per process
+(see [architecture.md](architecture.md)).
 
 ## Use the core as a library
 
