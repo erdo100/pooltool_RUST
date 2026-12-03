@@ -12,7 +12,7 @@
 //! | `cue_avoid` (module singleton) | a slot of [`Global`](crate::globals::Global) holding [`CueAvoid`] |
 //! | `CueAvoid.min_theta` | [`CueAvoid::min_theta`] |
 //! | `CueAvoid.min_theta` read by the modes | [`min_theta`] |
-//! | `cue_avoid.init_collisions()` | [`init_collisions`] (the method [`CueAvoid::init_collisions`] for callers that hold the scene slot) |
+//! | `cue_avoid.init_collisions()` | [`init_collisions`]; [`init_collisions_in`] for callers that hold the scene slot out (the shot mode); the method is [`CueAvoid::init_collisions`] |
 //! | `tasks.add(cue_avoid.collision_task, "collision_task")` | [`add_collision_task`], the task body is [`collision_task`] (on the entries [`CueAvoid::collision_task`]) |
 //! | `CueAvoid.process_collision` | [`CueAvoid::process_collision`] |
 //! | `process_cushion_collision`, `process_ball_collision` | [`CueAvoid::process_cushion_collision`], [`CueAvoid::process_ball_collision`] (thin wrappers over the pure [`cushion_min_theta`] and [`ball_min_theta`]) |
@@ -543,6 +543,18 @@ impl CueAvoid {
             None => Err(Error::Assertion(String::new())),
         }
     }
+}
+
+/// `cue_avoid.init_collisions()` for callers that hold the scene slot out (inside
+/// `ctx.slot_scope::<SceneController, _>`, like the shot mode): takes only the
+/// singleton out of `Global`. Panics (like Python raises) when the scene render fails.
+pub fn init_collisions_in(ctx: &mut Ctx, scene: &mut SceneController) {
+    CueAvoid::install(ctx);
+    ctx.slot_scope::<CueAvoid, _>(|ctx, avoid| {
+        avoid
+            .init_collisions(ctx, scene)
+            .unwrap_or_else(|e| panic!("{e}"));
+    });
 }
 
 /// The name of the task `tasks.add(cue_avoid.collision_task, "collision_task")`.

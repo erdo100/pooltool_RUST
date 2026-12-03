@@ -99,17 +99,9 @@ pub const KEY_EVENTS: &[(&str, Action, bool)] = &[
 /// cue).
 pub const HIDE_CUE_CLEARS: [Action; 3] = [Action::english, Action::elevation, Action::power];
 
-/// `ShotMode.enter(build_animations=False, loop=False)`, what `view_task` sends when it
-/// goes to the previous shot.
-///
-/// PREWORK(G13): needs G15: the real type is `modes::shot::ShotEnter` (same fields,
-/// same meaning); replace this struct by `pub use super::shot::ShotEnter;` when G15 is
-/// merged, so that `ShotMode::enter` finds the arguments.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ShotEnter {
-    pub build_animations: bool,
-    pub loop_: bool,
-}
+/// `ShotMode.enter(build_animations=False, loop=False)` is what `view_task` sends when it
+/// goes to the previous shot (G15's argument type).
+pub use super::shot::ShotEnter;
 
 /// What the tasks of the view mode share with the mode: `self.magnet_theta`.
 #[derive(Debug, Clone)]
