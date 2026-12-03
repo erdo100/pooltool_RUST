@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use bevy::app::AppExit;
 
-use super::datatypes::{BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, shared_task};
+use super::datatypes::{BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task};
 use crate::action::Action;
 use crate::mouse::MouseMode;
 use crate::panda::Ctx;
@@ -163,9 +163,7 @@ impl BaseMode for MenuMode {
             menu_task(ctx, &keymap, backend.as_ref())
         });
         let keymap = self.base.keymap();
-        tasks::add(ctx, "shared_task", move |ctx, _task| {
-            shared_task(ctx, &keymap)
-        });
+        add_shared_task(ctx, keymap);
     }
 
     fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {

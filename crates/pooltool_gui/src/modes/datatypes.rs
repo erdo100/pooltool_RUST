@@ -242,6 +242,10 @@ pub struct ModeManager {
     /// How often key `i` (`Action.introspect`) called `pdb.set_trace`; the trace
     /// of O03 counts it (`introspect_calls`). Nothing else happens.
     pub introspect_calls: u32,
+    /// True while `shared_task` runs: Panda still finds a task that is
+    /// being serviced (even one removed meanwhile), so `tasks.add("shared_task")`
+    /// from a mode entered by it adds nothing (trace `cam_load_escape`).
+    pub shared_task_running: bool,
 }
 
 impl ModeManager {
@@ -256,6 +260,7 @@ impl ModeManager {
             mode_stroked_from: None,
             mode: None,
             introspect_calls: 0,
+            shared_task_running: false,
         }
     }
 
@@ -415,8 +420,30 @@ pub fn get_keymap(ctx: &mut Ctx) -> KeymapHandle {
     })
 }
 
+/// `tasks.add(self.shared_task, "shared_task")` of a mode's `enter`.
+///
+/// Quirk: when the running `shared_task` itself changes the mode (key `1`,
+/// `2`, ...), the old mode's `exit` removes it, but Panda still finds the task
+/// being serviced, so the new mode's add is skipped and the new mode has no
+/// shared task (trace `cam_load_escape`: escape does nothing in `cam_load`).
+pub fn add_shared_task(ctx: &mut Ctx, keymap: KeymapHandle) {
+    if with_mgr(ctx, |m| m.shared_task_running) {
+        return;
+    }
+    tasks::add(ctx, "shared_task", move |ctx, _task| {
+        shared_task(ctx, &keymap)
+    });
+}
+
 /// `BaseMode.shared_task`: the actions every mode that adds the task handles.
 pub fn shared_task(ctx: &mut Ctx, keymap: &KeymapHandle) -> TaskStatus {
+    with_mgr(ctx, |m| m.shared_task_running = true);
+    let status = shared_task_body(ctx, keymap);
+    with_mgr(ctx, |m| m.shared_task_running = false);
+    status
+}
+
+fn shared_task_body(ctx: &mut Ctx, keymap: &KeymapHandle) -> TaskStatus {
     if keymap.get(Action::quit) {
         keymap.set(Action::quit, false);
         messenger::send(ctx, "close-scene", &[]);

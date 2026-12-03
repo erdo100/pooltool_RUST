@@ -20,7 +20,7 @@ use pooltool_gui::modes::cam_load::CamLoadMode;
 use pooltool_gui::modes::cam_save::CamSaveMode;
 use pooltool_gui::modes::datatypes::{
     AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, ModeFactory, ModeManager,
-    change_mode, current_mode, get_keymap, init_modes, last_mode, shared_task, start_mode,
+    add_shared_task, change_mode, current_mode, get_keymap, init_modes, last_mode, start_mode,
     update_event_baseline, with_mgr, with_mode,
 };
 use pooltool_gui::modes::menu::{MenuBackend, MenuMode};
@@ -93,7 +93,7 @@ impl BaseMode for TestMode {
         }
         if self.shared {
             let keymap = self.base.keymap();
-            tasks::add(ctx, "shared_task", move |ctx, _| shared_task(ctx, &keymap));
+            add_shared_task(ctx, keymap);
         }
     }
 
@@ -309,11 +309,13 @@ fn shared_task_cam_keys_enter_the_slot_modes_once() {
     app.update();
     assert_eq!(mode_of(&mut app), Some(Mode::cam_save));
     assert_eq!(with_ctx(&mut app, last_mode), Some(Mode::aim));
-    // Key 2 is not registered in cam_save's own list here (the test mode
-    // registers every key), so it leads on to cam_load.
+    // Quirk: the mode was entered from inside the running shared task, so
+    // Panda still found that task and the add of cam_save was skipped: key 2
+    // leads nowhere (trace `cam_slots`, `cam_load_escape`).
     press(&mut app, "2");
     app.update();
-    assert_eq!(mode_of(&mut app), Some(Mode::cam_load));
+    assert_eq!(mode_of(&mut app), Some(Mode::cam_save));
+    assert!(!with_ctx(&mut app, |c| tasks::has(c, "shared_task")));
 }
 
 #[test]
@@ -603,7 +605,6 @@ fn menu_shows_main_menu_scrolls_starts_a_game_and_hides_on_exit() {
     change(&mut app, Mode::menu);
     assert_eq!(fake.calls.lock().unwrap().as_slice(), ["show main_menu"]);
     assert!(with_ctx(&mut app, |c| tasks::has(c, "menu_task")));
-    assert!(!with_ctx(&mut app, |c| tasks::has(c, "shared_task")) || true);
 
     press(&mut app, "wheel_down");
     app.update();

@@ -10,7 +10,7 @@ use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use super::datatypes::{
-    BaseMode, Mode, ModeArgs, ModeBase, Overlay, change_mode, last_mode, shared_task,
+    BaseMode, Mode, ModeArgs, ModeBase, Overlay, add_shared_task, change_mode, last_mode,
 };
 use crate::action::Action;
 use crate::mouse::MouseMode;
@@ -121,9 +121,7 @@ impl BaseMode for PurgatoryMode {
             purgatory_task(ctx, &keymap, &active)
         });
         let keymap = self.base.keymap();
-        tasks::add(ctx, "shared_task", move |ctx, _task| {
-            shared_task(ctx, &keymap)
-        });
+        add_shared_task(ctx, keymap);
     }
 
     fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {

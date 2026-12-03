@@ -7,8 +7,8 @@ use std::any::Any;
 use std::sync::{Arc, Mutex};
 
 use super::datatypes::{
-    AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, Overlay, change_mode, last_mode,
-    shared_task, slot_button_specs,
+    AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, Overlay, add_shared_task,
+    change_mode, last_mode, slot_button_specs,
 };
 use crate::action::Action;
 use crate::camera::Camera;
@@ -115,9 +115,7 @@ impl BaseMode for CamSaveMode {
             cam_save_task(ctx, &keymap)
         });
         let keymap = self.base.keymap();
-        tasks::add(ctx, "shared_task", move |ctx, _task| {
-            shared_task(ctx, &keymap)
-        });
+        add_shared_task(ctx, keymap);
     }
 
     fn exit(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
