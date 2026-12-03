@@ -1,0 +1,84 @@
+{
+ "meta": {
+  "function": "pooltool.ani.image.interface.image_stack",
+  "shot": "System.example() with V0=1.5, pt.simulate(inplace=True)",
+  "grid": [
+   16,
+   23
+  ],
+  "note": "grid.npy: block means (rows x columns) of every frame; PNGs: full frames"
+ },
+ "variants": {
+  "main": {
+   "variant": "main",
+   "args": {
+    "size": [
+     230,
+     144
+    ],
+    "fps": 30.0,
+    "camera": "7_foot_offcenter",
+    "gray": false,
+    "show_hud": false
+   },
+   "native_shape": [
+    69,
+    144,
+    230,
+    4
+   ],
+   "shape": [
+    69,
+    144,
+    230,
+    3
+   ],
+   "frames": 69,
+   "duration": 2.2964423622903047,
+   "picks": [
+    0,
+    17,
+    34,
+    51,
+    68
+   ],
+   "mean_first": 72.53317230273753,
+   "mean_last": 72.52282608695653
+  },
+  "hud": {
+   "variant": "hud",
+   "args": {
+    "size": [
+     160,
+     100
+    ],
+    "fps": 10.0,
+    "camera": "7_foot_overhead",
+    "gray": true,
+    "show_hud": true
+   },
+   "native_shape": [
+    23,
+    100,
+    160,
+    4
+   ],
+   "shape": [
+    23,
+    100,
+    160
+   ],
+   "frames": 23,
+   "duration": 2.2964423622903047,
+   "picks": [
+    0,
+    5,
+    11,
+    17,
+    22
+   ],
+   "mean_first": 100.660625,
+   "mean_last": 100.6815
+  }
+ }
+}
