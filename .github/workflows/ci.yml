@@ -6,12 +6,19 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push to the same branch or pull request replaces the running one.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   test:
     name: ${{ matrix.os }}
+    timeout-minutes: 90
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -23,6 +30,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Linux packages for Bevy
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
@@ -34,3 +43,30 @@ jobs:
         run: cargo test --workspace --no-fail-fast
       - name: Build release program
         run: cargo build --release --bin run-pooltool
+
+  # fixtures/ must be what the oracle wrote: every file of fixtures/INVENTORY.md exists with its
+  # recorded size, the json files have LF line endings, and meta.json agrees with the pin in
+  # fixtures/README.md (crates/pooltool/tests/x04.rs). Builds only the core crate, so it is quick
+  # and runs on all three OS: a checkout that rewrites line endings shows up on Windows first.
+  fixtures:
+    name: fixtures in sync (${{ matrix.os }})
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fixtures
+          cache-on-failure: true
+      - name: Fixtures against INVENTORY.md and README.md
+        run: cargo test -p pooltool --test x04
+
+  # The GUI headless tests (crates/pooltool_gui/tests, crates/run_pooltool/tests) need no display
+  # and no GPU: the `test` job above runs them with `cargo test --workspace` on all three OS.
+  # The on-screen tests are `#[ignore]`d with a reason and run on the reference machine only
+  # (CONTRACT.md 10.2). crates/pooltool/tests/x04.rs keeps this file in line with that.
