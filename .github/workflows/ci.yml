@@ -20,6 +20,18 @@ jobs:
     name: ${{ matrix.os }}
     timeout-minutes: 90
     runs-on: ${{ matrix.os }}
+    # The hosted Windows and Linux runners have no GPU, so the offscreen render tests of
+    # pooltool_gui (tests/g20.rs) need a software adapter. A missing device must fail the tests,
+    # never skip them, so the runner gets one instead:
+    #   Linux:   Mesa lavapipe (Vulkan on the CPU), installed below with mesa-vulkan-drivers.
+    #   Windows: the D3D12 WARP adapter ("Microsoft Basic Render Driver"), part of the OS.
+    #   macOS:   the runner's Metal device; it has no software adapter, so no forcing there.
+    # Bevy reads WGPU_FORCE_FALLBACK_ADAPTER (bevy_render renderer/mod.rs) and asks wgpu for a
+    # software adapter only (device type Cpu); with no such adapter the tests still panic.
+    # WGPU_BACKEND pins the one API per OS (an empty value would mean no backend at all).
+    env:
+      WGPU_FORCE_FALLBACK_ADAPTER: ${{ matrix.os == 'macos-latest' && '0' || '1' }}
+      WGPU_BACKEND: ${{ matrix.os == 'windows-latest' && 'dx12' || matrix.os == 'ubuntu-latest' && 'vulkan' || 'metal' }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,12 +46,23 @@ jobs:
           cache-on-failure: true
       - name: Linux packages for Bevy
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - name: Software adapter check (Linux)
+        if: runner.os == 'Linux'
+        run: vulkaninfo --summary
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # WARP renders in system memory: the render tests of g20 ran out of memory when the test
+      # harness ran them side by side (main 3f278ab), so on Windows they run one at a time.
+      - name: Test (Windows, one test thread for the software adapter)
+        if: runner.os == 'Windows'
+        env:
+          RUST_TEST_THREADS: 1
+        run: cargo test --workspace --no-fail-fast
       - name: Test
+        if: runner.os != 'Windows'
         run: cargo test --workspace --no-fail-fast
       - name: Build release program
         run: cargo build --release --bin run-pooltool
