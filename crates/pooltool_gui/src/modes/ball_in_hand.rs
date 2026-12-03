@@ -451,17 +451,11 @@ impl BallInHandMode {
     }
 }
 
-/// The nodes of the grabbed ball (`KeyError`-free: the logic only has an id the
-/// scene knows).
-fn grabbed_nodes(ctx: &mut Ctx, shared: &Mutex<BallInHandShared>) -> BallNodes {
-    let id = lock(shared)
-        .logic
-        .grabbed_ball
-        .clone()
-        .unwrap_or_else(|| {
-            panic!("AttributeError: 'NoneType' object has no attribute 'get_node'")
-        });
-    ball_nodes(ctx, &id)
+/// The nodes of the grabbed ball (`self.grab_ball_node`, `self.grab_ball_shadow_node`).
+fn grabbed_nodes(ctx: &mut Ctx, grabbed: Option<&str>) -> BallNodes {
+    let id = grabbed
+        .unwrap_or_else(|| panic!("AttributeError: 'NoneType' object has no attribute 'get_node'"));
+    ball_nodes(ctx, id)
 }
 
 /// `try_placement`'s commit: `grabbed_ball.set_object_state_as_render_state(patch=True)`,
@@ -489,10 +483,15 @@ fn commit_placement(ctx: &mut Ctx, id: &str) {
 }
 
 /// Carries out the effects of the logic, in order.
+///
+/// `grabbed_before` is the grabbed ball of the frame's start: the logic has
+/// already let go of it when the effects of a placement run, but `move_grabbed_ball`
+/// ran before that in Python.
 fn apply(
     ctx: &mut Ctx,
     shared: &Mutex<BallInHandShared>,
     message: &InstructionMessage,
+    grabbed_before: Option<&str>,
     effects: Vec<BallInHandEffect>,
 ) {
     for effect in effects {
@@ -543,7 +542,7 @@ fn apply(
                 remove_transparent_ball(ctx, &mut trans);
             }
             BallInHandEffect::MoveGrabbedBall { x, y } => {
-                let nodes = grabbed_nodes(ctx, shared);
+                let nodes = grabbed_nodes(ctx, grabbed_before);
                 let world = ctx.world();
                 nodes.pos.set_x(world, x as f32);
                 nodes.pos.set_y(world, y as f32);
@@ -613,6 +612,7 @@ fn ball_in_hand_task(
         ([0.0; 3], Vec::new(), [0.0; 3])
     };
 
+    let grabbed_before = lock(shared).logic.grabbed_ball.clone();
     let result = lock(shared).logic.ball_in_hand_task(BallInHandFrame {
         keymap: &mut km,
         fixation,
@@ -623,7 +623,7 @@ fn ball_in_hand_task(
     let (status, effects) = result.unwrap_or_else(|e| panic!("{e}"));
 
     keymap.set(Action::next, km.next);
-    apply(ctx, shared, message, effects);
+    apply(ctx, shared, message, grabbed_before.as_deref(), effects);
     match status {
         TaskStatus::Cont => PandaTaskStatus::Cont,
         TaskStatus::Done => PandaTaskStatus::Done,
@@ -654,7 +654,7 @@ impl BaseMode for BallInHandMode {
             .logic
             .enter(&constraints, &ids)
             .unwrap_or_else(|e| panic!("{e}"));
-        apply(ctx, &self.shared, &self.message, vec![first]);
+        apply(ctx, &self.shared, &self.message, None, vec![first]);
 
         let (shared, message, keymap) = (
             Arc::clone(&self.shared),
@@ -674,7 +674,7 @@ impl BaseMode for BallInHandMode {
         tasks::remove(ctx, "shared_task");
 
         let effects = lock(&self.shared).logic.exit(success);
-        apply(ctx, &self.shared, &self.message, effects);
+        apply(ctx, &self.shared, &self.message, None, effects);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {

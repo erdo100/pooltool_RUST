@@ -405,7 +405,6 @@ fn pick_ball_find_closest_respects_can_cue() {
     assert_eq!(got.id, "2");
 }
 
-
 // ---------------------------------------------------------------------------
 // The modes over the mode manager and a scene
 // ---------------------------------------------------------------------------
@@ -430,19 +429,19 @@ mod rig {
     use pooltool_gui::action::Action;
     use pooltool_gui::camera::Camera;
     use pooltool_gui::globals::Global;
-    use pooltool_gui::modes::ball_in_hand::{self, BallInHandMode, BallInHandPicking};
-    use pooltool_gui::modes::call_shot::{self, CallShotMode, GameAccess, GameHandle, Picking};
+    use pooltool_gui::modes::ball_in_hand::BallInHandMode;
+    use pooltool_gui::modes::call_shot::{self, CallShotMode, GameAccess, GameHandle};
     use pooltool_gui::modes::datatypes::{
         BaseMode, Mode, ModeArgs, ModeBase, ModeFactory, ModeManager, change_mode, current_mode,
         get_keymap, init_modes, last_mode, update_event_baseline,
     };
     use pooltool_gui::modes::pick_ball::PickBallMode;
+    use pooltool_gui::panda::clock::ClockMode;
     use pooltool_gui::panda::loader::LoaderPlugin;
     use pooltool_gui::panda::text::FontPool;
     use pooltool_gui::panda::{Ctx, PandaRuntime, PandaRuntimePlugin};
     use pooltool_gui::scene::{SceneComponents, SceneController};
     use pooltool_gui::simplepbr::{MaterialCache, SimplePbrMaterial, SimplePbrSettings};
-    use pooltool_gui::tasks;
 
     pub static SCENE: Mutex<()> = Mutex::new(());
 
@@ -553,6 +552,12 @@ mod rig {
             isolate();
             let guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
             let mut app = loader_app();
+            {
+                let mut rt = app.world_mut().resource_mut::<PandaRuntime>();
+                let clock = rt.task_mgr.clock_mut();
+                clock.set_mode(ClockMode::NonRealTime);
+                clock.set_dt(0.1);
+            }
             // A nine ball rack on a pocket table.
             let table = Table::default(TableType::POCKET).unwrap();
             let balls = get_rack(GameType::NINEBALL, &table, None, None, 1e-3).unwrap();
@@ -656,7 +661,10 @@ mod rig {
         pub fn ball_pos(&mut self, id: &str) -> [f64; 3] {
             self.ctx(|ctx| {
                 let g = ctx.global();
-                g.get::<SceneController>().unwrap().balls()[id].ball().state.rvw[0]
+                g.get::<SceneController>().unwrap().balls()[id]
+                    .ball()
+                    .state
+                    .rvw[0]
             })
         }
 
@@ -674,28 +682,9 @@ mod rig {
                 scene.multisystem.active().unwrap().balls[id].state.rvw[0]
             })
         }
-
-        pub fn ball_ids(&mut self) -> Vec<String> {
-            self.ctx(|ctx| {
-                call_shot::snapshot_balls(ctx)
-                    .into_iter()
-                    .map(|b| b.id)
-                    .collect()
-            })
-        }
-
-        pub fn pockets(&mut self) -> Vec<pooltool::objects::table::components::Pocket> {
-            self.ctx(call_shot::snapshot_pockets)
-        }
-
-        pub fn quiet(&mut self) {
-            self.ctx(|ctx| {
-                tasks::has(ctx, "shared_task");
-            });
-        }
     }
 
-    pub fn constraints(call_shot: bool, movable: Option<Vec<&str>>) -> ShotConstraints {
+    pub fn shot_constraints(call_shot: bool, movable: Option<Vec<&str>>) -> ShotConstraints {
         let hittable = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
             .iter()
             .map(|s| s.to_string())
@@ -708,30 +697,592 @@ mod rig {
             call_shot,
         )
     }
+}
 
-    #[allow(dead_code)]
-    pub fn unused() -> (Picking, BallInHandPicking, &'static str) {
-        (
-            Picking::Ball,
-            BallInHandPicking::Ball,
-            ball_in_hand::HIGHLIGHT_TASK,
-        )
+// The tests.
+
+use pooltool_gui::action::Action;
+use pooltool_gui::modes::ball_in_hand::BallInHandPicking;
+use pooltool_gui::modes::call_shot;
+use pooltool_gui::modes::call_shot::Picking;
+use pooltool_gui::modes::datatypes::Mode;
+use rig::{Rig, shot_constraints};
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+/// Frame 0 of the first frame of `mode` in the trace `name`: the events the
+/// mode registered (without the baseline of the game), its tasks (without the
+/// frame work of the scene and the HUD) and its keymap.
+fn trace_enter(name: &str, mode: &str) -> (Vec<String>, Vec<String>, Vec<(String, bool)>) {
+    let trace = pooltool::testkit::fixtures::load_json(&format!("gui/traces/{name}.json"));
+    let frames = trace["frames"].as_array().unwrap();
+    let mut events = Vec::new();
+    let mut tasks = Vec::new();
+    let mut keymap: Vec<(String, bool)> = Vec::new();
+    let mut found = false;
+    for frame in frames {
+        let set = &frame["set"];
+        if set["mode"] == mode {
+            found = true;
+        }
+        if found {
+            events = set["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_str().unwrap().to_string())
+                .collect();
+            tasks = set["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.as_str().unwrap().to_string())
+                .collect();
+            keymap = set
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix("keymap.")
+                        .map(|a| (a.to_string(), v.as_bool().unwrap()))
+                })
+                .collect();
+            break;
+        }
     }
+    assert!(found, "{mode} not in {name}");
+    let baseline = ["close-scene", "enter-game", "toggle-help", "window-event"];
+    events.retain(|e| !baseline.contains(&e.as_str()));
+    tasks.retain(|t| t.ends_with("_task"));
+    (sorted(events), sorted(tasks), keymap)
+}
+
+fn is_hidden(rig: &mut Rig, node: pooltool_gui::panda::NodePath) -> bool {
+    rig.ctx(|ctx| node.is_hidden(ctx.world()))
+}
+
+fn scale_of(rig: &mut Rig, id: &str) -> f32 {
+    let pos = rig.ctx(|ctx| call_shot::ball_nodes(ctx, id).pos);
+    rig.ctx(|ctx| pos.get_scale(ctx.world()).x)
 }
 
 #[test]
-fn rig_explores_the_scene() {
-    let mut rig = rig::Rig::new(rig::constraints(true, None), &["1"]);
-    let ids = rig.ball_ids();
-    println!("balls {ids:?}");
-    for id in &ids {
-        println!("{id} {:?}", rig.ball_pos(id));
+fn call_shot_registers_like_the_trace() {
+    for name in ["call_shot_escape", "call_shot_eight"] {
+        let (events, tasks, keymap) = trace_enter(name, "call_shot");
+        let mut rig = Rig::new(shot_constraints(true, None), &[]);
+        rig.change(Mode::aim);
+        rig.change(Mode::call_shot);
+        assert_eq!(sorted(rig.events()), events, "{name}");
+        let ours: Vec<String> = sorted(
+            rig.tasks()
+                .into_iter()
+                .filter(|t| t.ends_with("_task") && t != "shot_playback_tick")
+                .collect(),
+        );
+        assert_eq!(ours, tasks, "{name}");
+        for (action, state) in keymap {
+            if action == "call_shot" || action == "next" {
+                assert_eq!(rig.keymap(action_of(&action)), state, "{name} {action}");
+            }
+        }
+        assert_eq!(rig.last_mode(), Some(Mode::aim));
+        assert_eq!(rig.mode(), Some(Mode::call_shot));
     }
-    let pockets = rig.pockets();
-    println!("pockets {:?}", pockets.iter().map(|p| (&p.id, p.center)).collect::<Vec<_>>());
-    println!("tasks {:?}", rig.tasks());
-    rig.change(pooltool_gui::modes::datatypes::Mode::aim);
-    rig.change(pooltool_gui::modes::datatypes::Mode::call_shot);
-    println!("tasks {:?}", rig.tasks());
-    println!("events {:?}", rig.events());
+}
+
+fn action_of(name: &str) -> Action {
+    Action::ALL
+        .iter()
+        .copied()
+        .find(|a| a.value() == name)
+        .unwrap()
+}
+
+#[test]
+fn call_shot_picks_a_ball_then_a_pocket() {
+    let mut rig = Rig::new(shot_constraints(true, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::call_shot);
+    // The first frame: the closest hittable ball to the fixation (the camera
+    // is fixated at (0.5, 1.0): ball 1 is the nearest).
+    rig.fixate_at(0.4953, 1.4859);
+    rig.app.update();
+    let tasks = rig.tasks();
+    assert!(tasks.contains(&"call_shot_ball_highlight_animation".to_string()));
+    assert!(
+        !tasks.contains(&"update_shadow_1".to_string()),
+        "the shadow task of the highlighted ball is stopped"
+    );
+    assert!((scale_of(&mut rig, "1") - 1.3).abs() < 1e-5);
+
+    // A click selects the ball; the ghost ball appears.
+    rig.press("mouse1-up");
+    rig.app.update();
+    assert_eq!(
+        rig.ctx(|ctx| call_shot::game(ctx).shot_constraints().ball_call),
+        Some("1".to_string())
+    );
+    assert!(!rig.keymap(Action::next), "next is consumed");
+
+    // The pocket closest to the fixation gets the ball.
+    rig.fixate_at(0.99, 1.98);
+    rig.app.update();
+    rig.app.update();
+    rig.app.update();
+    let pos = rig.node_pos("1");
+    assert!((f64::from(pos.x) - 1.020086352775479).abs() < 1e-5, "{pos}");
+    assert!(
+        (f64::from(pos.y) - 2.0106863527754792).abs() < 1e-5,
+        "{pos}"
+    );
+
+    rig.press("mouse1-up");
+    rig.app.update();
+    assert_eq!(
+        rig.game.log.lock().unwrap().clone(),
+        vec![(
+            "Player 1 called the 1 in the 'rt' pocket".to_string(),
+            "neutral".to_string()
+        )]
+    );
+    let c = rig.game.shot_constraints();
+    assert_eq!(c.ball_call.as_deref(), Some("1"));
+    assert_eq!(c.pocket_call.as_deref(), Some("rt"));
+
+    // Back to the mode before, with everything cleaned up.
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    assert_eq!(rig.last_mode(), Some(Mode::call_shot));
+    let tasks = rig.tasks();
+    assert!(!tasks.iter().any(|t| t == "call_shot_task"
+        || t == "call_shot_ball_highlight_animation"
+        || t == "shared_task"));
+    assert!(tasks.contains(&"update_shadow_1".to_string()));
+    assert!((scale_of(&mut rig, "1") - 1.0).abs() < 1e-5);
+    let back = rig.ball_pos("1");
+    let pos = rig.node_pos("1");
+    assert!(
+        (f64::from(pos.x) - back[0]).abs() < 1e-5,
+        "ball is put back"
+    );
+    assert!((f64::from(pos.y) - back[1]).abs() < 1e-5);
+    assert!(
+        rig.ctx(|ctx| ctx.runtime().messenger.get_events())
+            .is_empty()
+    );
+}
+
+#[test]
+fn call_shot_state_follows_the_selection() {
+    let mut rig = Rig::new(shot_constraints(true, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::call_shot);
+    rig.fixate_at(0.4953, 1.4859);
+    rig.app.update();
+    let (picking, closest) = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<call_shot::CallShotMode, _>(
+            ctx,
+            Mode::call_shot,
+            |m| (m.picking(), m.closest_ball()),
+        )
+        .unwrap()
+    });
+    assert_eq!(picking, Some(Picking::Ball));
+    assert_eq!(closest.as_deref(), Some("1"));
+}
+
+#[test]
+fn call_shot_not_required_waits_for_the_key_release() {
+    let mut rig = Rig::new(shot_constraints(false, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::call_shot);
+    rig.fixate_at(0.4953, 1.4859);
+    rig.press("mouse1-up");
+    rig.app.update();
+    rig.app.update();
+    let tasks = rig.tasks();
+    assert!(!tasks.contains(&"call_shot_ball_highlight_animation".to_string()));
+    assert_eq!(rig.mode(), Some(Mode::call_shot));
+    assert!(rig.game.shot_constraints().ball_call.is_none());
+    // The message of the mode is on the screen exactly once.
+    let overlay = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<call_shot::CallShotMode, _>(
+            ctx,
+            Mode::call_shot,
+            |m| m.instruction_message().current(),
+        )
+        .unwrap()
+    });
+    assert_eq!(overlay, Some(call_shot::MSG_NOT_REQUIRED));
+
+    rig.press("c-up");
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    let overlay = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<call_shot::CallShotMode, _>(
+            ctx,
+            Mode::call_shot,
+            |m| m.instruction_message().current(),
+        )
+        .unwrap()
+    });
+    assert_eq!(overlay, None, "the message is gone on exit");
+}
+
+#[test]
+fn ball_in_hand_registers_like_the_trace() {
+    for (name, movable) in [("ball_in_hand_free", None), ("ball_in_hand_nine", None)] {
+        let (events, tasks, keymap) = trace_enter(name, "ball_in_hand");
+        let mut rig = Rig::new(shot_constraints(false, movable), &[]);
+        rig.change(Mode::aim);
+        rig.change(Mode::ball_in_hand);
+        assert_eq!(sorted(rig.events()), events, "{name}");
+        let ours: Vec<String> = sorted(
+            rig.tasks()
+                .into_iter()
+                .filter(|t| t.ends_with("_task") && t != "shot_playback_tick")
+                .collect(),
+        );
+        assert_eq!(ours, tasks, "{name}");
+        for (action, state) in keymap {
+            if action == "ball_in_hand" || action == "next" {
+                assert_eq!(rig.keymap(action_of(&action)), state, "{name} {action}");
+            }
+        }
+    }
+}
+
+fn picking(rig: &mut Rig) -> Option<BallInHandPicking> {
+    rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| m.picking())
+        .unwrap()
+    })
+}
+
+fn grabbed(rig: &mut Rig) -> Option<String> {
+    rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| m.grabbed_ball())
+        .unwrap()
+    })
+}
+
+#[test]
+fn ball_in_hand_grabs_moves_and_places_a_ball() {
+    let mut rig = Rig::new(shot_constraints(false, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::ball_in_hand);
+    assert_eq!(picking(&mut rig), Some(BallInHandPicking::Ball));
+
+    // The ball closest to the fixation is highlighted.
+    rig.fixate_at(0.4953, 1.5849);
+    rig.app.update();
+    assert_eq!(grabbed(&mut rig).as_deref(), Some("9"));
+    assert!(
+        rig.tasks()
+            .contains(&"grab_selection_highlight_animation".to_string())
+    );
+    assert!((scale_of(&mut rig, "9") - 1.3).abs() < 1e-5);
+
+    // A click grabs it: the fixation goes to the ball, the ghost stays.
+    rig.press("mouse1-up");
+    rig.app.update();
+    assert_eq!(picking(&mut rig), Some(BallInHandPicking::Placement));
+    assert!(
+        !rig.tasks()
+            .contains(&"grab_selection_highlight_animation".to_string())
+    );
+    assert!((scale_of(&mut rig, "9") - 1.0).abs() < 1e-5);
+    let ghost = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| m.trans_ball())
+        .unwrap()
+    });
+    let ghost = ghost.expect("the ghost ball");
+    assert!(!is_hidden(&mut rig, ghost));
+    let fixation = rig.ctx(|ctx| {
+        let f = ctx
+            .global()
+            .get::<pooltool_gui::camera::Camera>()
+            .unwrap()
+            .fixation;
+        f.get_pos(ctx.world())
+    });
+    assert!((f64::from(fixation.x) - 0.4953).abs() < 1e-3, "{fixation}");
+
+    // The ball follows the fixation.
+    rig.fixate_at(0.2, 0.3);
+    rig.app.update();
+    let pos = rig.node_pos("9");
+    assert!(
+        (pos.x - 0.2).abs() < 1e-6 && (pos.y - 0.3).abs() < 1e-6,
+        "{pos}"
+    );
+    let old = rig.ball_pos("9");
+    assert!(
+        (old[0] - 0.4953).abs() < 1e-3,
+        "the object state is unchanged until the click"
+    );
+
+    // A click on a free spot places it: the render, the scene copy and the
+    // game's ball agree; with other balls movable the mode asks for the next.
+    rig.press("mouse1-up");
+    rig.app.update();
+    let placed = rig.ball_pos("9");
+    assert_eq!(placed[0] as f32, 0.2_f32);
+    assert_eq!(placed[1] as f32, 0.3_f32);
+    assert_eq!(placed[2], 0.028575, "z is patched to the radius");
+    assert_eq!(rig.system_ball_pos("9"), placed);
+    assert_eq!(picking(&mut rig), Some(BallInHandPicking::Ball));
+    assert_eq!(grabbed(&mut rig), None);
+    assert_eq!(rig.mode(), Some(Mode::ball_in_hand));
+    let ghost = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| m.trans_ball())
+        .unwrap()
+    });
+    assert!(ghost.is_none(), "the ghost is removed");
+
+    // Releasing g leaves the mode.
+    rig.press("g-up");
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    let tasks = rig.tasks();
+    assert!(
+        !tasks
+            .iter()
+            .any(|t| t == "ball_in_hand_task" || t == "shared_task")
+    );
+}
+
+#[test]
+fn ball_in_hand_refuses_an_overlapping_placement_and_clears_the_message() {
+    let mut rig = Rig::new(shot_constraints(false, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::ball_in_hand);
+    rig.fixate_at(0.4953, 1.5849);
+    rig.app.update();
+    rig.press("mouse1-up");
+    rig.app.update();
+    // On top of ball 1.
+    rig.fixate_at(0.49532, 1.48589);
+    rig.app.update();
+    rig.press("mouse1-up");
+    rig.app.update();
+    assert_eq!(picking(&mut rig), Some(BallInHandPicking::Placement));
+    let message = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| {
+            m.instruction_message().current()
+        })
+        .unwrap()
+    });
+    assert_eq!(
+        message,
+        Some(pooltool_gui::modes::ball_in_hand::MSG_INVALID)
+    );
+    assert!(rig.tasks().contains(&"reset_instruction".to_string()));
+    let moved = rig.ball_pos("9");
+    assert!((moved[0] - 0.4953).abs() < 1e-3, "nothing was committed");
+
+    // After 1.5 s (0.1 s per frame) the message is hidden and the task is gone.
+    for _ in 0..16 {
+        rig.app.update();
+    }
+    assert!(!rig.tasks().contains(&"reset_instruction".to_string()));
+    let message = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| {
+            m.instruction_message().current()
+        })
+        .unwrap()
+    });
+    assert_eq!(message, None);
+
+    // Leaving without a placement puts the ball back where its state is.
+    rig.press("g-up");
+    rig.app.update();
+    let pos = rig.node_pos("9");
+    let state = rig.ball_pos("9");
+    assert!((f64::from(pos.x) - state[0]).abs() < 1e-5);
+    assert!((f64::from(pos.y) - state[1]).abs() < 1e-5);
+}
+
+#[test]
+fn ball_in_hand_with_one_movable_ball_starts_in_placement_and_leaves_after_it() {
+    let mut rig = Rig::new(shot_constraints(false, Some(vec!["cue"])), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::ball_in_hand);
+    assert_eq!(picking(&mut rig), Some(BallInHandPicking::Placement));
+    assert_eq!(grabbed(&mut rig).as_deref(), Some("cue"));
+    rig.fixate_at(0.5, 0.4);
+    rig.app.update();
+    rig.press("mouse1-up");
+    rig.app.update();
+    let placed = rig.ball_pos("cue");
+    assert_eq!(placed[0] as f32, 0.5_f32);
+    assert_eq!(placed[1] as f32, 0.4_f32);
+    assert_eq!(rig.system_ball_pos("cue"), placed);
+    assert_eq!(rig.mode(), Some(Mode::aim), "one movable ball: done");
+}
+
+#[test]
+fn ball_in_hand_without_movable_balls_and_with_none_does_nothing() {
+    let mut rig = Rig::new(shot_constraints(false, Some(vec![])), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::ball_in_hand);
+    assert_eq!(picking(&mut rig), None);
+    rig.fixate_at(0.4953, 1.5849);
+    rig.press("mouse1-up");
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::ball_in_hand));
+    let message = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<
+            pooltool_gui::modes::ball_in_hand::BallInHandMode,
+            _,
+        >(ctx, Mode::ball_in_hand, |m| {
+            m.instruction_message().current()
+        })
+        .unwrap()
+    });
+    assert_eq!(
+        message,
+        Some(pooltool_gui::modes::ball_in_hand::MSG_NO_BALLS)
+    );
+    drop(rig);
+
+    let mut rig = Rig::new(shot_constraints(false, None), &[]);
+    rig.game.constraints.lock().unwrap().ball_in_hand = BallInHandOptions::NONE;
+    rig.change(Mode::aim);
+    rig.change(Mode::ball_in_hand);
+    rig.fixate_at(0.4953, 1.5849);
+    rig.app.update();
+    assert_eq!(grabbed(&mut rig), None, "NONE: the task idles");
+    assert!(
+        !rig.tasks()
+            .contains(&"grab_selection_highlight_animation".to_string())
+    );
+}
+
+#[test]
+fn pick_ball_registers_like_the_trace_prints_and_returns_to_the_previous_mode() {
+    let (events, tasks, keymap) = trace_enter("pick_ball_aim", "pick_ball");
+    let mut rig = Rig::new(shot_constraints(false, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::pick_ball);
+    assert_eq!(sorted(rig.events()), events);
+    let ours: Vec<String> = sorted(
+        rig.tasks()
+            .into_iter()
+            .filter(|t| t.ends_with("_task") && t != "shot_playback_tick")
+            .collect(),
+    );
+    assert_eq!(ours, tasks);
+    for (action, state) in keymap {
+        if action == "pick_ball" || action == "done" {
+            assert_eq!(rig.keymap(action_of(&action)), state, "{action}");
+        }
+    }
+    assert_eq!(rig.mode(), Some(Mode::pick_ball));
+
+    // D4: the task prints once to stderr and the mode returns.
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    assert_eq!(rig.last_mode(), Some(Mode::pick_ball));
+    assert!(
+        !rig.tasks()
+            .iter()
+            .any(|t| t == "pick_ball_task" || t == "shared_task")
+    );
+    assert!(rig.events().is_empty());
+
+    // It can be entered again.
+    rig.change(Mode::pick_ball);
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::aim));
+}
+
+#[test]
+fn modes_without_a_game_panic_like_python() {
+    // `Global.game` is `None` before a game starts: `AttributeError`.
+    let mut rig = Rig::new(shot_constraints(true, None), &[]);
+    rig.change(Mode::aim);
+    rig.ctx(|ctx| {
+        ctx.global().take::<call_shot::GameHandle>();
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig.change(Mode::call_shot);
+    }));
+    assert!(result.is_err());
+}
+
+#[test]
+fn call_shot_leaving_in_the_pocket_phase_cleans_up_and_keeps_the_ball_call() {
+    let mut rig = Rig::new(shot_constraints(true, None), &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::call_shot);
+    rig.fixate_at(0.4953, 1.4859);
+    rig.app.update();
+    rig.press("mouse1-up");
+    rig.app.update();
+    rig.fixate_at(0.0, 0.0);
+    rig.app.update();
+    let trans = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<call_shot::CallShotMode, _>(
+            ctx,
+            Mode::call_shot,
+            |m| (m.trans_ball(), m.closest_pocket()),
+        )
+        .unwrap()
+    });
+    let ghost = trans.0.expect("ghost ball");
+    assert!(!is_hidden(&mut rig, ghost), "shown once the ball is called");
+    assert_eq!(trans.1.as_deref(), Some("lb"));
+
+    // `c` released before the pocket is chosen.
+    rig.press("c-up");
+    rig.app.update();
+    assert_eq!(rig.mode(), Some(Mode::aim));
+    let c = rig.game.shot_constraints();
+    assert_eq!(c.ball_call.as_deref(), Some("1"));
+    assert_eq!(c.pocket_call, None);
+    assert!(rig.game.log.lock().unwrap().is_empty());
+    assert!((scale_of(&mut rig, "1") - 1.0).abs() < 1e-5);
+    assert!(rig.tasks().contains(&"update_shadow_1".to_string()));
+}
+
+#[test]
+fn call_shot_only_considers_hittable_balls() {
+    let mut c = shot_constraints(true, None);
+    c.hittable = vec!["9".to_string()];
+    let mut rig = Rig::new(c, &[]);
+    rig.change(Mode::aim);
+    rig.change(Mode::call_shot);
+    rig.fixate_at(0.4953, 1.4859);
+    rig.app.update();
+    let closest = rig.ctx(|ctx| {
+        pooltool_gui::modes::datatypes::with_mode::<call_shot::CallShotMode, _>(
+            ctx,
+            Mode::call_shot,
+            |m| m.closest_ball(),
+        )
+        .unwrap()
+    });
+    assert_eq!(closest.as_deref(), Some("9"));
 }

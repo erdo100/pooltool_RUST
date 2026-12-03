@@ -44,11 +44,11 @@ use crate::camera::Camera;
 use crate::mouse::MouseMode;
 use crate::objects::ball::render::shadow_update_task;
 use crate::objects::datatypes::Render;
+use crate::panda::Ctx;
 use crate::panda::lerp::{self, Blend, Interval, IntervalId};
 use crate::panda::loader::load_model;
 use crate::panda::nodepath::{NodePath, Transparency};
 use crate::panda::task::TaskStatus as PandaTaskStatus;
-use crate::panda::Ctx;
 use crate::scene::SceneController;
 use crate::tasks;
 use crate::utils::gui::{TextOverlay, TextOverlayOptions};
@@ -889,7 +889,10 @@ fn call_shot_task(
 ) -> PandaTaskStatus {
     let game = game(ctx);
     let mut constraints = game.shot_constraints();
-    let before = (constraints.ball_call.clone(), constraints.pocket_call.clone());
+    let before = (
+        constraints.ball_call.clone(),
+        constraints.pocket_call.clone(),
+    );
     let mut km = CallShotKeymap {
         quit: keymap.get(Action::quit),
         call_shot: keymap.index(Action::call_shot).unwrap_or_else(|e| fail(e)),

@@ -188,10 +188,7 @@ impl BaseMode for PickBallMode {
     fn enter(&mut self, ctx: &mut Ctx, _args: ModeArgs) {
         ctx.global().mouse.mode(MouseMode::RELATIVE);
 
-        self.logic
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .enter();
+        self.logic.lock().unwrap_or_else(|p| p.into_inner()).enter();
 
         self.base
             .register_keymap_event(ctx, "escape", Action::quit, true);
