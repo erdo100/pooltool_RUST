@@ -73,8 +73,18 @@ use pooltool_gui::tasks;
 
 type Check = Result<(), String>;
 
+/// Points the config directory at a temporary one and creates both resolver
+/// YAMLs once. Upstream's `Resolver.default` writes a missing file without any
+/// locking, so two tests that simulate at the same time in a fresh directory
+/// can read a half-written file; every test calls this first and the files
+/// exist before any of them simulates.
 fn isolate() {
+    static READY: std::sync::Once = std::sync::Once::new();
     pooltool::testkit::isolate_config();
+    READY.call_once(|| {
+        pooltool::physics::resolve::resolver::Resolver::default(false).unwrap();
+        pooltool::physics::resolve::resolver::Resolver::default(true).unwrap();
+    });
 }
 
 fn flat3(m: &[[f64; 3]]) -> Vec<f64> {
@@ -127,6 +137,7 @@ fn box_of(j: &Value) -> TableBox {
 
 #[test]
 fn tail_matches_the_oracle_bit_for_bit() {
+    isolate();
     let table = load_table("g11/off_table_tails.json");
     assert!(table.cases.len() >= 60);
     run_table(&table, |case: &Case| -> Check {
@@ -159,6 +170,7 @@ fn tail_matches_the_oracle_bit_for_bit() {
 
 #[test]
 fn tail_covers_every_branch() {
+    isolate();
     // the oracle cases land on the rail, on the floor, settle and roll off the rail edge
     let table = load_table("g11/off_table_tails.json");
     let mut states = std::collections::BTreeSet::new();
@@ -206,6 +218,7 @@ fn launch(case: &Case) -> System {
 
 #[test]
 fn with_tail_matches_the_oracle() {
+    isolate();
     let table = load_table("g11/off_table_shots.json");
     let mut with_crossing = 0;
     run_table(&table, |case: &Case| -> Check {
@@ -234,6 +247,7 @@ fn with_tail_matches_the_oracle() {
 
 #[test]
 fn crossing_and_resample_match_the_oracle() {
+    isolate();
     let table = load_table("g11/off_table_shots.json");
     run_table(&table, |case: &Case| -> Check {
         let out = case.out.as_ref().ok_or("no output")?;
@@ -331,6 +345,7 @@ fn ball_that_stays_on_the_table_has_no_crossing_event() {
 
 #[test]
 fn tail_lasts_the_tail_duration_and_ends_halted() {
+    isolate();
     let shot = fly_off(0.1, [-2.0, 0.3, 1.0], 0.2, [1.0, 2.0, 3.0]);
     let ball = &shot.balls["cue"];
     let dt = 0.01;
@@ -377,6 +392,7 @@ fn tail_lasts_the_tail_duration_and_ends_halted() {
 
 #[test]
 fn with_tail_without_an_off_table_state_is_an_assertion_error() {
+    isolate();
     let shot = simulate_copy(&System::example().unwrap(), &SimulateOptions::default()).unwrap();
     let ball = &shot.balls["cue"];
     let h = continuize_ball(ball, 0.01).unwrap();
@@ -463,6 +479,7 @@ fn render_history(shot: &System) -> (BallHistory, usize) {
 
 #[test]
 fn exit_state_is_the_airborne_state_at_the_crossing() {
+    isolate();
     let shot = fast();
     let crossing = off_table::crossing_event(&shot, "cue").unwrap();
     let exit = off_table::exit_state(crossing).unwrap();
@@ -478,6 +495,7 @@ fn exit_state_is_the_airborne_state_at_the_crossing() {
 
 #[test]
 fn tail_replaces_the_frozen_states() {
+    isolate();
     let shot = fast();
     let continuized = continuize_ball(&shot.balls["cue"], 0.01).unwrap();
     let (history, tail_start) = render_history(&shot);
@@ -494,6 +512,7 @@ fn tail_replaces_the_frozen_states() {
 
 #[test]
 fn tail_moves_away_from_the_table_and_never_enters_it() {
+    isolate();
     for shot in [fast(), slow()] {
         let r = shot.balls["cue"].params.R;
         let box_ = upstream_box(&shot.table);
@@ -514,6 +533,7 @@ fn tail_moves_away_from_the_table_and_never_enters_it() {
 
 #[test]
 fn fast_ball_clears_the_rail_and_bounces_on_the_floor() {
+    isolate();
     let shot = fast();
     let r = shot.balls["cue"].params.R;
     let (history, tail_start) = render_history(&shot);
@@ -529,6 +549,7 @@ fn fast_ball_clears_the_rail_and_bounces_on_the_floor() {
 
 #[test]
 fn slow_ball_lands_on_the_rail_top_and_slides_off_it() {
+    isolate();
     let shot = slow();
     let r = shot.balls["cue"].params.R;
     let box_ = upstream_box(&shot.table);
@@ -548,6 +569,7 @@ fn slow_ball_lands_on_the_rail_top_and_slides_off_it() {
 
 #[test]
 fn resample_attaches_the_tail_and_the_crossing_time() {
+    isolate();
     let shot = fast();
     let crossing = off_table::crossing_event(&shot, "cue").unwrap().time;
 
@@ -599,6 +621,7 @@ fn state_number(s: IntervalState) -> i64 {
 
 #[test]
 fn clear_to_initial_resets_state_and_time_only() {
+    isolate();
     let table = load_table("g11/interval_effects.json");
     run_table(&table, |case: &Case| -> Check {
         let out = case.out.as_ref().ok_or("no output")?;
@@ -649,6 +672,7 @@ fn snap(pb: &ShotPlayback) -> (f64, &'static str, bool) {
 
 #[test]
 fn playback_traces_match_panda() {
+    isolate();
     let table = load_table("g11/playback.json");
     // The frame times are the ones Panda's clock reported (`now`, `now_after`): its
     // non-real-time clock does not accumulate like a plain sum of `dt`.
@@ -784,6 +808,7 @@ fn bring_to(state: PlaybackState, clock: &mut Clock, loop_: bool) -> ShotPlaybac
 
 #[test]
 fn state_table() {
+    isolate();
     use PlaybackState::{Finished, Paused, Playing, Stopped};
     let table = [
         (Stopped, "play", Playing),
@@ -837,6 +862,7 @@ fn state_table() {
 
 #[test]
 fn seek_clamps_and_round_trips_in_simulation_seconds() {
+    isolate();
     // the shot of `_shot(speed=2)`: a stroke of 0.3, balls that move for 1.0, a buffer of 0.5
     let tree = ShotTree::new(300, 1300, 0.5);
     let mut pb = ShotPlayback::from_parts(tree, false, 2.0, &[]);
@@ -855,6 +881,7 @@ fn seek_clamps_and_round_trips_in_simulation_seconds() {
 
 #[test]
 fn seeks_set_an_effect_and_destroy_does_not() {
+    isolate();
     let tree = ShotTree::new(0, 1000, 0.0);
     let mut pb = ShotPlayback::new(tree, 0.0, 1.0, false, &[]);
     assert_eq!(pb.take_effect(), None);
@@ -900,6 +927,7 @@ fn approx(a: f64, b: f64) -> bool {
 
 #[test]
 fn starts_stopped_at_zero() {
+    isolate();
     let pb = plain_playback(false);
     assert_eq!(pb.state(), PlaybackState::Stopped);
     assert_eq!(pb.t(), 0.0);
@@ -909,6 +937,7 @@ fn starts_stopped_at_zero() {
 
 #[test]
 fn play_advances_and_finishes() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = plain_playback(false);
     pb.play(clock.frame_time());
@@ -922,6 +951,7 @@ fn play_advances_and_finishes() {
 
 #[test]
 fn looping_playback_never_finishes() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = plain_playback(true);
     pb.play(clock.frame_time());
@@ -932,6 +962,7 @@ fn looping_playback_never_finishes() {
 
 #[test]
 fn pause_freezes_time_and_resume_continues() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = plain_playback(false);
     pb.play(clock.frame_time());
@@ -953,6 +984,7 @@ const NOT_PLAYING: [PlaybackState; 3] = [
 
 #[test]
 fn seek_moves_time_when_not_playing() {
+    isolate();
     for start in NOT_PLAYING {
         let mut clock = frame_clock();
         let mut pb = bring_to(start, &mut clock, false);
@@ -965,6 +997,7 @@ fn seek_moves_time_when_not_playing() {
 
 #[test]
 fn seek_clamps_to_tree() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Paused, &mut clock, false);
     pb.seek(clock.frame_time(), -1.0);
@@ -975,6 +1008,7 @@ fn seek_clamps_to_tree() {
 
 #[test]
 fn step_is_ignored_while_playing() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
     let t = pb.t();
@@ -984,6 +1018,7 @@ fn step_is_ignored_while_playing() {
 
 #[test]
 fn restart_moves_to_start() {
+    isolate();
     for start in [
         PlaybackState::Playing,
         PlaybackState::Paused,
@@ -998,6 +1033,7 @@ fn restart_moves_to_start() {
 
 #[test]
 fn play_from_stopped_starts_at_seeked_time() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = plain_playback(false);
     pb.seek(clock.frame_time(), 0.5);
@@ -1008,6 +1044,7 @@ fn play_from_stopped_starts_at_seeked_time() {
 
 #[test]
 fn seek_right_after_play_is_honored() {
+    isolate();
     for start in [PlaybackState::Stopped, PlaybackState::Paused] {
         let mut clock = frame_clock();
         let mut pb = bring_to(start, &mut clock, false);
@@ -1020,6 +1057,7 @@ fn seek_right_after_play_is_honored() {
 
 #[test]
 fn seek_while_playing_is_honored() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
     pb.seek(clock.frame_time(), 0.5);
@@ -1029,6 +1067,7 @@ fn seek_while_playing_is_honored() {
 
 #[test]
 fn restart_right_after_play_is_honored() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Paused, &mut clock, false);
     pb.play(clock.frame_time());
@@ -1039,6 +1078,7 @@ fn restart_right_after_play_is_honored() {
 
 #[test]
 fn play_after_finished_starts_over() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Finished, &mut clock, false);
     pb.play(clock.frame_time());
@@ -1048,6 +1088,7 @@ fn play_after_finished_starts_over() {
 
 #[test]
 fn changing_loop_while_playing_keeps_time() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
     let t = pb.t();
@@ -1060,6 +1101,7 @@ fn changing_loop_while_playing_keeps_time() {
 
 #[test]
 fn destroy_returns_to_stopped() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = bring_to(PlaybackState::Playing, &mut clock, false);
     pb.destroy();
@@ -1079,6 +1121,7 @@ fn shot(speed: f64, events: &[(usize, Vec<f64>)]) -> ShotPlayback {
 
 #[test]
 fn time_is_simulation_seconds_with_the_strike_at_zero() {
+    isolate();
     let pb = shot(2.0, &[]);
     assert!(approx(pb.t(), -0.6));
     assert!(approx(pb.start(), -0.6));
@@ -1088,6 +1131,7 @@ fn time_is_simulation_seconds_with_the_strike_at_zero() {
 
 #[test]
 fn seek_round_trips_in_simulation_seconds() {
+    isolate();
     let mut pb = shot(2.0, &[]);
     pb.seek(0.0, 0.0);
     assert!(approx(pb.t(), 0.0));
@@ -1103,6 +1147,7 @@ fn seek_round_trips_in_simulation_seconds() {
 
 #[test]
 fn restart_returns_to_the_start_of_the_stroke() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(2.0, &[]);
     pb.play(clock.frame_time());
@@ -1129,6 +1174,7 @@ fn run(pb: &mut ShotPlayback, clock: &mut Clock, frames: usize) -> Vec<(f64, usi
 
 #[test]
 fn hooks_fire_once_per_event_in_time_order() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9]), (1, vec![0.5])]);
     record(&mut pb);
@@ -1140,6 +1186,7 @@ fn hooks_fire_once_per_event_in_time_order() {
 
 #[test]
 fn hooks_respect_the_filter() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(1.0, &[(0, vec![0.0, 0.4])]);
     pb.add_hook(Box::new(|e| e.time > 0.1));
@@ -1150,6 +1197,7 @@ fn hooks_respect_the_filter() {
 
 #[test]
 fn hooks_do_not_fire_on_seek_or_step() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9])]);
     record(&mut pb);
@@ -1164,6 +1212,7 @@ fn hooks_do_not_fire_on_seek_or_step() {
 
 #[test]
 fn seek_while_playing_skips_the_passed_events() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(1.0, &[(0, vec![0.0, 0.4, 0.9])]);
     record(&mut pb);
@@ -1176,6 +1225,7 @@ fn seek_while_playing_skips_the_passed_events() {
 
 #[test]
 fn hooks_fire_again_on_each_loop() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(1.0, &[(0, vec![0.0, 0.9])]);
     pb.set_loop(clock.frame_time(), true);
@@ -1187,6 +1237,7 @@ fn hooks_fire_again_on_each_loop() {
 
 #[test]
 fn hooks_scale_with_playback_speed() {
+    isolate();
     let mut clock = frame_clock();
     let mut pb = shot(2.0, &[(0, vec![0.0, 0.4, 1.9])]);
     record(&mut pb);
@@ -1205,6 +1256,7 @@ fn hooks_scale_with_playback_speed() {
 
 #[test]
 fn null_events_are_events() {
+    isolate();
     assert_eq!(null_event(0.0, false).event_type, EventType::NONE);
 }
 
@@ -1250,6 +1302,7 @@ fn loader_app() -> App {
 
 #[test]
 fn stroke_tracks_match_panda() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     isolate();
     let mut app = loader_app();
@@ -1665,6 +1718,7 @@ impl Harness {
 
 #[test]
 fn scene_matches_the_oracle() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let table = load_table("g11/scene.json");
     let mut steps = 0;
@@ -1707,6 +1761,7 @@ fn seek(h: &mut Harness, t: f64) {
 
 #[test]
 fn playback_runs_to_the_end_of_the_tail() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = flyaway();
     let crossing = build_without_stroke(&mut h);
@@ -1729,6 +1784,7 @@ fn playback_runs_to_the_end_of_the_tail() {
 
 #[test]
 fn ball_fades_after_leaving_and_reappears_on_rewind() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = flyaway();
     let crossing = build_without_stroke(&mut h);
@@ -1750,6 +1806,7 @@ fn ball_fades_after_leaving_and_reappears_on_rewind() {
 
 #[test]
 fn looping_playback_comes_back_at_full_opacity() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = flyaway();
     build_without_stroke(&mut h);
@@ -1784,6 +1841,7 @@ fn looping_playback_comes_back_at_full_opacity() {
 
 #[test]
 fn fade_scales_a_dimmed_ball() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = flyaway();
     {
@@ -1807,6 +1865,7 @@ fn fade_scales_a_dimmed_ball() {
 
 #[test]
 fn ball_that_starts_off_the_table_is_hidden() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = flyaway();
     {
@@ -1831,6 +1890,7 @@ fn ball_that_starts_off_the_table_is_hidden() {
 
 #[test]
 fn switch_to_shot_updates_the_hud_cue() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
     let (mut ctx, scene) = h.ctx();
@@ -1862,6 +1922,7 @@ fn switch_to_shot_updates_the_hud_cue() {
 
 #[test]
 fn scene_tasks_tick_the_playback_and_resume_a_rebuilt_one() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
     {
@@ -1917,6 +1978,7 @@ fn scene_tasks_tick_the_playback_and_resume_a_rebuilt_one() {
 
 #[test]
 fn hooks_fire_for_the_events_the_playback_passes() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = Harness::new("example", Some(&NO_ENVIRONMENT));
     let fired: Arc<Mutex<Vec<(f64, usize)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1961,6 +2023,7 @@ fn hooks_fire_for_the_events_the_playback_passes() {
 
 #[test]
 fn buildup_and_teardown_of_every_component() {
+    isolate();
     let _guard = SCENE.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = Harness::new("example", None);
     assert!(h.scene.environment.room_loaded && h.scene.environment.floor_loaded);
