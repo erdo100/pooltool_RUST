@@ -130,15 +130,27 @@ menu-to-aim-to-menu flow and `interact::show`; run them with
 `cargo test -p pooltool_gui --test g16 -- --ignored` on the reference machine, which has a
 display and a GPU). The example in the docs of `interact::show` is compiled (`no_run`), not run.
 
+### Look parity
+
+`cargo test` does not run the look-parity check. The look-parity tool (G19,
+`crates/pooltool_gui/examples/look_parity.rs`) renders the screens of CONTRACT.md 10.3 on the
+reference machine, next to the oracle's screenshots, and measures them with the `Image` class.
+The last full run was on 2026-12-03, after P01 to P08:
+
+* 51 screens, of which 38 are measured.
+* 30 of the measured screens pass.
+* 8 pass with a documented residual: one floor rug tile on the game screens.
+* None fails.
+
+The carom screens C-1 to C-12 have no Python counterpart. Since D16, the menu screens M-2 to
+M-5 differ on purpose; they are documented deviations in `parity.rs`.
+
 ### What is not done
 
-* **Look parity.** The screens of CONTRACT.md 10.3 are not yet rendered next to the oracle's
-  screenshots (`fixtures/gui/screens`); the look-parity tool (G19), the offscreen image export
-  (G20) and the fixes that the comparison will ask for (P-packages) come after the game
-  itself. Until then the look is checked by the layout dumps and the examples in
-  `crates/pooltool_gui/examples/` (`g08_hud_screen`, `g09_rack_screens`,
-  `g18_carom_screens`, `scene_spike`, ...), which a person looks at.
 * **Mode flows that need a GPU** run only on the reference machine (above).
-* **Deliberate differences**: no warm-up compile (D3), `pick ball` (`q`) prints a message instead
-  of crashing (D4), key `i` logs instead of starting a debugger (D5; CONTRACT.md 12.2), and
-  `interact::show` opens its window once per process (a Bevy limit, noted in `interact.rs`).
+* **Deliberate differences**:
+  * no warm-up compile (D3);
+  * `pick ball` (`q`) prints a message instead of crashing (D4);
+  * key `i` logs instead of starting a debugger (D5);
+  * the window behavior and the menus, D14 to D17 (CONTRACT.md 12.2);
+  * `interact::show` opens its window once per process (a Bevy limit, noted in `interact.rs`).

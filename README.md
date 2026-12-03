@@ -18,10 +18,13 @@ difference you can see: the billiard tables of three-cushion and sum to three sh
 procedural carom table in four styles and three cloths instead of upstream's empty
 model ([docs/settings.md](docs/settings.md)).
 
-**Status:** work in progress. The core (physics, simulation, rules, AI, layouts, file
-formats, settings) is ported and verified against the oracle; the interactive game is
-ported package by package; the look-parity check against the original screenshots
-is still to come. Details: [`docs/parity-status.md`](docs/parity-status.md). The plan and the
+**Status:** ported completely. The core (physics, simulation, rules, AI, layouts, file
+formats, settings) is verified against the oracle, and the interactive game with all its
+modes, menus and HUD is ported. In the look-parity check against the original screenshots,
+38 screens are measured: 30 pass, 8 pass with a documented residual, and none fails.
+Visible deliberate differences, such as more readable menus and a window that keeps its
+aspect ratio, are listed in [`CONTRACT.md`](CONTRACT.md) 12.2. Details:
+[`docs/parity-status.md`](docs/parity-status.md). The plan and the
 rules for the port are in [`CONTRACT.md`](CONTRACT.md); the pinned upstream version is in
 [`UPSTREAM.md`](UPSTREAM.md).
 
