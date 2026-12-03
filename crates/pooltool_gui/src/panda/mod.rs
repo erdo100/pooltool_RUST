@@ -52,6 +52,7 @@
 //! rotation is [`gltf_to_panda`], applied to the model's root entity. (The two
 //! rotations cancel: a glTF mesh below the root is drawn exactly as stored.)
 
+pub mod aspect_lock;
 pub mod clock;
 pub mod hpr;
 pub mod lerp;

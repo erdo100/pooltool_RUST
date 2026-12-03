@@ -284,7 +284,8 @@ pub struct PandaWindowPlugin;
 
 impl Plugin for PandaWindowPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PreUpdate, collect_input)
+        app.add_plugins(super::aspect_lock::AspectLockPlugin)
+            .add_systems(PreUpdate, collect_input)
             .add_systems(PostUpdate, apply_window_requests);
     }
 }

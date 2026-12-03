@@ -3888,9 +3888,12 @@ dependencies = [
  "carom_tables",
  "flate2",
  "image",
+ "objc2 0.5.3",
  "pooltool",
+ "raw-window-handle",
  "serde_json",
  "ttf-parser",
+ "windows-sys 0.52.0",
  "zip",
 ]
 
