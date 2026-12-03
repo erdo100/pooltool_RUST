@@ -33,6 +33,11 @@ use pooltool_gui::tasks;
 /// thread-local that a test of another thread must not see.
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// The lock of the tests that make an app themselves.
+pub fn lock() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn isolate() {
     static READY: std::sync::Once = std::sync::Once::new();
     pooltool::testkit::isolate_config();
@@ -224,11 +229,7 @@ impl Rig {
     }
 }
 
-pub fn gameplay(
-    game_type: GameType,
-    table_name: TableName,
-    enforce_rules: bool,
-) -> GameplayConfig {
+pub fn gameplay(game_type: GameType, table_name: TableName, enforce_rules: bool) -> GameplayConfig {
     GameplayConfig {
         game_type,
         table_name,
@@ -245,6 +246,7 @@ pub fn simulated_example(v0: f64) -> System {
         V0: Some(v0),
         ..Default::default()
     });
-    pooltool::evolution::event_based::simulate::simulate_in_place(&mut shot, &Default::default()).unwrap();
+    pooltool::evolution::event_based::simulate::simulate_in_place(&mut shot, &Default::default())
+        .unwrap();
     shot
 }

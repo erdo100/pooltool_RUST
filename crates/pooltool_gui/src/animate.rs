@@ -18,17 +18,32 @@
 //! | `ShotViewer.show` | [`ShotViewer::show`] up to `taskMgr.run()`, which `interact::show` does |
 //! | `FrameStepper.iterator` | [`FrameStepper::iterator`] and [`FrameIterator`] |
 //! | `boop(frames)` | [`boop`] |
-//! | the module singletons `multisystem`, `cam` | slots of `Global`: the core's [`MultiSystem`] and [`Camera`] |
-//! | `Global.game` | [`attach_ruleset`], [`with_game`] (see there) |
+//! | the module singletons `visual`, `hud`, `cue_avoid`, `cam` | slots of `Global`, registered by [`Interface::new`] (the singletons that Python has from its imports) |
+//! | the module singleton `multisystem` | [`SceneController::multisystem`] (port/gui.md 4), reached with [`with_multisystem`] |
+//! | `Global.game` | [`attach_ruleset`], [`with_game`], and the adapter [`GameAdapter`] for the HUD, the shot mode and the modes of G14 (see there) |
 //!
-//! # What is still a placeholder
+//! # What differs from Python
 //!
-//! Everything that needs the scene (`visual`, G11), the mode machine (G12 to
-//! G15), the HUD (G08), the menus (G07), the cue avoidance (G13) or the text
-//! overlay (G05) goes through one function of the private module `seams`, with a
-//! comment `PREWORK(G16): needs <ID>: <what>`. The seams do nothing today; the
-//! package G16 fills them in when its inputs are merged, and nothing else in
-//! this file has to change.
+//! * **`Global.game` is a thread-local** ([`GameAdapter`]): `Box<dyn Ruleset>` is not
+//!   `Send + Sync`, so it cannot be a slot of `Global`. The HUD, the aim mode, the shot
+//!   mode and the modes of G14 each ask for an accessor; [`install_singletons`] gives
+//!   all of them the same game.
+//! * **`_enter_game` does not simulate `System.example()`** (decision D3: nothing to
+//!   compile), and `boop` renders nothing: the overlay "Compiling simulation code..." is
+//!   shown and hidden in the same call, as in the traces.
+//! * **`close_scene` parks the camera node below `render` first.** Python's `removeNode`
+//!   detaches a subtree and the camera (a child of the fixation) lives on; here removing
+//!   a node removes its descendants.
+//! * **The game over screen reads a summary slot** that [`GameOverWithSummary`] fills from
+//!   the ruleset when the mode is entered (the mode of G12 cannot read the ruleset).
+//! * **The shot mode is wrapped** ([`ShotWithCollisions`]) until `modes/shot.rs` calls the
+//!   real `cue_avoid.init_collisions()`.
+//! * **The window loop is Bevy's**: `Game.start` / `taskMgr.run()` is `App::run`
+//!   ([`run_game`]); a handler that fails ends the application with an error exit
+//!   ([`fatal`]) where an exception ends Panda's `taskMgr.run()`.
+//! * **`FrameStepper` needs the offscreen `App` of G20** (`image/interface.rs`):
+//!   [`FrameStepper::setup_iteration`] and [`FrameIterator::next_frame`] work on any app
+//!   that has made an [`Interface`].
 
 use std::any::Any;
 use std::sync::Arc;
@@ -285,7 +300,7 @@ impl GameAccess for GameAdapter {
 
 /// The accessor `hud::set_game_access` takes.
 fn hud_game_access(f: &mut dyn FnMut(Option<&mut (dyn Ruleset + 'static)>)) {
-    with_game(|game| f(game));
+    with_game(f);
 }
 
 /// The accessor of `Global.game.shot_constraints.can_shoot()` for the aim mode.
@@ -312,10 +327,7 @@ pub fn with_multisystem<R>(ctx: &mut Ctx, f: impl FnOnce(&mut MultiSystem) -> R)
 }
 
 /// `visual`, as far as this module uses it: [`SceneController`] out of its slot.
-fn with_visual<R>(
-    ctx: &mut Ctx,
-    f: impl FnOnce(&mut Ctx, &mut SceneController) -> R,
-) -> R {
+fn with_visual<R>(ctx: &mut Ctx, f: impl FnOnce(&mut Ctx, &mut SceneController) -> R) -> R {
     ctx.slot_scope::<SceneController, _>(f)
         .expect("the scene (`visual`) has not been registered: make an Interface first")
 }
@@ -585,9 +597,10 @@ impl Interface {
                 Error::Type("list indices must be integers or slices, not NoneType".to_owned())
             })?;
             visual
-                .attach_system(usize::try_from(index).map_err(|_| {
-                    Error::Index("list index out of range".to_owned())
-                })?)
+                .attach_system(
+                    usize::try_from(index)
+                        .map_err(|_| Error::Index("list index out of range".to_owned()))?,
+                )
                 .map_err(render_error)?;
             visual.buildup(ctx, None).map_err(render_error)?;
 
@@ -700,9 +713,10 @@ pub struct ConfigResource(pub ShowBaseConfig);
 /// adds a startup system that makes the [`Game`] or the [`ShotViewer`] and calls
 /// `run()`.
 ///
-/// PREWORK(G16): needs G17/G20 for `WindowType::Offscreen`: the offscreen `App`
-/// (no window, the camera renders into an `Image` of the requested size) is made
-/// by `image/interface.rs`; the spike's `scene.rs` shows the plugin set.
+/// This is the onscreen app (the window of 1400x875). The offscreen `App` of
+/// `WindowType::Offscreen` (no window, the camera renders into an `Image` of the
+/// requested size) is made by `image/interface.rs` (G20), which then makes an
+/// [`Interface`] or a [`FrameStepper`] on it.
 pub fn build_app(config: ShowBaseConfig) -> App {
     use bevy::asset::AssetMetaCheck;
     use bevy::window::WindowPlugin;
@@ -714,7 +728,14 @@ pub fn build_app(config: ShowBaseConfig) -> App {
             meta_check: AssetMetaCheck::Never,
             ..default()
         })
-        .set(ImagePlugin::default());
+        .set(ImagePlugin::default())
+        // `ShotViewer.show` is called from the thread of the caller (`pt.show()` in a
+        // Python script runs on its main thread, a Rust program's `show` may not); the
+        // event loop of the window runs on whichever thread calls `App::run`. (macOS
+        // allows the main thread only.)
+        .set(bevy::winit::WinitPlugin {
+            run_on_any_thread: cfg!(not(target_os = "macos")),
+        });
     app.add_plugins(plugins.set(WindowPlugin {
         primary_window: Some(crate::panda::window::primary_window()),
         ..default()
@@ -1233,10 +1254,9 @@ impl GameOverWithSummary {
 pub fn game_summary() -> GameSummary {
     game_or_panic("shot_info", |game| {
         let base = game.base();
-        let shot_info = base
-            .shot_info
-            .as_ref()
-            .unwrap_or_else(|| panic!("AttributeError: 'Game' object has no attribute 'shot_info'"));
+        let shot_info = base.shot_info.as_ref().unwrap_or_else(|| {
+            panic!("AttributeError: 'Game' object has no attribute 'shot_info'")
+        });
         GameSummary {
             winner: shot_info.winner.as_ref().map(|p| p.name.clone()),
             scores: base
@@ -1280,7 +1300,7 @@ impl BaseMode for GameOverWithSummary {
 /// `advance`, and for the key `reset` when the shot replayed is not the latest; this
 /// wrapper does the same after the inner `exit`, with the real function.
 ///
-/// PREWORK(G15): the stub of `shot.rs` should call
+/// Open point for G15: the stub of `shot.rs` should call
 /// `collision::init_collisions_in`; then this wrapper is not needed
 /// (`ShotMode::factory` goes back into `all_modes_of_the_game`).
 pub struct ShotWithCollisions {

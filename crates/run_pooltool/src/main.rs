@@ -4,18 +4,8 @@
 //! the Python `click` command: the flag `--monitor` ("Spit out per-frame info
 //! about game") and `--help`.
 //!
-//! The rendering spike of wave 0 stays reachable until the scene of G11 replaces
-//! it: `run-pooltool --spike [spike options]` (`--screenshot <path>`,
-//! `--window-screenshot <path>`, `--camera <name>`, `--size <w>x<h>`, `--pbr`,
-//! `--no-shader`, `--cue`).
-//!
-//! PREWORK(G16): needs G07, G11, G12 to G15: the game opens its window and
-//! listens for events, but the menu and the modes are placeholders until those
-//! packages are merged; the G16 agent removes the notice printed at the start and
-//! the `--spike` option.
 
 use pooltool_gui::animate::{ShowBaseConfig, run_game};
-use pooltool_gui::scene::{SpikeArgs, run_spike};
 
 /// The name `click` shows in its messages (the console script).
 const PROG: &str = "run-pooltool";
@@ -27,8 +17,6 @@ enum Cli {
     Run { monitor: bool },
     /// `run-pooltool --help`.
     Help,
-    /// `run-pooltool --spike ...`: the arguments after `--spike`.
-    Spike(Vec<String>),
 }
 
 /// The text of `run-pooltool --help`, as `click` prints it.
@@ -48,9 +36,6 @@ fn usage_error(message: &str) -> String {
 /// that follows it, like `click`'s eager option; an unknown option or an argument
 /// is an error.
 fn parse_cli(args: &[String]) -> Result<Cli, String> {
-    if args.first().map(String::as_str) == Some("--spike") {
-        return Ok(Cli::Spike(args[1..].to_vec()));
-    }
     let mut monitor = false;
     for arg in args {
         match arg.as_str() {
@@ -74,25 +59,9 @@ fn main() {
     match parse_cli(&args) {
         Ok(Cli::Help) => print!("{}", help_text()),
         Ok(Cli::Run { monitor }) => {
-            eprintln!(
-                "run-pooltool: the menu and the game modes are not ported yet (package G16 is \
-                 waiting for G07, G11 and G12 to G15); use --spike for the rendering spike."
-            );
             // `config = attrs.evolve(ShowBaseConfig.default(), monitor=monitor)`
+            // `play = Game(config); play.start()`
             run_game(ShowBaseConfig::default().with_monitor(monitor));
-        }
-        Ok(Cli::Spike(spike_args)) => {
-            let spike = match SpikeArgs::from_args(spike_args) {
-                Ok(args) => args,
-                Err(message) => {
-                    eprintln!("{PROG}: {message}");
-                    std::process::exit(2);
-                }
-            };
-            if let Err(message) = run_spike(spike) {
-                eprintln!("{PROG}: {message}");
-                std::process::exit(2);
-            }
         }
         Err(message) => {
             eprint!("{message}");
@@ -136,13 +105,5 @@ mod tests {
         assert!(error.contains("Try 'run-pooltool --help' for help."));
         let error = parse_cli(&args(&["extra"])).unwrap_err();
         assert!(error.contains("Got unexpected extra argument (extra)"));
-    }
-
-    #[test]
-    fn spike_takes_the_rest() {
-        assert_eq!(
-            parse_cli(&args(&["--spike", "--cue", "--camera", "offcenter"])),
-            Ok(Cli::Spike(args(&["--cue", "--camera", "offcenter"])))
-        );
     }
 }

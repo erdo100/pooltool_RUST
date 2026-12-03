@@ -30,25 +30,24 @@ use pooltool::game::datatypes::GameType;
 use pooltool::system::MultiSystem;
 use pooltool::testkit::fixtures::{Value, load_json};
 use pooltool_gui::animate::{
-    ShotViewer, attach_ruleset, attach_system, create_system_from,
-    with_game,
+    ShotViewer, attach_ruleset, attach_system, create_system_from, with_game,
 };
 use pooltool_gui::camera::Camera;
 use pooltool_gui::globals::Global;
 use pooltool_gui::hud::Hud;
-use pooltool_gui::menu::MenuRegistry;
 use pooltool_gui::menu::_datatypes::MenuElement;
+use pooltool_gui::menu::MenuRegistry;
 use pooltool_gui::modes::cam_load::CamLoadMode;
 use pooltool_gui::modes::cam_save::CamSaveMode;
 use pooltool_gui::modes::datatypes::{Mode, current_mode, get_keymap, with_mgr, with_mode};
+use pooltool_gui::modes::shot::ShotMode;
+use pooltool_gui::mouse::Mouse;
+use pooltool_gui::panda::clock::{Clock, ClockMode};
 use pooltool_gui::panda::directgui::item;
 use pooltool_gui::panda::directgui::option_menu::{
     B1PRESS, B1RELEASE, ENTER, EXIT, WITHIN, WITHOUT, set_item,
 };
 use pooltool_gui::panda::directgui::widget::Widget;
-use pooltool_gui::modes::shot::ShotMode;
-use pooltool_gui::mouse::Mouse;
-use pooltool_gui::panda::clock::{Clock, ClockMode};
 use pooltool_gui::panda::window::WindowMouseMode;
 use pooltool_gui::panda::{Ctx, PandaRuntime};
 use pooltool_gui::playback::PlaybackState;
@@ -181,8 +180,8 @@ fn apply_overrides(overrides: &Value) {
                 for (key, value) in gameplay {
                     match key.as_str() {
                         "game_type" => {
-                            s.gameplay.game_type = GameType::from_value(value.as_str().unwrap())
-                                .expect("a game type");
+                            s.gameplay.game_type =
+                                GameType::from_value(value.as_str().unwrap()).expect("a game type");
                         }
                         "enforce_rules" => s.gameplay.enforce_rules = value.as_bool().unwrap(),
                         other => panic!("trace setting gameplay.{other} is not handled"),
@@ -241,10 +240,8 @@ impl Replay {
                     // `Game.attach_system` / `attach_ruleset` before `enter-game`
                     // (the balls of `setup_info`: only the cue ball and the 9).
                     let info = &trace.meta["setup_info"];
-                    let (game, mut shot) = create_system_from(
-                        &settings().gameplay().unwrap(),
-                    )
-                    .unwrap();
+                    let (game, mut shot) =
+                        create_system_from(&settings().gameplay().unwrap()).unwrap();
                     let balls = info["balls"].as_object().expect("balls");
                     shot.balls.retain(|id, _| balls.contains_key(id));
                     for (id, pos) in balls {
@@ -359,12 +356,20 @@ impl Replay {
             let index: usize = n.parse().expect("a slot number");
             let mut ctx = self.rig.ctx();
             let buttons = match current_mode(&mut ctx) {
-                Some(Mode::cam_load) => with_mode::<CamLoadMode, _>(&mut ctx, Mode::cam_load, |m| {
-                    m.cam_load_slots.as_ref().map(|o| o.button_widgets().to_vec())
-                }),
-                Some(Mode::cam_save) => with_mode::<CamSaveMode, _>(&mut ctx, Mode::cam_save, |m| {
-                    m.cam_save_slots.as_ref().map(|o| o.button_widgets().to_vec())
-                }),
+                Some(Mode::cam_load) => {
+                    with_mode::<CamLoadMode, _>(&mut ctx, Mode::cam_load, |m| {
+                        m.cam_load_slots
+                            .as_ref()
+                            .map(|o| o.button_widgets().to_vec())
+                    })
+                }
+                Some(Mode::cam_save) => {
+                    with_mode::<CamSaveMode, _>(&mut ctx, Mode::cam_save, |m| {
+                        m.cam_save_slots
+                            .as_ref()
+                            .map(|o| o.button_widgets().to_vec())
+                    })
+                }
                 other => panic!("slot buttons in mode {other:?}"),
             }
             .flatten()
@@ -478,7 +483,9 @@ impl Replay {
             eprintln!("{}: frame {f}", self.name);
         }
         let time = self.rig.ctx().clock().frame_time();
-        let raises = self.trace.frames[f].1["exception"].as_str().map(str::to_owned);
+        let raises = self.trace.frames[f].1["exception"]
+            .as_str()
+            .map(str::to_owned);
         let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.feed(f);
             if self.rig.has_task("run_simulation") {
@@ -494,7 +501,9 @@ impl Replay {
             let bad = if stepped.is_err() {
                 Vec::new()
             } else {
-                vec![format!("frame {f}: the trace raises {exception}, the port does not")]
+                vec![format!(
+                    "frame {f}: the trace raises {exception}, the port does not"
+                )]
             };
             self.compared += 1;
             return (bad, true);
@@ -546,7 +555,8 @@ impl Replay {
             }
         }
         let mut bad = Vec::new();
-        let expect_exit = frame["exit"].as_str().is_some() || (f + 1 == self.trace.frames.len() && self.ended_by() == "stop");
+        let expect_exit = frame["exit"].as_str().is_some()
+            || (f + 1 == self.trace.frames.len() && self.ended_by() == "stop");
         if expect_exit != exited {
             bad.push(format!(
                 "frame {f}: exit is {exited}, the trace has {expect_exit}"
@@ -560,7 +570,9 @@ impl Replay {
                 continue;
             };
             if !same(path, want, value) {
-                bad.push(format!("frame {f}: {path} is {value}, the trace has {want}"));
+                bad.push(format!(
+                    "frame {f}: {path} is {value}, the trace has {want}"
+                ));
             }
         }
         for path in expected.keys() {
@@ -570,7 +582,10 @@ impl Replay {
                 && !mine.contains_key(path)
                 && !expected[path].is_null()
             {
-                bad.push(format!("frame {f}: {path} is missing (the trace has {})", expected[path]));
+                bad.push(format!(
+                    "frame {f}: {path} is missing (the trace has {})",
+                    expected[path]
+                ));
             }
         }
         bad
@@ -749,7 +764,11 @@ fn observe(rig: &mut Rig) -> BTreeMap<String, Value> {
     if let Some(view_only) = with_mode::<ShotMode, _>(&mut ctx, Mode::shot, |m| m.view_only) {
         out.insert("shot_view_only".into(), Value::Bool(view_only));
     }
-    let _ = (Camera::new, WindowMouseMode::Absolute, PlaybackState::Playing);
+    let _ = (
+        Camera::new,
+        WindowMouseMode::Absolute,
+        PlaybackState::Playing,
+    );
     let _: Option<&PandaRuntime> = None;
     let _: Option<&Ctx> = None;
     out

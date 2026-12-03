@@ -18,13 +18,13 @@ mod common;
 use bevy::prelude::*;
 use common::{Rig, gameplay, simulated_example};
 use pooltool::game::datatypes::GameType;
-use pooltool_gui::objects::cue::render::StrokeRecording;
 use pooltool::objects::table::collection::TableName;
 use pooltool::system::MultiSystem;
 use pooltool_gui::action::Action;
 use pooltool_gui::animate::{
-    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, FrameStepper, Game, Interface, ShowBaseConfig, attach_ruleset, attach_system, create_system_from, detach_ruleset,
-    frame_count, has_game, with_game, with_multisystem,
+    DEFAULT_FBF_CONFIG, FRAME_STEPPER_CLOCK_FPS, FrameStepper, Game, Interface, ShowBaseConfig,
+    attach_ruleset, attach_system, create_system_from, detach_ruleset, frame_count, has_game,
+    with_game, with_multisystem,
 };
 use pooltool_gui::camera::Camera;
 use pooltool_gui::collision::CueAvoid;
@@ -33,6 +33,7 @@ use pooltool_gui::modes::datatypes::{
     AimEnter, Mode, ModeArgs, change_mode, end_mode, get_keymap, with_mgr, with_mode,
 };
 use pooltool_gui::modes::shot::{ShotEnter, ShotExit, ShotExitKey, ShotMode};
+use pooltool_gui::objects::cue::render::StrokeRecording;
 use pooltool_gui::objects::datatypes::Render;
 use pooltool_gui::panda::clock::ClockMode;
 use pooltool_gui::playback::PlaybackState;
@@ -836,4 +837,88 @@ fn speed_change_while_playing_resumes_next_frame_at_the_same_time() {
     }
     assert_eq!(rig.playback().0, PlaybackState::Playing);
     assert!((rig.playback().1 - t).abs() < 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// On screen (reference machine only: they open a window)
+// ---------------------------------------------------------------------------
+
+/// The frame counter of the on-screen tests, and the events they throw: `(frame, event)`.
+#[derive(Resource)]
+struct Script {
+    frame: usize,
+    events: Vec<(usize, &'static str)>,
+    exit_frame: usize,
+}
+
+fn run_script(world: &mut World) {
+    let mut script = world.remove_resource::<Script>().expect("script");
+    script.frame += 1;
+    for (frame, event) in &script.events {
+        if *frame == script.frame {
+            world
+                .resource_mut::<pooltool_gui::panda::PandaRuntime>()
+                .input
+                .throw_event(event, Vec::new());
+        }
+    }
+    if script.frame == script.exit_frame {
+        world.write_message(AppExit::error());
+    }
+    world.insert_resource(script);
+}
+
+#[test]
+#[ignore = "opens a window: needs a display and a GPU (run with --ignored on the reference machine)"]
+fn interact_show_opens_the_viewer_on_screen_and_escape_closes_it() {
+    // `pooltool_gui::interact::show(&System)` builds this app; the test adds the script
+    // that presses escape after a second (60 frames), and a last resort at 600 frames.
+    let _rig_lock = common::lock();
+    common::isolate();
+    let mut app = pooltool_gui::animate::build_app(ShowBaseConfig::default());
+    app.insert_resource(Script {
+        frame: 0,
+        events: vec![(60, "escape")],
+        exit_frame: 600,
+    });
+    app.add_systems(Startup, |world: &mut World| {
+        let mut ctx = pooltool_gui::panda::Ctx::new(world);
+        let mut viewer = pooltool_gui::animate::ShotViewer::new(&mut ctx, None).unwrap();
+        viewer
+            .show(
+                &mut ctx,
+                (&simulated_example(2.0)).into(),
+                "Press <esc> to continue program execution",
+                None,
+            )
+            .unwrap();
+        world.insert_resource(viewer);
+    });
+    app.add_systems(Update, run_script);
+    assert_eq!(app.run(), AppExit::Success, "escape stops the viewer");
+}
+
+#[test]
+#[ignore = "opens a window: needs a display and a GPU (run with --ignored on the reference machine)"]
+fn game_on_screen_menu_to_aim_to_menu() {
+    // The game of `run-pooltool`: `n` starts a game, escape returns to the menu, escape
+    // quits.
+    let _rig_lock = common::lock();
+    common::isolate();
+    let mut app = pooltool_gui::animate::build_app(ShowBaseConfig::default());
+    app.insert_resource(Script {
+        frame: 0,
+        events: vec![
+            (30, "n"),
+            (32, "n-up"),
+            (90, "escape"),
+            (92, "escape-up"),
+            (150, "escape"),
+        ],
+        exit_frame: 600,
+    });
+    app.add_systems(Startup, pooltool_gui::animate::start_game);
+    app.add_systems(Update, run_script);
+    assert_eq!(app.run(), AppExit::Success, "escape in the menu quits");
+    detach_ruleset();
 }
