@@ -288,7 +288,6 @@ pub fn english_follow_up(magnet_theta: bool, min_theta: f64, focus_r: f64) -> Op
     }
 }
 
-
 // ---------------------------------------------------------------------------------
 // Glue shared by the aim, view and stroke modes
 // ---------------------------------------------------------------------------------
@@ -341,7 +340,10 @@ pub(crate) fn sync_cue_render(scene: &mut SceneController) {
 /// was changed: the nodes follow the cue's `phi`, `theta`, `a` and `b`.
 pub(crate) fn render_state_as_object_state(ctx: &mut Ctx, scene: &mut SceneController) {
     sync_cue_render(scene);
-    ok(scene.system().cue.set_render_state_as_object_state(ctx.world()));
+    ok(scene
+        .system()
+        .cue
+        .set_render_state_as_object_state(ctx.world()));
 }
 
 /// `self.scene.cue.set_object_state_as_render_state(skip_V0)`: the nodes' state is
@@ -495,8 +497,7 @@ impl BaseMode for AimMode {
         });
 
         for (event, action, value) in KEY_EVENTS {
-            self.base
-                .register_keymap_event(ctx, event, *action, *value);
+            self.base.register_keymap_event(ctx, event, *action, *value);
         }
 
         if cue_collision {
@@ -617,8 +618,12 @@ fn cue_avoidance(ctx: &mut Ctx, state: &AimState) {
     with_scene(ctx, |ctx, scene| {
         with_cam(ctx, |ctx, cam| {
             let render_theta = ok(scene.system().cue.get_render_state(ctx.world())).theta;
-            let step =
-                cue_avoidance_step(render_theta, min_theta, magnet_theta, cam.theta(ctx.world()));
+            let step = cue_avoidance_step(
+                render_theta,
+                min_theta,
+                magnet_theta,
+                cam.theta(ctx.world()),
+            );
 
             if let Some(theta) = step.set_cue_theta {
                 set_cue_state(
@@ -814,7 +819,9 @@ mod tests {
         let norm = norm2d(&s.contact_point_offset);
         assert!((norm - MAX_ENGLISH).abs() < 1e-12);
         // the limit scales the cue offsets by the same factor as the contact offset
-        assert!((s.new_y / s.new_z + 1.0).abs() < 1e-12);
+        // (`a` is `-y` of the stick, `b` is `z`: equal mouse deltas give y == z)
+        assert!((s.new_y / s.new_z - 1.0).abs() < 1e-12);
+        assert!(s.new_y > 0.0 && s.contact_point_offset[0] < 0.0);
     }
 
     #[test]

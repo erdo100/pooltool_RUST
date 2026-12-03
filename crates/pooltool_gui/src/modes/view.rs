@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use pooltool::objects::cue::datatypes::CueState;
 
 use super::aim::{
-    can_shoot, negated_roll, ok, set_cue_state, store_render_state, update_hud,
-    with_cam, with_scene,
+    can_shoot, negated_roll, ok, set_cue_state, store_render_state, update_hud, with_cam,
+    with_scene,
 };
 use super::datatypes::{
     AimEnter, BaseMode, KeymapHandle, Mode, ModeArgs, ModeBase, add_shared_task, change_mode,
@@ -98,7 +98,6 @@ pub const KEY_EVENTS: &[(&str, Action, bool)] = &[
 /// (`b-up`, `e-up`, `x-up` set `hide_cue`, which clears these three and hides the
 /// cue).
 pub const HIDE_CUE_CLEARS: [Action; 3] = [Action::english, Action::elevation, Action::power];
-
 
 /// `ShotMode.enter(build_animations=False, loop=False)`, what `view_task` sends when it
 /// goes to the previous shot.
@@ -180,8 +179,7 @@ impl BaseMode for ViewMode {
         }
 
         for (event, action, value) in KEY_EVENTS {
-            self.base
-                .register_keymap_event(ctx, event, *action, *value);
+            self.base.register_keymap_event(ctx, event, *action, *value);
         }
 
         let keymap = self.base.keymap();

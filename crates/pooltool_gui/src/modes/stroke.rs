@@ -98,7 +98,6 @@ pub fn stroke_step(dt: f64, dy: f64, stick_x: f64, cue_length: f64) -> Result<St
     })
 }
 
-
 /// `StrokeMode`.
 pub struct StrokeMode {
     base: ModeBase,
@@ -153,8 +152,7 @@ impl BaseMode for StrokeMode {
         });
 
         for (event, action, value) in KEY_EVENTS {
-            self.base
-                .register_keymap_event(ctx, event, *action, *value);
+            self.base.register_keymap_event(ctx, event, *action, *value);
         }
 
         let keymap = self.base.keymap();
@@ -300,11 +298,16 @@ mod tests {
 
     #[test]
     fn the_mouse_speed_is_capped_at_the_maximum_stroke_speed() {
-        // a huge forward jump moves the cue by at most max_speed * dt
-        let dt = 1.0 / 45.0;
-        let s = stroke_step(dt, 1000.0, 1.0, 1.47).unwrap();
+        // a huge forward jump moves the cue by at most max_speed * dt (the stick starts
+        // inside the backstroke limit of half the cue, so that limit does not interfere)
+        let dt = 1.0 / 450.0;
+        let s = stroke_step(dt, 1000.0, 0.7, 1.47).unwrap();
         let max_step = MAX_STROKE_SPEED * dt;
-        assert!((1.0 - s.new_x - max_step).abs() < 1e-12 || s.new_x == 0.0);
+        assert!(!s.reached_ball);
+        assert!((0.7 - s.new_x - max_step).abs() < 1e-12, "{}", s.new_x);
+        // a backward jump of the pointer is not capped, only limited by the backstroke
+        let s = stroke_step(dt, -1000.0, 0.7, 1.47).unwrap();
+        assert_eq!(s.new_x, 1.47 * BACKSTROKE_FRACTION);
     }
 
     #[test]

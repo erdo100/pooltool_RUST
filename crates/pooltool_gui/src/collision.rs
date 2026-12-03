@@ -11,8 +11,9 @@
 //! |---|---|
 //! | `cue_avoid` (module singleton) | a slot of [`Global`](crate::globals::Global) holding [`CueAvoid`] |
 //! | `CueAvoid.min_theta` | [`CueAvoid::min_theta`] |
-//! | `CueAvoid.init_collisions` | [`CueAvoid::init_collisions`] (PREWORK: needs G10, G11) |
-//! | `CueAvoid.collision_task` | [`CueAvoid::collision_task`] |
+//! | `CueAvoid.min_theta` read by the modes | [`min_theta`] |
+//! | `cue_avoid.init_collisions()` | [`init_collisions`] (the method [`CueAvoid::init_collisions`] for callers that hold the scene slot) |
+//! | `tasks.add(cue_avoid.collision_task, "collision_task")` | [`add_collision_task`], the task body is [`collision_task`] (on the entries [`CueAvoid::collision_task`]) |
 //! | `CueAvoid.process_collision` | [`CueAvoid::process_collision`] |
 //! | `process_cushion_collision`, `process_ball_collision` | [`CueAvoid::process_cushion_collision`], [`CueAvoid::process_ball_collision`] (thin wrappers over the pure [`cushion_min_theta`] and [`ball_min_theta`]) |
 //! | `get_cue_radius` | [`get_cue_radius`] |
@@ -26,14 +27,17 @@
 //! arguments that the caller has widened from `f32` ([`CueAvoidNodePaths::read`]
 //! does that), and compute in `f64` in the operation order of the original.
 //!
-//! # Where the missing inputs go
+//! # The traverser, the scene and the entries
 //!
-//! * G10 (`objects/cue/render.rs`, `panda/collide.rs`) provides the cue render
-//!   (`get_node("cue_stick_model")`, ...), `init_collision_handling` and the
-//!   collision traversal. Until it is merged, [`CollisionEntry`] is this module's own
-//!   plain-data stand-in for a `CollisionEntry` of the queue and
-//!   [`CueAvoidNodePaths`] names the nodes by `NodePath` (PREWORK(G13): needs G10).
-//! * G11 (`scene.rs`, `visual`) owns the scene that `init_collisions` reads.
+//! * `panda::collide` (G10) traverses the scene after the tasks (sort 30), so the entries
+//!   [`collision_task`] reads are those of the previous frame, as in Panda3D.
+//!   [`CueAvoid::handler_entries`] carries them to the frame of the node `scene`
+//!   (`entry.getSurfacePoint(scene)`) and into this module's plain-data
+//!   [`CollisionEntry`], which the pure functions of the geometry take.
+//! * The scene (`visual`) is a slot of `Global`; [`CueAvoid::init_collisions`] gets it
+//!   from the caller, the free functions take it out of `Global` for the call.
+//!   The modes enter after the scene slot was given back (see `modes/aim.rs`).
+//! * `settings.gameplay.cue_collision` is `scene.settings.gameplay.cue_collision`.
 
 use bevy::prelude::*;
 use pooltool::compat::python::float_mod;
@@ -77,8 +81,8 @@ fn widen(v: Vec3) -> [f64; 3] {
 /// the surface point and the normal already expressed in the frame of `scene`
 /// (`entry.getSurfacePoint(scene)`, `entry.get_surface_normal(scene)`).
 ///
-/// PREWORK(G13): needs G10: replace by the entry type of `panda::collide` (or
-/// build this from it) once the traverser exists.
+/// (`panda::collide::CollisionEntry` keeps its points in the space of the node that was
+/// hit; [`CueAvoid::handler_entries`] converts it.)
 #[derive(Debug, Clone, PartialEq)]
 pub struct CollisionEntry {
     /// `entry.into_node.name` (the name of the collision node that was hit).
@@ -114,8 +118,7 @@ pub struct CueAvoidNodes {
 
 /// `self.avoid_nodes`: the nodes `CueAvoid` works on.
 ///
-/// PREWORK(G13): needs G10, G11: [`CueAvoid::init_collisions`] fills it from
-/// `visual.cue.get_node(...)` once the cue render exists.
+/// [`CueAvoid::init_collisions`] fills it from `visual.cue.get_node(...)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CueAvoidNodePaths {
     /// `Global.render.find("scene")`.
@@ -342,8 +345,17 @@ impl CueAvoid {
         let handler = CollisionHandlerQueue::new();
         self.collision_handler = Some(handler.clone());
 
-        let cue = scene.multisystem.active().map_err(RenderError::Core)?.cue.clone();
-        let SystemRender { balls, cue: cue_render, .. } = scene.system_mut();
+        let cue = scene
+            .multisystem
+            .active()
+            .map_err(RenderError::Core)?
+            .cue
+            .clone();
+        let SystemRender {
+            balls,
+            cue: cue_render,
+            ..
+        } = scene.system_mut();
         cue_render.init_collision_handling(ctx.world(), &handler, &settings)?;
         for ball in balls.values_mut() {
             ball.init_collision(ctx.world(), &cue)?;
@@ -351,9 +363,9 @@ impl CueAvoid {
 
         // The stick needs a focus ball
         if !cue_render.has_focus {
-            let ball = balls.get(&cue.cue_ball_id).ok_or_else(|| {
-                RenderError::Core(Error::Key(format!("'{}'", cue.cue_ball_id)))
-            })?;
+            let ball = balls
+                .get(&cue.cue_ball_id)
+                .ok_or_else(|| RenderError::Core(Error::Key(format!("'{}'", cue.cue_ball_id))))?;
             cue_render.init_focus(ctx.world(), ball)?;
         }
 
@@ -572,10 +584,7 @@ pub fn collision_task(ctx: &mut Ctx) -> TaskStatus {
             let entries = avoid
                 .handler_entries(ctx.world())
                 .unwrap_or_else(|e| panic!("{e}"));
-            let system = scene
-                .multisystem
-                .active()
-                .unwrap_or_else(|e| panic!("{e}"));
+            let system = scene.multisystem.active().unwrap_or_else(|e| panic!("{e}"));
             avoid
                 .collision_task(ctx.world(), &entries, system)
                 .unwrap_or_else(|e| panic!("{e}"));

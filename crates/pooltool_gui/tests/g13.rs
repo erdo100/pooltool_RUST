@@ -25,7 +25,9 @@ use pooltool::game::datatypes::GameType;
 use pooltool::objects::ball::datatypes::Ball;
 use pooltool::objects::ball::params::BallParams;
 use pooltool::objects::cue::datatypes::Cue;
-use pooltool::objects::table::collection::{TableName, default_specs_from_game_type, prebuilt_specs};
+use pooltool::objects::table::collection::{
+    TableName, default_specs_from_game_type, prebuilt_specs,
+};
 use pooltool::objects::table::datatypes::Table;
 use pooltool::system::datatypes::System;
 use pooltool::testkit::fixtures::{Value, load_json};
@@ -393,10 +395,9 @@ fn contacts_in_trace(name: &str) -> (usize, usize) {
             nodes.focus_h,
             nodes.stick_length,
         );
-        if entries
-            .iter()
-            .any(|e| e.into_node_name.starts_with("ball_csphere_") && e.into_node_name != "ball_csphere_cue")
-        {
+        if entries.iter().any(|e| {
+            e.into_node_name.starts_with("ball_csphere_") && e.into_node_name != "ball_csphere_cue"
+        }) {
             balls += 1;
         }
         if entries
@@ -735,10 +736,8 @@ impl Check<'_> {
         if let Some(v) = self.state.get(path) {
             Some(v.clone())
         } else {
-            self.bad.push(format!(
-                "frame {}: {path} is not in the trace",
-                self.frame
-            ));
+            self.bad
+                .push(format!("frame {}: {path} is not in the trace", self.frame));
             None
         }
     }
@@ -749,7 +748,8 @@ impl Check<'_> {
             && !Tol::GuiF32.accepts(mine, e)
             && (mine - e).abs() > 1e-6
         {
-            self.bad.push(format!("frame {frame}: {path}: {mine} != {e}"));
+            self.bad
+                .push(format!("frame {frame}: {path}: {mine} != {e}"));
         }
     }
 
@@ -785,10 +785,13 @@ impl Check<'_> {
 
     fn text(&mut self, path: &str, mine: &str) {
         let frame = self.frame;
-        if let Some(e) = self.expected(path).and_then(|v| v.as_str().map(str::to_owned))
+        if let Some(e) = self
+            .expected(path)
+            .and_then(|v| v.as_str().map(str::to_owned))
             && e != mine
         {
-            self.bad.push(format!("frame {frame}: {path}: {mine} != {e}"));
+            self.bad
+                .push(format!("frame {frame}: {path}: {mine} != {e}"));
         }
     }
 
@@ -797,7 +800,8 @@ impl Check<'_> {
         if let Some(e) = self.expected(path).and_then(|v| v.as_bool())
             && e != mine
         {
-            self.bad.push(format!("frame {frame}: {path}: {mine} != {e}"));
+            self.bad
+                .push(format!("frame {frame}: {path}: {mine} != {e}"));
         }
     }
 
@@ -844,7 +848,9 @@ fn observe(app: &mut App, frame: usize, state: &BTreeMap<String, Value>) -> Vec<
     if let Some(v) = state.get("stroked_from") {
         let mine = mode_name(stroked_from);
         if v.as_str().unwrap_or("none") != mine && !(v.is_null() && mine == "none") {
-            check.bad.push(format!("frame {frame}: stroked_from: {mine} != {v}"));
+            check
+                .bad
+                .push(format!("frame {frame}: stroked_from: {mine} != {v}"));
         }
     }
 
@@ -899,7 +905,9 @@ fn observe(app: &mut App, frame: usize, state: &BTreeMap<String, Value>) -> Vec<
     let mut b = expected_tasks;
     b.sort();
     if a != b {
-        check.bad.push(format!("frame {frame}: tasks {a:?} != {b:?}"));
+        check
+            .bad
+            .push(format!("frame {frame}: tasks {a:?} != {b:?}"));
     }
 
     // The camera.
@@ -913,22 +921,13 @@ fn observe(app: &mut App, frame: usize, state: &BTreeMap<String, Value>) -> Vec<
         check.num("camera.theta", cam.theta(world));
         let saved: Vec<String> = cam.states.keys().cloned().collect();
         check.names("camera.saved", &saved);
-        match (&cam.last_state, state.get("camera.last_saved")) {
-            (Some(name), Some(v)) => {
-                if v.as_str() != Some(name.as_str()) {
-                    check
-                        .bad
-                        .push(format!("frame {frame}: camera.last_saved: {name} != {v}"));
-                }
+        if let Some(v) = state.get("camera.last_saved") {
+            let mine = cam.last_state.as_deref();
+            if v.as_str() != mine {
+                check
+                    .bad
+                    .push(format!("frame {frame}: camera.last_saved: {mine:?} != {v}"));
             }
-            (None, Some(v)) => {
-                if !v.is_null() {
-                    check
-                        .bad
-                        .push(format!("frame {frame}: camera.last_saved: None != {v}"));
-                }
-            }
-            _ => {}
         }
     })
     .expect("camera");
@@ -1139,7 +1138,13 @@ impl Replay {
             let mut ctx = Ctx::new(self.app.world_mut());
             mode_name(current_mode(&mut ctx))
         };
-        const STUBS: [&str; 5] = ["calculate", "shot", "call_shot", "ball_in_hand", "pick_ball"];
+        const STUBS: [&str; 5] = [
+            "calculate",
+            "shot",
+            "call_shot",
+            "ball_in_hand",
+            "pick_ball",
+        ];
         if self.follow_stubs
             && STUBS.contains(&mine)
             && (STUBS.contains(&trace_mode.as_str()) || trace_mode == "menu")
@@ -1169,7 +1174,11 @@ impl Replay {
         }
         if !["aim", "view", "stroke"].contains(&trace_mode.as_str()) {
             assert_eq!(mine, trace_mode, "frame {f}: mode");
-            return if self.follow_stubs { Some(Vec::new()) } else { None };
+            return if self.follow_stubs {
+                Some(Vec::new())
+            } else {
+                None
+            };
         }
         Some(observe(&mut self.app, f, &self.trace[f].clone()))
     }
@@ -1351,19 +1360,32 @@ fn the_stroke_mode_asks_for_the_call_while_the_shot_is_not_allowed() {
         })
         .unwrap()
     };
-    assert!(has_message(&mut replay), "the message appears in the frame of the entry");
+    assert!(
+        has_message(&mut replay),
+        "the message appears in the frame of the entry"
+    );
     replay.free_frame(&[]);
     replay.free_frame(&[]);
     assert!(has_message(&mut replay));
     assert_eq!(replay.mode(), Some(Mode::stroke));
 
     replay.free_frame(&["s-up"]);
-    assert_eq!(replay.mode(), Some(Mode::aim), "released: back to the mode before");
-    assert!(!has_message(&mut replay), "the message is gone with the mode");
+    assert_eq!(
+        replay.mode(),
+        Some(Mode::aim),
+        "released: back to the mode before"
+    );
+    assert!(
+        !has_message(&mut replay),
+        "the message is gone with the mode"
+    );
     // the stroke mode hid the cue and put the stick back; the aim mode shows it again
     let (visible, stick_x) = replay.with_scene(|ctx, scene| {
         let stick = scene.cue().get_node("cue_stick").unwrap();
-        (scene.cue().visible(ctx.world()).unwrap(), stick.get_x(ctx.world()))
+        (
+            scene.cue().visible(ctx.world()).unwrap(),
+            stick.get_x(ctx.world()),
+        )
     });
     assert!(visible);
     assert_eq!(stick_x, 0.0);
@@ -1418,7 +1440,10 @@ fn init_collisions_declares_the_cue_nodes() {
     let scene = render.find(ctx.world(), "scene");
     assert_eq!(nodes.scene, scene);
     assert!(!nodes.cue_stick_focus.is_empty() && !nodes.cue_stick.is_empty());
-    assert_eq!(nodes.cue_stick_model.get_name(ctx.world()), "cue_stick_model");
+    assert_eq!(
+        nodes.cue_stick_model.get_name(ctx.world()),
+        "cue_stick_model"
+    );
     assert_eq!(nodes.cue_collision_node.get_name(ctx.world()), "cue_cseg");
     assert!(
         tasks::has(&mut ctx, "collision_task") && tasks::has(&mut ctx, "collisionLoop"),
@@ -1481,7 +1506,11 @@ fn p_up_in_aim_goes_to_the_previous_shot_only_when_there_is_one() {
     replay.free_frame(&["p-up"]);
     assert_eq!(replay.mode(), Some(Mode::shot));
     let index = replay.with_scene(|_, scene| scene.multisystem.active_index);
-    assert_eq!(index, Some(1), "the shot before the first one is the last one");
+    assert_eq!(
+        index,
+        Some(1),
+        "the shot before the first one is the last one"
+    );
 }
 
 // ---------------------------------------------------------------------------------
@@ -1513,9 +1542,9 @@ fn game_type(name: &str) -> GameType {
 /// leave for the system of a record of the oracle (`fixtures/g10/cue_render.json`,
 /// `fixtures/g13/min_theta.json`).
 fn scene_of_record(ctx: &mut Ctx, record: &Value) {
-    let table = Table::from_table_specs(&prebuilt_specs(
-        table_name(record["table"].as_str().unwrap()),
-    ))
+    let table = Table::from_table_specs(&prebuilt_specs(table_name(
+        record["table"].as_str().unwrap(),
+    )))
     .unwrap();
     let balls: Vec<Ball> = record["balls"]
         .as_array()
