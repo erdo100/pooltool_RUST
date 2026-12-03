@@ -809,6 +809,7 @@ accident:
 | D11 | `utils.Run` prints plain text (`* message`, ANSI color on a terminal) and plain tables instead of `rich` panels | console only, used by `--monitor` |
 | D12 | `pooltool::VERSION = "0.6.0"` instead of installed metadata | no package metadata in Rust |
 | D13 | Image files are pixel-equal to Python's, not byte-equal (PNG/GIF encoders differ) | encoders |
+| D14 | When the operating system keeps a window size other than the one `window_task` asked for (a maximized window), the port remembers the refusal and asks no more at that size, until the size changes; Panda's `getXSize()` is the real size, here the state holds the asked size only until the system answers | without it the window task asked in every frame, the system answered with the maximized size every time (a `WindowResized`), the swapchain was recreated every frame and the input froze (P09) |
 
 ## 13. Open decisions for the user
 

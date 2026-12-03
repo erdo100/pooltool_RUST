@@ -59,6 +59,12 @@ pub struct PandaWindow {
     pub title: String,
     /// Requests the real window has not seen yet.
     pending: Vec<WindowProperties>,
+    /// The size asked for that the system has not answered yet.
+    requested_size: Option<(u32, u32)>,
+    /// The size the system kept although another one was asked for (a maximized
+    /// window): asking again at that size would change nothing, so
+    /// [`PandaWindow::size_request_is_futile`] says so until the size moves.
+    refused_at: Option<(u32, u32)>,
 }
 
 impl Default for PandaWindow {
@@ -78,6 +84,8 @@ impl PandaWindow {
             mouse_mode: WindowMouseMode::Absolute,
             title: "pooltool".to_string(),
             pending: Vec::new(),
+            requested_size: None,
+            refused_at: None,
         }
     }
 
@@ -97,8 +105,28 @@ impl PandaWindow {
     }
 
     /// The window reports a new size (a user resize, or the answer to a request).
+    ///
+    /// The system's answer is the truth: when it differs from the size asked for, the
+    /// system refused (a maximized window keeps its size) and the size is remembered
+    /// as refused. Python's `getXSize()` is always the real size, as it is here after
+    /// this call (CONTRACT.md section 12, deviation D14).
     pub fn set_size_from_system(&mut self, width: u32, height: u32) {
-        self.size = (width, height);
+        let size = (width, height);
+        self.size = size;
+        match self.requested_size.take() {
+            Some(requested) if requested != size => self.refused_at = Some(size),
+            Some(_) => self.refused_at = None,
+            None if self.refused_at != Some(size) => self.refused_at = None,
+            None => {}
+        }
+    }
+
+    /// Whether asking for another size is pointless now: the system has just refused
+    /// to leave this size. Without it a maximized window is asked for a size of the
+    /// aspect ratio in every frame, the system answers with the maximized size every
+    /// time, and the loop never ends.
+    pub fn size_request_is_futile(&self) -> bool {
+        self.refused_at == Some(self.size)
     }
 
     /// `requestProperties(props)`: the properties take effect immediately in the
@@ -106,6 +134,7 @@ impl PandaWindow {
     pub fn request_properties(&mut self, properties: WindowProperties) {
         if let Some(size) = properties.size {
             self.size = size;
+            self.requested_size = Some(size);
         }
         if let Some(hidden) = properties.cursor_hidden {
             self.cursor_hidden = hidden;

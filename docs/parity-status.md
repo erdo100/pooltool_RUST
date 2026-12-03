@@ -119,6 +119,7 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 | G20 | offscreen image export | `tests/g20.rs` | 10 | `gui/g20` |
 | P02 | look-parity fix: menus (frame bevels, widget tasks, scissors on geometry and mouse regions) | `tests/p02.rs` | 3 | none |
 | P05 | leftovers: Panda's non-real-time clock arithmetic, widget tasks at start-up, the chain `simulation` without a thread for the three delayed traces | `tests/p05.rs` | 5 | `g11/playback.json` (2 x 2600 frame times) |
+| P09 | a window the system will not resize (maximized): no ask-and-answer loop, sizes in step, mouse and aspect2d follow (deviation D14) | `tests/p09.rs` | 4 | none |
 
 The unit tests inside `crates/pooltool_gui/src` add 122 tests.
 
