@@ -136,7 +136,14 @@ def screen_list() -> list[dict]:
 
 def shadow_rows(add) -> None:
     """P04: the screens with ``graphics.shadows = true`` (the Environment Shadows checkbox)."""
-    for sid, name in (("3D-10", "7_foot_offcenter"), ("3D-11", "7_foot_overhead")):
+    for sid, name in (
+        ("3D-10", "7_foot_offcenter"),
+        ("3D-11", "7_foot_overhead"),
+        ("3D-12", "7_foot_corner_pocket_zoom"),
+        ("3D-13", "7_foot_overhead_zoom"),
+        ("3D-14", "7_foot_side_pocket_zoom"),
+        ("3D-15", "rack"),
+    ):
         add(sid, f"as 3D-{CAMERA_NAMES_3D.index(name) + 1} with shadows = true", "shadows",
             camera_name=name)
 

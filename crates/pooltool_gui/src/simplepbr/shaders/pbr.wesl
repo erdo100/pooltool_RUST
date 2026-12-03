@@ -30,6 +30,7 @@ const FLAG_NO_DEPTH_WRITE: u32 = 8u;
 
 // `shadow.x` of a light.
 const SHADOW_MAP: f32 = 1.0;
+const SHADOW_DARK: f32 = 2.0;
 
 struct Light {
     // xyz: position (point and spot lights) or direction towards the light
@@ -42,7 +43,7 @@ struct Light {
     attenuation: vec4<f32>,
     // xyz: direction the spotlight points along.
     spot_direction: vec4<f32>,
-    // x: 0 not shadowed, 1 shadow map; y: slot
+    // x: 0 not shadowed, 1 shadow map, 2 lookup gives 0 (see `light_rig`); y: slot
     // of the shadow map; z: `global_shadow_bias`.
     shadow: vec4<f32>,
     // x, y: near and far plane of the light's lens.
@@ -182,6 +183,9 @@ fn shadow_size(slot: u32) -> vec2<f32> {
 // the four nearest texels (`ref <= texel`) and blends the results bilinearly.
 fn shadow_caster_contrib(light: Light, world_position: vec3<f32>) -> f32 {
     let kind = light.shadow.x;
+    if kind == SHADOW_DARK {
+        return 0.0;
+    }
     if kind != SHADOW_MAP {
         return 1.0;
     }

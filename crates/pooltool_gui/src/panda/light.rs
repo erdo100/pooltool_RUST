@@ -24,7 +24,7 @@ use bevy::prelude::*;
 
 use super::{NodePath, to_bevy};
 use crate::simplepbr::GpuLight;
-use crate::simplepbr::lights::{SHADOW_MAP, shadow_matrix};
+use crate::simplepbr::lights::{SHADOW_DARK, SHADOW_MAP, shadow_matrix};
 use crate::simplepbr::shadows::{ShadowMap, ShadowSettings};
 
 /// The four light classes of `panda3d.core`.
@@ -431,18 +431,37 @@ pub fn ambient_sum(world: &World, lights: &EffectiveLights) -> Vec3 {
 /// The `LightRig` (ambient term and shader lights) of a set of lights.
 ///
 /// With `enable_shadows` on, `simplepbr.frag` looks up
-/// `p3d_LightSource[i].shadowMap` for every light; the lights that are not
-/// casters are lit (`shadow.x` stays 0). What Panda3D really does on the
-/// reference machine for them is not that, see [`crate::simplepbr::shadows`]
-/// ("Residuals").
+/// `p3d_LightSource[i].shadowMap` for every light. The caster spotlights have
+/// their maps. For the others Panda3D binds none, and what the lookup then gives
+/// was measured on the reference machine (`oracle/gen_screenshots.py` 3D-10 to
+/// 3D-15, the shader's factor forced to 1 slot by slot): the four point lights
+/// contribute nothing to the table, the balls and the cue, whose lights hold no
+/// caster, in five of the six stored cameras; the directional light is lit. That
+/// is [`SHADOW_DARK`] for a point light of a rig without a caster. The room and
+/// the floor (rigs with casters) keep their point lights here, as they do in the
+/// oracle in five of the six cameras. The cause (Panda keeps what the previous
+/// draw bound) depends on the draw order, so the rule is the common case only:
+/// see [`crate::simplepbr::shadows`], "Residuals".
 pub fn light_rig(world: &World, lights: &EffectiveLights) -> crate::simplepbr::LightRig {
+    let mut gpu: Vec<GpuLight> = lights
+        .on
+        .iter()
+        .filter_map(|e| gpu_light(world, NodePath::from_entity(*e)))
+        .collect();
+    let enabled = world
+        .get_resource::<ShadowSettings>()
+        .is_some_and(|s| s.enable_shadows);
+    if enabled && !gpu.iter().any(|l| l.shadow.x == SHADOW_MAP) {
+        for light in &mut gpu {
+            // A point light: positional, no spot cone.
+            if light.position.w == 1.0 && light.attenuation.w < 0.0 {
+                light.shadow.x = SHADOW_DARK;
+            }
+        }
+    }
     crate::simplepbr::LightRig {
         ambient: ambient_sum(world, lights),
-        lights: lights
-            .on
-            .iter()
-            .filter_map(|e| gpu_light(world, NodePath::from_entity(*e)))
-            .collect(),
+        lights: gpu,
     }
 }
 
@@ -577,22 +596,31 @@ mod tests {
     }
 
     #[test]
-    fn only_casters_with_a_map_are_looked_up() {
+    fn shadow_terms_follow_the_setting_and_the_casters() {
         let (mut w, render) = rig_world(true);
         let point = attach_light(render, &mut w, "p", PandaLight::point());
         let dir = attach_light(render, &mut w, "d", PandaLight::directional());
         let mut caster = PandaLight::spotlight();
         caster.set_shadow_caster(512, 512);
         let spot = attach_light(render, &mut w, "s", caster);
-        // A caster without a map yet (the camera is made in `PostUpdate`).
-        let rig = rig_of(&w, &[spot, point, dir]);
-        assert!(rig.lights.iter().all(|l| l.shadow.x == SHADOW_NONE));
+        // Table, balls and cue: no caster in the set: the point light is dark, the
+        // directional light is not.
+        let rig = rig_of(&w, &[point, dir]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_DARK);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
+        // A caster that has no map yet (its camera is made in `PostUpdate`) does
+        // not count.
+        let rig = rig_of(&w, &[spot, point]);
+        assert_eq!(rig.lights[0].shadow.x, SHADOW_NONE);
+        assert_eq!(rig.lights[1].shadow.x, SHADOW_DARK);
+        // Room and floor: with a caster the point light is lit as without shadows,
+        // and the caster is looked up in its slot.
         w.entity_mut(spot.entity().unwrap()).insert(ShadowMap {
             slot: 3,
             image: Handle::default(),
             camera: Entity::PLACEHOLDER,
         });
-        let rig = rig_of(&w, &[spot, point, dir]);
+        let rig = rig_of(&w, &[spot, point]);
         assert_eq!(rig.lights[0].shadow.x, SHADOW_MAP);
         assert_eq!(rig.lights[0].shadow.y, 3.0);
         assert_eq!(rig.lights[0].shadow.z, 0.005);
@@ -601,12 +629,13 @@ mod tests {
             Vec2::new(1.0, 100000.0)
         );
         assert_eq!(rig.lights[1].shadow.x, SHADOW_NONE);
-        assert_eq!(rig.lights[2].shadow.x, SHADOW_NONE);
     }
 
     #[test]
     fn nothing_is_shadowed_with_the_setting_off() {
         let (mut w, render) = rig_world(false);
+        let point = attach_light(render, &mut w, "p", PandaLight::point());
+        assert_eq!(rig_of(&w, &[point]).lights[0].shadow, Vec4::ZERO);
         let mut caster = PandaLight::spotlight();
         caster.set_shadow_caster(512, 512);
         let spot = attach_light(render, &mut w, "s", caster);

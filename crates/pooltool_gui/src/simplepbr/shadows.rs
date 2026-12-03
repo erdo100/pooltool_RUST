@@ -36,30 +36,31 @@
 //! oracle no occluder is in range, which is why `3D-10`/`3D-11` show no shadow;
 //! `examples/p04_shadow_demo.rs` uses a lens with near 1 and shows the maps at work.
 //!
-//! # Residuals against the oracle (Panda3D on the reference machine)
+//! # What the oracle does with `graphics.shadows = true`
 //!
-//! With `graphics.shadows = true` the oracle's images differ from those with it
-//! off in ways that the shadow maps do not explain. Measured with
-//! `oracle/gen_screenshots.py` (`3D-10`, `3D-11`) and probe scenes (the shader's
-//! factor forced to 1 slot by slot, a minimal Panda scene):
+//! The images of the oracle (`3D-10` to `3D-15`: the stored cameras, shadows on)
+//! differ from those with shadows off (`3D-1` to `3D-6`) in ways the maps do not
+//! explain, measured with `oracle/gen_screenshots.py` and probe scenes (the
+//! shader's factor forced to 1 slot by slot, a minimal Panda scene):
 //!
-//! * `3D-2` (offcenter camera): the four point lights stop lighting the table,
-//!   balls and cue (cloth 3 to 4 levels darker), the room is unchanged.
-//! * `3D-3` (overhead camera): the opposite; the table is unchanged and the room
-//!   and floor lose the point lights (edges 25 % darker).
-//! * The pools of the spotlights on the floor under the bar (seen from above)
-//!   are black, although their shadow maps are empty.
+//! * In five of six cameras the four point lights stop lighting the table, balls
+//!   and cue (cloth 2.4 to 4 levels darker); the room is unchanged. In the overhead
+//!   camera (`3D-11`) it is the other way round: the table is unchanged and the
+//!   room and floor lose the point lights (edges 25 % darker).
+//! * The pools of the spotlights on the floor under the bar are black although
+//!   their maps are empty.
 //! * A minimal Panda scene gives the same black for a point light that is set on
 //!   an ancestor of the model (`scene.setLight`) and full light when it is set on
 //!   the model itself; spotlights and the directional light are lit.
 //!
-//! All of this follows which objects Panda drew before (it does not bind a map
-//! to the `sampler2DShadow` of a light that has none, and the sampler keeps what
-//! the previous draw left), so it depends on the camera and the draw order and is
-//! not ported: here lights that are not casters are lit. A rule that makes `3D-2`
-//! match makes `3D-3` worse (`3D-11`: mean difference 4.1 instead of 1.9), so
-//! none is applied. The look-parity report lists `3D-10` and `3D-11` with these
-//! differences.
+//! Panda does not bind a map to the `sampler2DShadow` of a light that has none, and
+//! the sampler keeps what the previous draw left, so the result depends on the
+//! draw order, which depends on what the camera sees. The rule applied here
+//! ([`crate::panda::light::light_rig`]) is the one of the common case: point lights
+//! of a mesh whose lights hold no caster give 0, the rest is lit. It matches `3D-10`
+//! (mean difference 0.67 instead of 3.2 without it) and the other cameras but not
+//! `3D-11` (4.1 instead of 2.6), and it does not reproduce the black pools. Those
+//! residuals are in the look-parity report.
 
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};

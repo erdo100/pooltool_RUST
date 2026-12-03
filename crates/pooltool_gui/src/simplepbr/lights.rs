@@ -20,7 +20,7 @@ pub struct GpuLight {
     pub attenuation: Vec4,
     /// xyz: direction the spotlight points along.
     pub spot_direction: Vec4,
-    /// x: how the light is shadowed ([`SHADOW_NONE`] or [`SHADOW_MAP`]); y: the slot of its shadow map; z: the bias subtracted
+    /// x: how the light is shadowed ([`SHADOW_NONE`], [`SHADOW_MAP`] or [`SHADOW_DARK`]); y: the slot of its shadow map; z: the bias subtracted
     /// from the reference depth (`global_shadow_bias`).
     pub shadow: Vec4,
     /// x, y: near and far plane of the light's lens (`shadow_depth`).
@@ -35,6 +35,9 @@ pub struct GpuLight {
 pub const SHADOW_NONE: f32 = 0.0;
 /// `shadow.x`: the light is a shadow caster; its map is looked up.
 pub const SHADOW_MAP: f32 = 1.0;
+/// `shadow.x`: the light is not a caster and what Panda3D does for its missing
+/// shadow map gives 0, see [`crate::panda::light::light_rig`].
+pub const SHADOW_DARK: f32 = 2.0;
 
 /// The depth Panda3D's lens writes into a shadow map for a point at distance
 /// `z` in front of the light: `f / (f - n) * (1 - n / z)` (`z_ndc * 0.5 + 0.5`
