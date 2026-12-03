@@ -962,7 +962,8 @@ def run_game(ctx: Ctx, ids: list[str]) -> None:
                                  "shot_info.game_over = True, winner = Player 1; "
                                  "score Player 1: 3, Player 2: 1",
                                  "change_mode(game_over); 3 frames"],
-             **scene_extra("game_over", shots_taken=2, scene_before_shots=before_shots,
+             **scene_extra("game_over", shots_taken=2, shots=taken,
+                           scene_before_shots=before_shots,
                            score={p.name: int(Global.game.score[p.name])
                                   for p in Global.game.players}))
 

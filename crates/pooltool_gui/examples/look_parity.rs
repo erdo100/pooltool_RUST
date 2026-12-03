@@ -1402,6 +1402,18 @@ mod game {
                                     );
                                 }
                             }
+                            if std::env::var_os("LOOK_PARITY_DEBUG").is_some() {
+                                let mut ctx = Ctx::new(world);
+                                debug_report(&mut ctx);
+                                eprintln!("look_parity debug: mode {:?}", current_mode(&mut ctx));
+                                let _ = ctx.slot_scope::<PandaCamera, _>(|ctx, cam| {
+                                    eprintln!(
+                                        "look_parity debug: camera phi {} theta {}",
+                                        cam.phi(ctx.world()),
+                                        cam.theta(ctx.world())
+                                    );
+                                });
+                            }
                             let mut ctx = Ctx::new(world);
                             let dt = std::env::var("LOOK_PARITY_FROZEN_DT")
                                 .ok()

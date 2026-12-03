@@ -259,13 +259,15 @@ pub fn load_texture(world: &mut World, path: &Path) -> Result<Texture> {
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
+    // Panda's default `texture-minfilter` is `linear`: plain bilinear minification,
+    // no mipmaps (the crosshairs of the HUD are drawn at a third of their size and keep
+    // their crisp dark lines).
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Nearest,
         ..default()
     });
-    crate::mipmaps::generate_mipmaps(&mut image);
     let handle = world
         .get_resource_mut::<Assets<Image>>()
         .map(|mut a| a.add(image))
