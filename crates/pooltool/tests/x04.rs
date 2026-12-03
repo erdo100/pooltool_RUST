@@ -7,7 +7,7 @@
 //! drifted from them: a file was edited by hand, a file is missing, or the pin in `meta.json` and the
 //! README disagree. They need no Python and no network.
 //!
-//! The GUI headless tests of X04 wait for G16; see the `#[ignore]` tests at the end.
+//! The GUI headless guard is the last test.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -211,21 +211,48 @@ fn ci_workflow_has_the_core_and_fixture_jobs() {
     }
 }
 
-// ---- Waiting for G16 ------------------------------------------------------------------------
+// ---- The GUI headless tests (G16 is merged) --------------------------------------------------
 
-/// PREWORK(X04): needs G16: run-pooltool must start headless (no window, no GPU) on all three OS,
-/// run a few frames of the menu and exit 0. Interface: `run-pooltool --monitor` and the headless
-/// test mode named in port/gui.md; replace the body once G16 is merged.
+/// The headless tests of the GUI (`crates/pooltool_gui/tests/*.rs`, `crates/run_pooltool`) are
+/// plain `#[test]`s that need no window and no GPU, so the `test` job of ci.yml runs them with
+/// `cargo test --workspace` on all three OS (CONTRACT.md 10.2: no GPU tests in CI). This keeps that
+/// true: ci.yml runs the whole workspace, never with `--ignored`/`--include-ignored`, and every
+/// test the GUI crates leave out of the run is one that says why (the on-screen ones).
 #[test]
-#[ignore = "prework: needs G16"]
-fn gui_headless_startup_smoke() {
-    unimplemented!("PREWORK(X04): needs G16: headless start of run-pooltool");
-}
-
-/// PREWORK(X04): needs G16: `pooltool_gui::interact::show(&System)` opens the viewer and closes
-/// on request without a display (software rendering on Linux via xvfb/lavapipe in CI).
-#[test]
-#[ignore = "prework: needs G16"]
-fn gui_headless_viewer_smoke() {
-    unimplemented!("PREWORK(X04): needs G16: interact::show under a headless backend");
+fn gui_headless_tests_run_in_ci_without_gpu() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(
+        ci.contains("cargo test --workspace"),
+        "ci.yml must run the whole workspace"
+    );
+    for bad in ["--ignored", "--include-ignored", "xvfb"] {
+        assert!(
+            !ci.contains(bad),
+            "ci.yml uses `{bad}`: GPU/on-screen tests do not run in CI"
+        );
+    }
+    for dir in ["crates/pooltool_gui/tests", "crates/run_pooltool/tests"] {
+        let Ok(entries) = fs::read_dir(root.join(dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                let l = line.trim();
+                if l.starts_with("#[ignore") {
+                    assert!(
+                        l.contains("= \""),
+                        "{}:{}: `#[ignore]` without a reason",
+                        path.display(),
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
 }

@@ -66,7 +66,7 @@ jobs:
       - name: Fixtures against INVENTORY.md and README.md
         run: cargo test -p pooltool --test x04
 
-  # PREWORK(X04): needs G16: the GUI headless tests (run-pooltool and interact::show without a
-  # display) go here once G16 is merged: one job per OS next to `fixtures`, Linux with
-  # `xvfb-run` and Mesa lavapipe (`sudo apt-get install -y xvfb mesa-vulkan-drivers`), then
-  # `cargo test -p pooltool_gui -p run_pooltool -- --include-ignored` for the x04 tests.
+  # The GUI headless tests (crates/pooltool_gui/tests, crates/run_pooltool/tests) need no display
+  # and no GPU: the `test` job above runs them with `cargo test --workspace` on all three OS.
+  # The on-screen tests are `#[ignore]`d with a reason and run on the reference machine only
+  # (CONTRACT.md 10.2). crates/pooltool/tests/x04.rs keeps this file in line with that.
