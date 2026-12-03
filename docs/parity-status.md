@@ -108,24 +108,24 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 | G09 | ball and table render | `tests/g09.rs` | 25 | `g09` |
 | G10 | cue render, collision solids | `tests/g10.rs` | 19 | `g10` |
 | G11 | scene, playback, off-table tail | `tests/g11.rs` | 57 | `g11`, `playback` |
-| G12 | menu, purgatory, camera slots, game over, mode machinery | `tests/g12.rs` | 19 | `gui/traces` |
+| G12 | menu, purgatory, camera slots, game over, mode machinery | `tests/g12.rs` | 21 | `gui/traces` |
 | G13 | aim, view, stroke, cue avoidance | `tests/g13.rs` | 18 | `g13`, `gui/traces` |
 | G14 | call shot, ball in hand, pick ball | `tests/g14.rs` | 25 | `gui/traces` |
-| G15 | calculate and shot modes | `tests/g15.rs` | 19 | `gui/traces` |
-| G16 | game, viewer, entry point; `run-pooltool` | `tests/g16.rs`, `tests/g16_traces.rs`, `crates/run_pooltool/src/main.rs` | 38 + 21 + 4 | `gui/traces` (21 scenarios replayed) |
+| G15 | calculate and shot modes | `tests/g15.rs` | 20 | `gui/traces` |
+| G16 | game, viewer, entry point; `run-pooltool` | `tests/g16.rs`, `tests/g16_traces.rs`, `crates/run_pooltool/src/main.rs` | 38 + 24 + 4 | `gui/traces` (23 scenarios replayed) |
 | G17 | image file formats | `tests/g17.rs` | 29 | `gui/g17` |
 | G18 | carom tables in the game | `tests/g18.rs` and `crates/carom_tables/tests/carom_tables.rs` | 10 + 6 | none (deviation D1) |
 | G19 | look-parity tool: the game screens rendered from the real game and viewer | `tests/g19.rs` | 4 | none |
 | G20 | offscreen image export | `tests/g20.rs` | 10 | `gui/g20` |
 | P02 | look-parity fix: menus (frame bevels, widget tasks, scissors on geometry and mouse regions) | `tests/p02.rs` | 3 | none |
+| P05 | leftovers: Panda's non-real-time clock arithmetic, widget tasks at start-up, the chain `simulation` without a thread for the three delayed traces | `tests/p05.rs` | 5 | `g11/playback.json` (2 x 2600 frame times) |
 
-The unit tests inside `crates/pooltool_gui/src` add 103 tests.
+The unit tests inside `crates/pooltool_gui/src` add 122 tests.
 
-Not run by `cargo test`: five tests are `ignored` with a reason: two open a window and need a
-display and a GPU (`g16.rs`: the menu-to-aim-to-menu flow and `interact::show`; run them with
-`cargo test -p pooltool_gui --test g16 -- --ignored` on the reference machine); three are
-placeholders in `g12.rs` and `g15.rs` that stayed ignored although the packages they waited
-for are merged (the replays are done by `g16_traces.rs`).
+Not run by `cargo test`: two tests are `ignored` with the reason "opens a window" (`g16.rs`: the
+menu-to-aim-to-menu flow and `interact::show`; run them with
+`cargo test -p pooltool_gui --test g16 -- --ignored` on the reference machine, which has a
+display and a GPU). The example in the docs of `interact::show` is compiled (`no_run`), not run.
 
 ### What is not done
 

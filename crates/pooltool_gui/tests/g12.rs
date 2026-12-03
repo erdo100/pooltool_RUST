@@ -5,8 +5,8 @@
 //! from the Python source and the traces of O03 (`fixtures/gui/traces`:
 //! `purgatory`, `cam_slots`, `cam_load_escape`, `menu_escape_quit`,
 //! `quit_flows`); the traces themselves need the whole game (aim, shot, HUD)
-//! and are replayed by the tests that are `#[ignore]`d below until those
-//! packages are merged.
+//! and are replayed by `tests/g16_traces.rs` (`replay_of_the_mode_traces` below
+//! checks that every trace named here has its replay there).
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -23,6 +23,7 @@ use pooltool_gui::modes::datatypes::{
     add_shared_task, change_mode, current_mode, get_keymap, init_modes, last_mode, start_mode,
     update_event_baseline, with_mgr, with_mode,
 };
+use pooltool_gui::modes::game_over::{GameOverMode, GameSummary};
 use pooltool_gui::modes::menu::{MenuBackend, MenuMode};
 use pooltool_gui::modes::purgatory::PurgatoryMode;
 use pooltool_gui::modes::{all_modes, cam_load, cam_save, menu, purgatory};
@@ -661,7 +662,6 @@ fn escape_in_the_menu_unfocuses_an_input_first_and_quits_otherwise() {
 
 #[test]
 fn game_over_builds_and_removes_its_screen() {
-    use pooltool_gui::modes::game_over::{GameOverMode, GameSummary};
     let mut app = app_with(vec![
         (Mode::aim, aim_factory as ModeFactory),
         (Mode::game_over, GameOverMode::factory),
@@ -791,20 +791,91 @@ fn slot_buttons_and_overlays_are_real_widgets() {
     assert_eq!(*selection.lock().unwrap(), None);
 }
 
+/// The traces of O03 that exercise the modes of this package. They need the whole game,
+/// so `tests/g16_traces.rs` replays them frame by frame against the real modes of G12 to
+/// G15; this test keeps that list and the replays together: a trace of the index that is
+/// named here and has no replay fails, as does a replay without its trace.
 #[test]
-#[ignore = "prework: needs G11, G13, G14, G15, G16"]
 fn replay_of_the_mode_traces() {
-    // The traces purgatory, purgatory_calculate, cam_slots, cam_slots_shot,
-    // cam_load_escape, quit_flows and game_over (Q-GU12) drive the whole game.
-    todo!("replay fixtures/gui/traces with the full mode list");
+    const REPLAYS: &str = include_str!("g16_traces.rs");
+    let index = pooltool::testkit::fixtures::load_json("gui/traces/index.json");
+    let in_index: Vec<&str> = index["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    for name in [
+        "purgatory",
+        "purgatory_calculate",
+        "cam_slots",
+        "cam_slots_shot",
+        "cam_load_escape",
+        "quit_flows",
+        "game_over",
+        "menu_escape_quit",
+    ] {
+        assert!(in_index.contains(&name), "{name} is not in the trace index");
+        assert!(
+            REPLAYS.contains(&format!("fn {name}_matches_o03()"))
+                && REPLAYS.contains(&format!("replay({name:?});")),
+            "tests/g16_traces.rs does not replay the trace {name}"
+        );
+    }
 }
 
+/// `GameOverMode.enter` with `Global.game` a nine-ball ruleset after the winning shot
+/// (the game's wrapper reads the ruleset, `animate::game_summary`): title "Game over!
+/// Player 1 wins!" and the points table.
 #[test]
-#[ignore = "prework: needs G11, G15"]
 fn game_over_overlay_over_a_ruleset() {
-    // GameOverMode::enter with Global.game = a nine-ball ruleset after the
-    // winning shot: title "Game over! Player 1 wins!" and the points table.
-    todo!("needs the slot type of Global.game and a played shot");
+    use pooltool::compat::python::Counter;
+    use pooltool::game::datatypes::GameType;
+    use pooltool::ruleset::datatypes::{Player, ShotInfo};
+    use pooltool::ruleset::get_ruleset;
+    use pooltool_gui::animate::{
+        GameOverWithSummary, attach_ruleset, detach_ruleset, game_summary,
+    };
+
+    let (one, two) = (Player::new("Player 1"), Player::new("Player 2"));
+    let mut game = get_ruleset(GameType::NINEBALL, true)(None);
+    game.base_mut().players = vec![one.clone(), two];
+    game.base_mut().score = Counter::from_pairs([("Player 1", 4), ("Player 2", 1)]);
+    game.base_mut().shot_info = Some(ShotInfo {
+        player: one.clone(),
+        legal: true,
+        reason: String::new(),
+        turn_over: false,
+        game_over: true,
+        winner: Some(one),
+        score: Counter::new(),
+        rerack: false,
+    });
+    attach_ruleset(game);
+    assert_eq!(
+        game_summary(),
+        GameSummary {
+            winner: Some("Player 1".into()),
+            scores: vec![("Player 1".into(), 4), ("Player 2".into(), 1)],
+        }
+    );
+
+    let mut app = app_with(vec![
+        (Mode::aim, aim_factory as ModeFactory),
+        (Mode::game_over, GameOverWithSummary::factory),
+    ]);
+    change(&mut app, Mode::game_over);
+    let (title, texts, visible) = with_ctx(&mut app, |ctx| {
+        with_mode::<GameOverMode, _>(ctx, Mode::game_over, |m| {
+            let menu = m.game_over_menu.as_ref().unwrap();
+            (menu.title.clone(), m.text.len(), menu.is_visible())
+        })
+    })
+    .unwrap();
+    detach_ruleset();
+    assert_eq!(title, "Game over! Player 1 wins!");
+    assert_eq!(texts, 3);
+    assert!(visible);
 }
 
 #[allow(dead_code)]

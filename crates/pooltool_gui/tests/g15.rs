@@ -6,10 +6,11 @@
 //! merged: the aim mode (G13), the cue avoidance (G13, a no-op) and the game (G16).
 //!
 //! The mode traces of O03 (`fixtures/gui/traces`) need the whole game (menu, aim,
-//! stroke, HUD, ruleset), which does not exist yet. What of them can be checked now is
-//! checked: the events and tasks that a mode leaves registered (read from the frames of
-//! the traces in which the mode is current), and the sequence of modes of
-//! `game_over` (Q-GU12). `full_game_traces_replay` stays ignored until G16 lands.
+//! stroke, HUD, ruleset): `tests/g16_traces.rs` replays them frame by frame
+//! (`full_game_traces_replay` below checks that every trace named here has its replay
+//! there). What is checked here without the game: the events and tasks that a mode
+//! leaves registered (read from the frames of the traces in which the mode is current),
+//! and the sequence of modes of `game_over` (Q-GU12).
 
 use std::any::Any;
 use std::collections::BTreeSet;
@@ -840,9 +841,27 @@ fn escape_in_the_game_quits_to_the_menu() {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "needs G13 (aim, stroke) and G16 (game): full replay of the O03 traces"]
 fn full_game_traces_replay() {
-    // PREWORK(G15): needs G13/G16: replay shot_cycle.json, game_over.json,
-    // view_shots.json, calculate_keys.json and calculate_escape.json through the whole
-    // game, frame by frame. The facets that need neither are covered above.
+    // The traces of the calculate and shot modes run through the whole game, frame by
+    // frame, in `tests/g16_traces.rs`; the three with `sim_delay_frames` hold the
+    // simulation thread back like the oracle does (`SimulationHold`).
+    const REPLAYS: &str = include_str!("g16_traces.rs");
+    for name in [
+        "shot_cycle",
+        "game_over",
+        "view_shots",
+        "calculate_keys",
+        "calculate_escape",
+        "purgatory_calculate",
+    ] {
+        assert!(
+            pooltool::testkit::fixtures::path(&format!("gui/traces/{name}.json")).exists(),
+            "{name}: the trace is missing"
+        );
+        assert!(
+            REPLAYS.contains(&format!("fn {name}_matches_o03()"))
+                && REPLAYS.contains(&format!("replay({name:?});")),
+            "tests/g16_traces.rs does not replay the trace {name}"
+        );
+    }
 }

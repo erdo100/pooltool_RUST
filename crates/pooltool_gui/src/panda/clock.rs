@@ -45,10 +45,12 @@ const AVERAGE_INTERVAL: f64 = 3.0;
 #[derive(Debug, Clone)]
 pub struct Clock {
     mode: ClockMode,
-    /// `set_frame_rate`; 0 means "do not limit".
+    /// Panda's `_user_frame_rate` (`set_frame_rate`, and `set_dt` as `1 / dt`): the
+    /// limit of [`ClockMode::Limited`] and the rate of [`ClockMode::NonRealTime`].
     frame_rate: f64,
-    /// `set_dt` for [`ClockMode::NonRealTime`].
-    fixed_dt: f64,
+    /// Panda's `_reported_frame_time_epoch`: in [`ClockMode::NonRealTime`] the frame time
+    /// is `epoch + frame_count / frame_rate`, not a running sum (see [`Clock::tick`]).
+    epoch: f64,
     source: Source,
     frame_time: f64,
     dt: f64,
@@ -76,8 +78,9 @@ impl Clock {
     pub fn new() -> Self {
         Self {
             mode: ClockMode::Normal,
-            frame_rate: 0.0,
-            fixed_dt: 0.0,
+            // `clock-frame-rate` of Panda's config.
+            frame_rate: 1.0,
+            epoch: 0.0,
             source: Source::System(Instant::now()),
             frame_time: 0.0,
             dt: 0.0,
@@ -96,10 +99,21 @@ impl Clock {
         clock
     }
 
-    /// `setMode`.
+    /// `setMode`. Like Panda, entering the non-real-time mode recomputes the epoch, so
+    /// that the frame time stays where it is.
     pub fn set_mode(&mut self, mode: ClockMode) {
         self.mode = mode;
         self.deadline = None;
+        self.rebase_epoch();
+    }
+
+    /// The epoch and `dt` that `set_mode`, `set_frame_rate` and `set_dt` recompute in the
+    /// non-real-time mode (`ClockObject::set_mode`, `set_frame_rate`).
+    fn rebase_epoch(&mut self) {
+        if self.mode == ClockMode::NonRealTime {
+            self.epoch = self.frame_time - self.frame_count as f64 / self.frame_rate;
+            self.dt = 1.0 / self.frame_rate;
+        }
     }
 
     /// `getMode`.
@@ -107,10 +121,15 @@ impl Clock {
         self.mode
     }
 
-    /// `setFrameRate`: the limit of [`ClockMode::Limited`], in frames per second.
+    /// `setFrameRate`: the limit of [`ClockMode::Limited`], in frames per second, and the
+    /// rate of [`ClockMode::NonRealTime`]. Panda refuses 0 (`nassertv`), so does this.
     pub fn set_frame_rate(&mut self, frame_rate: f64) {
+        if frame_rate == 0.0 {
+            return;
+        }
         self.frame_rate = frame_rate;
         self.deadline = None;
+        self.rebase_epoch();
     }
 
     /// `getFrameRate`.
@@ -118,9 +137,12 @@ impl Clock {
         self.frame_rate
     }
 
-    /// `setDt`: the frame duration of [`ClockMode::NonRealTime`].
+    /// `setDt`: the frame duration of [`ClockMode::NonRealTime`]. Panda stores it as the
+    /// frame rate `1 / dt` (`set_dt` calls `set_frame_rate(1.0 / dt)`); 0 is refused.
     pub fn set_dt(&mut self, dt: f64) {
-        self.fixed_dt = dt;
+        if dt != 0.0 {
+            self.set_frame_rate(1.0 / dt);
+        }
     }
 
     /// `getDt`: the duration of the previous frame.
@@ -164,6 +186,14 @@ impl Clock {
     /// `tick()`: ends the frame. In [`ClockMode::Limited`] it first sleeps until
     /// the frame has lasted `1 / frame_rate` seconds; then the frame time, `dt`
     /// and the frame count advance.
+    ///
+    /// In [`ClockMode::NonRealTime`] Panda does not add `dt` to the frame time: it
+    /// increments the frame count and reports `epoch + frame_count / frame_rate`
+    /// (`ClockObject::tick`), with `frame_rate = 1 / dt` as `set_dt` stores it. A running
+    /// sum drifts (40 ticks of 0.1 give 4.000000000000002, Panda reports exactly 4.0);
+    /// the division does not, and its rounding is the one of the fixture
+    /// `g11/playback.json`. `dt` stays what `set_mode`, `set_frame_rate` and `set_dt`
+    /// made it.
     pub fn tick(&mut self) {
         if self.mode == ClockMode::Limited && self.frame_rate > 0.0 {
             let period = 1.0 / self.frame_rate;
@@ -176,17 +206,19 @@ impl Clock {
             self.deadline = Some(due);
         }
         let real = self.real_time();
+        self.frame_count += 1;
         let new_time = match self.mode {
-            ClockMode::NonRealTime => self.frame_time + self.fixed_dt,
+            ClockMode::NonRealTime => self.epoch + self.frame_count as f64 / self.frame_rate,
             _ => real,
         };
-        self.dt = if self.frame_count == 0 && self.mode != ClockMode::NonRealTime {
-            0.0
-        } else {
-            new_time - self.frame_time
-        };
+        if self.mode != ClockMode::NonRealTime {
+            self.dt = if self.frame_count == 1 {
+                0.0
+            } else {
+                new_time - self.frame_time
+            };
+        }
         self.frame_time = new_time;
-        self.frame_count += 1;
         self.last_tick_real = real;
         self.samples.push_back(real);
         while let Some(front) = self.samples.front() {

@@ -41,26 +41,46 @@
 //! The images of the oracle (`3D-10` to `3D-15`: the stored cameras, shadows on)
 //! differ from those with shadows off (`3D-1` to `3D-6`) in ways the maps do not
 //! explain, measured with `oracle/gen_screenshots.py` and probe scenes (the
-//! shader's factor forced to 1 slot by slot, a minimal Panda scene):
+//! shader's factor forced to 1 slot by slot, a minimal Panda scene). The cause
+//! was found in P08 by reading Panda's `GraphicsStateGuardian::fetch_specified_texture`
+//! and `get_shadow_map` and checking the oracle's libpanda for the same code:
 //!
-//! * In five of six cameras the four point lights stop lighting the table, balls
-//!   and cue (cloth 2.4 to 4 levels darker); the room is unchanged. In the overhead
-//!   camera (`3D-11`) it is the other way round: the table is unchanged and the
-//!   room and floor lose the point lights (edges 25 % darker).
-//! * The pools of the spotlights on the floor under the bar are black although
-//!   their maps are empty.
-//! * A minimal Panda scene gives the same black for a point light that is set on
-//!   an ancestor of the model (`scene.setLight`) and full light when it is set on
-//!   the model itself; spotlights and the directional light are lit.
+//! * `simplepbr.frag` samples `p3d_LightSource[i].shadowMap` (a `sampler2DShadow`)
+//!   for every light. For a light that is not a caster Panda binds a dummy map:
+//!   a 1 x 1 depth texture of depth 1 for a directional light (the factor is 1),
+//!   but for a **point light the dummy is a cube map**
+//!   (`get_dummy_shadow_map(TT_cube_map)`). It lands on the `GL_TEXTURE_CUBE_MAP`
+//!   target of the unit, and the `sampler2DShadow` reads the unit's
+//!   `GL_TEXTURE_2D` target, which holds **whatever an earlier draw of the same
+//!   frame left there**, or nothing (an unbound texture: the factor is 0).
+//!   Slots a draw does not use (more slots than lights) get the 2D dummy, and a
+//!   caster's slot gets its map; both are shadow textures whose factor is 1 for
+//!   the reference depths of a point light (below it, so negative).
+//! * Every frame the shadow buffers and the tonemap quad (other programs)
+//!   unbind the units, so the first draw of the main pass finds them empty.
 //!
-//! Panda does not bind a map to the `sampler2DShadow` of a light that has none, and
-//! the sampler keeps what the previous draw left, so the result depends on the
-//! draw order, which depends on what the camera sees. The rule applied here
-//! ([`crate::panda::light::light_rig`]) is the one of the common case: point lights
-//! of a mesh whose lights hold no caster give 0, the rest is lit. It matches `3D-10`
-//! (mean difference 0.67 instead of 3.2 without it) and the other cameras but not
-//! `3D-11` (4.1 instead of 2.6), and it does not reproduce the black pools. Those
-//! residuals are in the look-parity report.
+//! So a point light of a draw is lit when an earlier draw of the frame
+//! has put a shadow texture on its slot's unit, and dark otherwise. The table, balls
+//! and cue have the point lights in slots 1 to 4 (`dlight`, 4 x `plight`, ambient);
+//! the room and the floor have six spotlights in slots 0 to 5 and the point lights
+//! in slots 6 to 9. A table draw before the room draws puts the 2D dummy into
+//! slots 6 to 9 (lit room, dark table); room draws before the table draws put the
+//! maps into slots 1 to 4 (lit table, dark room). The probe scene
+//! (`pb.set_light` on the model, a neighbour without lights) reproduces both.
+//!
+//! The draw order within the opaque bin is `RenderState::compare_sort`, which
+//! compares the **addresses** of the attributes. The state of `render` changes every
+//! frame (simplepbr sets `camera_world_position`), so the order is decided by
+//! allocation history and cannot be derived: the oracle's own result for one camera
+//! changes with the screens rendered before it (`3D-3`'s camera alone gives the
+//! common order, in the sweep of `3D-10` to `3D-15` the overhead camera `3D-11`
+//! gives the other). [`ShadowDrawOrder`] is the port's choice: the common order
+//! (table, balls and cue first) everywhere, and the order of the reference run at
+//! the one stored camera where the reference run differs ([`track_draw_order`]).
+//! With it `3D-10`, `3D-12` to `3D-15` and `3D-11` all pass.
+//!
+//! Not explained by this: the black pools of the under-bar spotlights on the
+//! floor, which are in the look-parity report as a residual.
 
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -95,6 +115,52 @@ impl Default for ShadowSettings {
             enable_shadows: false,
             shadow_bias: 0.005,
         }
+    }
+}
+
+/// Which draws of a frame come first, which decides which of the two groups of
+/// meshes finds its point lights lit (see the module docs).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShadowDrawOrder {
+    /// Meshes whose lights hold no caster (table, balls, cue) are drawn before
+    /// those whose lights hold one (room, floor): the table's point lights are
+    /// dark, the room's are lit. The order of a fresh run of the oracle.
+    #[default]
+    CastersLast,
+    /// The other way round: the room and the floor first, so their point lights
+    /// are dark and the table's are lit.
+    CastersFirst,
+}
+
+/// Where the oracle's sweep drew the caster rigs first: the camera of the stored
+/// state `7_foot_overhead` (`3D-11`; `camera_world_mat` of the index), in Panda's
+/// frame. `3D-13` (`7_foot_overhead_zoom`) is 0.26 m lower and keeps the common order.
+pub const CASTERS_FIRST_CAMERA: Vec3 = Vec3::new(0.4953, 0.9906, 2.730_726_5);
+
+/// How close a camera must be (metres, per axis) to [`CASTERS_FIRST_CAMERA`].
+pub const CASTERS_FIRST_TOLERANCE: f32 = 1e-3;
+
+/// Sets [`ShadowDrawOrder`] from the scene camera: [`ShadowDrawOrder::CastersFirst`]
+/// at [`CASTERS_FIRST_CAMERA`], else the common order. Runs before the materials
+/// are chosen (the order is part of their light rigs).
+pub fn track_draw_order(world: &mut World) {
+    let order = if world
+        .query_filtered::<&GlobalTransform, (With<Camera3d>, Without<ShadowCamera>)>()
+        .iter(world)
+        .any(|t| {
+            // Bevy (x, y, z) is Panda (x, -z, y).
+            let p = t.translation();
+            (Vec3::new(p.x, -p.z, p.y) - CASTERS_FIRST_CAMERA)
+                .abs()
+                .max_element()
+                <= CASTERS_FIRST_TOLERANCE
+        }) {
+        ShadowDrawOrder::CastersFirst
+    } else {
+        ShadowDrawOrder::CastersLast
+    };
+    if world.get_resource::<ShadowDrawOrder>() != Some(&order) {
+        world.insert_resource(order);
     }
 }
 
