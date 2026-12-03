@@ -1024,7 +1024,8 @@ fn base_color(world: &World, np: NodePath) -> [f32; 4] {
         .get(&handle.0)
         .unwrap()
         .base_color
-        .to_srgba();
+        .to_linear();
+    // the numbers of pooltool's colors go to the shader unconverted (P02, gui2d.rs)
     [c.red, c.green, c.blue, c.alpha]
 }
 
