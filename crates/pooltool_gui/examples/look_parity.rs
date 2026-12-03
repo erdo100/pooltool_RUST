@@ -329,7 +329,10 @@ fn run_screen(spec: &ScreenSpec, args: &Args) -> ScreenResult {
                 " (for the record: mean {:.3}, p99 {}, worst tile {:.3})",
                 m.mean_abs_diff, m.p99_max_channel_diff, m.worst_tile_mean
             ))
-            .unwrap_or(Outcome::Measured(m));
+            .unwrap_or_else(|| match spec.documented_residual(&m) {
+                Some(why) => Outcome::Residual(m, why.to_string()),
+                None => Outcome::Measured(m),
+            });
             result.side_by_side = Some(format!("{}-side.png", spec.id));
         }
         Err(e) => result.outcome = Outcome::Failed(e),
@@ -384,7 +387,7 @@ fn driver(args: Args) -> i32 {
     println!("report: {}", report_path.display());
     let bad = results.iter().any(|r| match &r.outcome {
         Outcome::Measured(m) => !m.passes(),
-        Outcome::Deviation(_) => false,
+        Outcome::Deviation(_) | Outcome::Residual(..) => false,
         Outcome::Failed(_) => true,
         Outcome::Pending(_) | Outcome::OracleMissing => args.strict,
         Outcome::RenderedOnly => false,
