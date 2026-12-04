@@ -63,7 +63,7 @@ jobs:
       - name: Pack (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash
-        run: ./packaging/package.sh ${{ matrix.os_name }} '${{ steps.version.outputs.version }}' target/release/run-pooltool dist
+        run: bash packaging/package.sh ${{ matrix.os_name }} '${{ steps.version.outputs.version }}' target/release/run-pooltool dist
       - uses: actions/upload-artifact@v4
         with:
           name: pooltool_RUST-${{ steps.version.outputs.version }}-${{ matrix.os_name }}
