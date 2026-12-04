@@ -327,7 +327,7 @@ impl ScreenSpec {
         }
     }
 
-    /// The screens where the port differs from Python by a decision of CONTRACT.md 13
+    /// The screens where the port differs from Python by a decision of CONTRACT.md 12.2
     /// and so cannot match: the reason, `None` for every other screen.
     ///
     /// * O-9, the overlay "Compiling simulation code..." of `Game._enter_game`: Python
@@ -338,8 +338,15 @@ impl ScreenSpec {
     ///   of `boop(2)`, but the tool's capture comes after the aim mode.
     /// * M-2 to M-5, the settings and the game setup menu: the widgets are the readable
     ///   ones of CONTRACT.md D16 (P10).
+    /// * 3D-8, the rack with `shader = false`: the port lights the scene the classic
+    ///   way instead of drawing it unlit and pale as Panda does (CONTRACT.md D18). It
+    ///   matched before (mean 0.85 of 255); now it cannot.
     pub fn documented_deviation(&self) -> Option<&'static str> {
         match self.id.as_str() {
+            // D18: the classic look of `shader = false` with lights
+            "3D-8" => Some(
+                "with the shader off and lights on the port draws a lit, classic look with the plain tonemap (D18, a user decision of 2026-12-04), not Panda's unlit default shader under the filmic curve",
+            ),
             "O-9" => Some(
                 "the compile overlay of Game._enter_game has no counterpart in the port (D3: no warm-up simulation to compile)",
             ),

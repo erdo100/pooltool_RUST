@@ -27,6 +27,7 @@ const FLAG_ALPHA_MASK: u32 = 1u;
 const FLAG_SHADER_OFF: u32 = 2u;
 const FLAG_SHADOWS: u32 = 4u;
 const FLAG_NO_DEPTH_WRITE: u32 = 8u;
+const FLAG_LIT: u32 = 16u;
 
 // `shadow.x` of a light.
 const SHADOW_MAP: f32 = 1.0;
@@ -210,7 +211,9 @@ fn shadow_caster_contrib(light: Light, world_position: vec3<f32>) -> f32 {
 // shader of the core profile draws every object with its base color texture
 // (sRGB decoded by the hardware) times the vertex color (white: the models have
 // none) times the color scale. There is no lighting and the glTF material
-// factors are not used. The tonemap pass still follows.
+// factors are not used. The tonemap pass still follows. In the port this is what
+// a node with no light on gets (`graphics.lights = false`); a lit node gets
+// `fragment_classic`.
 fn fragment_shader_off(in: VertexOutput) -> vec4<f32> {
     let color = material.color_scale
         * textureSample(base_color_texture, base_color_sampler, in.uv);
@@ -218,6 +221,52 @@ fn fragment_shader_off(in: VertexOutput) -> vec4<f32> {
         discard;
     }
     return color;
+}
+
+// Not a port: the classic look of `graphics.shader = false` with lights on
+// (CONTRACT.md D18). Panda's default shader draws these nodes unlit, as
+// `fragment_shader_off` does, which made the picture pale and flat: no shape on
+// the balls, the blob shadows as white discs (their base color factor is not
+// used), the filmic curve on top. Here they get fixed-function style lighting,
+// per pixel: the base color (glTF factor times texture times color scale) times
+// the ambient term plus the diffuse (Lambert, `n.l`, without the 1/pi of the PBR
+// path) light of every light, with the attenuation and the spot cone of the PBR
+// path, clamped to 1 as fixed-function lighting is; no specular, no shadow maps,
+// metallic and roughness ignored. The lights are the ones pooltool sets up for
+// this mode (`Environment`: `dlight_str = 1 if (lights and not shader) else 3`).
+// The tonemap pass writes the result without the curve (`SimplePbrTonemap::plain`).
+fn fragment_classic(in: VertexOutput) -> vec4<f32> {
+    let base_color = material.base_color * material.color_scale
+        * textureSample(base_color_texture, base_color_sampler, in.uv);
+    if (material.flags & FLAG_ALPHA_MASK) != 0u && base_color.a < material.params.z {
+        discard;
+    }
+    let n = normalize(in.world_normal);
+    var light_sum = material.ambient.rgb;
+    for (var i = 0u; i < material.num_lights; i = i + 1u) {
+        let light = material.lights[i];
+        let lightcol = light.color.rgb;
+        if dot(lightcol, lightcol) < LIGHT_CUTOFF {
+            continue;
+        }
+        let light_pos = light.position.xyz - in.world_position.xyz * light.position.w;
+        let l = normalize(light_pos);
+        let dist = length(light_pos);
+        let att_const = light.attenuation.xyz;
+        let attenuation_factor = 1.0 / (att_const.x + att_const.y * dist + att_const.z * dist * dist);
+        let spotcos = dot(normalize(light.spot_direction.xyz), -l);
+        let spotcutoff = light.attenuation.w;
+        var spot = 1.0;
+        if spotcutoff > SPOTSMOOTH {
+            spot = smoothstep(spotcutoff - SPOTSMOOTH, spotcutoff + SPOTSMOOTH, spotcos);
+        }
+        let n_dot_l = clamp(dot(n, l), 0.0, 1.0);
+        light_sum = light_sum + lightcol * (n_dot_l * spot * attenuation_factor);
+    }
+    let emission = material.emission.rgb
+        * textureSample(emission_texture, emission_sampler, in.uv).rgb;
+    let lit = min(light_sum, vec3<f32>(1.0)) * base_color.rgb + emission;
+    return vec4<f32>(lit, base_color.a);
 }
 
 // `shadow.vert`/`shadow.frag` of simplepbr, as the pass of a shadow camera (see
@@ -250,6 +299,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         return shadow_pass(in);
     }
     if (material.flags & FLAG_SHADER_OFF) != 0u {
+        if (material.flags & FLAG_LIT) != 0u {
+            return fragment_classic(in);
+        }
         return fragment_shader_off(in);
     }
     let metal_rough = textureSample(metal_roughness_texture, metal_roughness_sampler, in.uv);

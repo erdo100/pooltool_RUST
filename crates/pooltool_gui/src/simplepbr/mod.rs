@@ -13,7 +13,9 @@
 //!   by default as in pooltool.
 //! * [`SimplePbrTonemap`]: the scene is rendered into a 16-bit float buffer with
 //!   4x MSAA and then tonemapped by a filmic curve (`tonemap.frag`). Bevy's
-//!   built-in tonemapping is switched off.
+//!   built-in tonemapping is switched off. With the shader off and lights on the
+//!   port draws its own classic look and leaves the curve out ([`update_tonemap`],
+//!   CONTRACT.md D18).
 
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::fullscreen_material::FullscreenMaterialPlugin;
@@ -34,7 +36,7 @@ pub use shadows::{
     MAX_SHADOW_MAPS, ShadowCamera, ShadowDrawOrder, ShadowMap, ShadowMaps, ShadowSettings,
     track_draw_order, update_shadow_cameras,
 };
-pub use tonemap::SimplePbrTonemap;
+pub use tonemap::{SimplePbrTonemap, update_tonemap};
 pub use update::{MaterialCache, NodeState, SimplePbrSettings, node_state, update_materials};
 
 pub struct SimplePbrPlugin;
@@ -57,7 +59,10 @@ impl Plugin for SimplePbrPlugin {
         .init_resource::<ShadowDrawOrder>()
         .add_systems(
             PostUpdate,
-            (update_shadow_cameras, track_draw_order, update_materials).chain(),
+            (
+                (update_shadow_cameras, track_draw_order, update_materials).chain(),
+                update_tonemap,
+            ),
         );
     }
 }

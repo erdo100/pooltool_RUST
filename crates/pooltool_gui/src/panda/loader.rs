@@ -27,6 +27,10 @@
 //!   [`crate::simplepbr::update_materials`]. `alphaMode: BLEND` becomes alpha
 //!   blending and `doubleSided` switches culling off, both carried by the glTF
 //!   material Bevy loads.
+//! * **Texture coordinates.** A mesh without `TEXCOORD_0` gets (0, 0) at every
+//!   vertex ([`add_missing_uvs`]), the value Panda3D gives the shader for a vertex
+//!   input that the geometry lacks; without them simplepbr's shader cannot be
+//!   built for the mesh and it is not drawn.
 //!
 //! The glTF extensions pooltool's models use (`KHR_materials_ior`,
 //! `KHR_materials_specular`, clear coat, emissive strength) are ignored, as
@@ -263,8 +267,43 @@ fn load_model_from(
                 .remove::<MeshMaterial3d<StandardMaterial>>()
                 .insert(PandaGeom { source });
         }
+        let mesh = world.get::<Mesh3d>(e).map(|m| m.0.clone());
+        if let Some(mesh) = mesh {
+            add_missing_uvs(world, &mesh);
+        }
     }
     Ok(NodePath::from_entity(model))
+}
+
+/// Gives a mesh without texture coordinates the coordinates (0, 0) at every
+/// vertex; returns whether it added them.
+///
+/// Panda3D hands a vertex input that the geometry does not have to the shader
+/// with its default value, so simplepbr samples the textures of such a mesh at
+/// (0, 0) and the mesh is drawn with its material colors. Bevy leaves `uv` out of
+/// the fragment input of a mesh without `TEXCOORD_0`, and the shader of
+/// [`crate::simplepbr`], which reads `in.uv`, could not be built for it: the mesh
+/// was not drawn at all. The snooker cue is such a model: its tip, ferrule, ring
+/// and handle have no texture and no texture coordinates, so only the textured
+/// shaft was drawn (the shaft's front end looked as if the tip stuck in the cue
+/// ball, its back end like a cut-off butt). A mesh shared through the model cache
+/// is changed once.
+pub fn add_missing_uvs(world: &mut World, mesh: &Handle<Mesh>) -> bool {
+    let Some(mut meshes) = world.get_resource_mut::<Assets<Mesh>>() else {
+        return false;
+    };
+    let Some(mut mesh) = meshes.get_mut(mesh) else {
+        return false;
+    };
+    if !matches!(mesh.try_contains_attribute(Mesh::ATTRIBUTE_UV_0), Ok(false)) {
+        return false;
+    }
+    let count = match mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) {
+        Ok(positions) => positions.len(),
+        Err(_) => return false,
+    };
+    let uvs = vec![[0.0_f32, 0.0]; count];
+    mesh.try_insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs).is_ok()
 }
 
 /// The cached scene handle of a file, loading it (and waiting for it) on the

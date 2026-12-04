@@ -140,7 +140,7 @@ once: `bevy` (workspace), `ttf-parser`, `ab_glyph`, `image` (png, jpeg, gif),
 | `getTightBounds()` | computed from mesh vertex positions in the node's frame |
 | Lights (`AmbientLight`, `PointLight`, `Spotlight`, `DirectionalLight`) and `setLight` per subtree | `panda::light`: light list uploaded to the simplepbr material; each node stores which lights affect it (Panda's light attribute inheritance) |
 | simplepbr `Pipeline` | `simplepbr` module (section 6) |
-| `render.set_shader_off()` (`graphics.shader = False`) | `simplepbr::shader_off`: fixed-function-like material (section 6.3) |
+| `render.set_shader_off()` (`graphics.shader = False`) | `SimplePbrSettings::shader_off`: unlit as Panda where no light is on, the lit classic look of D18 where one is (section 6.3) |
 | `taskMgr.add/remove/doMethodLater`, task chains | `panda::task` (section 1) |
 | `messenger.send/accept/ignore`, key events | `panda::messenger` (3.3) |
 | `ClockObject.MLimited`, `globalClock` | `panda::clock` |
@@ -246,14 +246,31 @@ from the settings when the GUI starts (quirk Q-GS5).
 * `graphics.physical_based_rendering = true` only swaps model files
   (`room_pbr.glb`, `floor_pbr.glb`, `<table>_pbr.glb` if present); the shader is
   the same.
-* `graphics.lights = false`: no lights are created (flat look) and the directional
-  strength becomes 1 when `shader` is false (inventory gui_scene 11).
+* `graphics.lights = false`: no lights are created. With no light on at all,
+  Panda binds `p3d_LightModel.ambient` as white (`make_light_ambient` in
+  `display/shaderInputBinding_impls.cxx`: "we pretend there is an all-white
+  ambient light"), so simplepbr draws every object unlit as
+  `diffuse + specular` (flat look); the port does the same in
+  `panda::light::light_model_ambient`. With lights on and `shader` false the
+  directional strength is 1 instead of 3 (inventory gui_scene 11).
 
 ### 6.3 The shader-off path (`graphics.shader = false`)
 
-Panda's `render.set_shader_off()` after simplepbr init. G03 matches it to oracle
-screenshots (O02 renders every camera state with shader on and off). The tonemap
-pass still applies.
+Panda's `render.set_shader_off()` after simplepbr init: Panda's default shader of
+the core profile draws texture x color scale, unlit, without the material
+factors, and the tonemap pass still applies. The port does exactly that only
+where no light is on (`graphics.lights = false`).
+
+With lights on the port deviates on purpose (CONTRACT.md D18, user decision
+2026-12-04): Panda's picture was pale and flat (no shape on the balls, the blob
+shadows as white discs, whites pulled down by the filmic curve). Lit nodes get a
+classic fixed-function look, per pixel: base color (factor x texture x color
+scale) times `min(ambient + sum of color x n.l x spot x attenuation, 1)` plus
+emission, with pooltool's lights for this mode (directional strength 1), no
+specular, no shadow maps (`fragment_classic` in `simplepbr/shaders/pbr.wesl`,
+flag `FLAG_LIT` from `LightRig::lit`). The tonemap pass writes the color clamped
+to [0, 1] without the curve (`SimplePbrTonemap::plain`, kept in step by
+`update_tonemap`). Look-parity 3D-8 is a documented deviation since then.
 
 ### 6.4 Camera
 

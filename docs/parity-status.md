@@ -99,7 +99,7 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 |---|---|---|---:|---|
 | G01 | Panda runtime on Bevy: HPR, tasks, messenger, clock, mouse, window | `tests/g01.rs` | 30 | `gui/g01` |
 | G02 | 2D layer, text, fonts, frame-rate meter | `tests/g02.rs` | 23 | `gui/g02`, `gui/layout` |
-| G03 | simplepbr, loader, lights, environment | `tests/g03.rs` | 12 | `gui/layout` (scene dumps) |
+| G03 | simplepbr, loader, lights, environment | `tests/g03.rs` | 13 | `gui/layout` (scene dumps) |
 | G04 | scene numerics, table box, utils | `tests/g04.rs` | 20 | `g04` |
 | G05 | DirectGui widgets, `alignTo`, text overlay | `tests/g05.rs` | 20 | `g05`, `gui/layout` |
 | G06 | camera and its six states | `tests/g06.rs` | 11 | `g06` |
@@ -123,7 +123,7 @@ the per-package tables `fixtures/g04` to `fixtures/g13`. Node transforms are com
 | P10 | readable menus: a check mark box, a normal dropdown (popup below or above, keys, wheel, Escape), a bolder font in fields (deviation D16; look-parity M-2 to M-5 are documented deviations) | `tests/p10.rs` | 4 | none |
 | P11 | the window keeps its aspect ratio while the border is dragged: `WM_SIZING` subclass on Windows, `contentAspectRatio` on macOS, pooltool's snap after the drag elsewhere (deviation D17) | `tests/p11.rs` | 1 | none |
 
-The unit tests inside `crates/pooltool_gui/src` add 128 tests.
+The unit tests inside `crates/pooltool_gui/src` add 131 tests.
 
 Not run by `cargo test`: two tests are `ignored` with the reason "opens a window" (`g16.rs`: the
 menu-to-aim-to-menu flow and `interact::show`; run them with
@@ -143,7 +143,9 @@ The last full run was on 2026-12-03, after P01 to P08:
 * None fails.
 
 The carom screens C-1 to C-12 have no Python counterpart. Since D16, the menu screens M-2 to
-M-5 differ on purpose; they are documented deviations in `parity.rs`.
+M-5 differ on purpose; they are documented deviations in `parity.rs`. Since D18 (2026-12-04),
+3D-8 (`shader = false`) differs on purpose too: it passed in the run above (mean 0.85 of 255)
+and is now a documented deviation, because the port lights that mode.
 
 ### What is not done
 
@@ -153,4 +155,5 @@ M-5 differ on purpose; they are documented deviations in `parity.rs`.
   * `pick ball` (`q`) prints a message instead of crashing (D4);
   * key `i` logs instead of starting a debugger (D5);
   * the window behavior and the menus, D14 to D17 (CONTRACT.md 12.2);
+  * the lit, classic look with the shader off and lights on (D18);
   * `interact::show` opens its window once per process (a Bevy limit, noted in `interact.rs`).

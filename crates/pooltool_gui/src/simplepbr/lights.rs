@@ -139,9 +139,14 @@ impl GpuLight {
 /// term.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LightRig {
-    /// `p3d_LightModel.ambient`: the sum of the ambient lights' colors.
+    /// `p3d_LightModel.ambient`: the sum of the ambient lights' colors, or white
+    /// when no light at all is on (`crate::panda::light::light_model_ambient`).
     pub ambient: Vec3,
     pub lights: Vec<GpuLight>,
+    /// At least one light (ambient lights included) is on for the node. With
+    /// `graphics.shader = false` such a node is drawn with the classic lighting
+    /// of CONTRACT.md D18 instead of unlit.
+    pub lit: bool,
 }
 
 impl LightRig {

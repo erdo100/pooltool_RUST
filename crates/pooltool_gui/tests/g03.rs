@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 
 use bevy::asset::AssetMetaCheck;
+use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{RenderCreation, WgpuSettings};
@@ -706,6 +707,40 @@ fn ball_textures_keep_their_minification_filter() {
         pooltool_gui::panda::loader::find_texture(world, wall).expect("floor texture");
     let floor_image = images.get(&floor_texture).unwrap();
     assert!(floor_image.texture_descriptor.mip_level_count > 1);
+}
+
+/// A mesh without texture coordinates gets (0, 0) at every vertex, the value
+/// Panda3D gives a vertex input that the geometry does not have. Without them the
+/// simplepbr shader, which reads `in.uv`, cannot be built for the mesh and the
+/// mesh is not drawn: the snooker cue showed only its shaft. Its tip, ferrule,
+/// ring and handle have no texture coordinates; the textured shaft keeps its own.
+#[test]
+fn meshes_without_texture_coordinates_get_zeros() {
+    let mut app = loader_app();
+    let world = app.world_mut();
+    let cue = load_model_relative(world, "models/cue/cue_snooker/cue.glb").unwrap();
+    let handles = mesh_handles(world, cue);
+    assert_eq!(handles.len(), 5, "tip, ferrule, shaft, ring and handle");
+
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut zeros = 0;
+    for id in &handles {
+        let mesh = meshes.get(*id).unwrap();
+        let count = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len();
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(uvs)) => uvs,
+            _ => panic!("a mesh of the snooker cue has no 2D texture coordinates"),
+        };
+        assert_eq!(uvs.len(), count, "one texture coordinate per vertex");
+        if uvs.iter().all(|uv| *uv == [0.0, 0.0]) {
+            zeros += 1;
+        }
+    }
+    assert_eq!(zeros, 4, "the four parts without a texture read (0, 0)");
+
+    // A second load shares the meshes of the first.
+    let again = load_model_relative(world, "models/cue/cue_snooker/cue.glb").unwrap();
+    assert_eq!(mesh_handles(world, again), handles);
 }
 
 // ---------------------------------------------------------------------------
