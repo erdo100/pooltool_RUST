@@ -15,6 +15,10 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 struct Tonemap {
     // `2 ** exposure`, with simplepbr's default exposure of 0.
     exposure: f32,
+    // 1: the classic look of `graphics.shader = false` with lights on (not a port,
+    // CONTRACT.md D18): no curve, the color is clamped to [0, 1] and written as it
+    // is, so a fully lit texture keeps its own colors.
+    plain: u32,
 }
 @group(0) @binding(2) var<uniform> settings: Tonemap;
 
@@ -32,6 +36,9 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     var color = tex_color.rgb;
 
     color = color * settings.exposure;
+    if settings.plain != 0u {
+        return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), tex_color.a);
+    }
     color = max(vec3<f32>(0.0), color - vec3<f32>(0.004));
     color = (color * (vec3<f32>(6.2) * color + vec3<f32>(0.5)))
         / (color * (vec3<f32>(6.2) * color + vec3<f32>(1.7)) + vec3<f32>(0.06));

@@ -200,6 +200,12 @@ fn the_compile_overlay_is_a_documented_deviation() {
     for id in ["M-2", "M-3", "M-4", "M-5"] {
         assert!(spec(id).documented_deviation().is_some(), "{id}");
     }
+    // D18: the classic look of `shader = false` is an intended deviation of 3D-8;
+    // the default and the PBR screen stay 1:1.
+    assert!(spec("3D-8").documented_deviation().is_some());
+    for id in ["3D-2", "3D-7"] {
+        assert!(spec(id).documented_deviation().is_none(), "{id}");
+    }
     let result = ScreenResult {
         id: "O-9".into(),
         title: "compile overlay".into(),

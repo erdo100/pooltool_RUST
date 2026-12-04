@@ -19,6 +19,9 @@ const FLAG_ALPHA_MASK: u32 = 1;
 const FLAG_SHADER_OFF: u32 = 2;
 const FLAG_SHADOWS: u32 = 4;
 const FLAG_NO_DEPTH_WRITE: u32 = 8;
+/// A light is on for the node ([`LightRig::lit`]): with [`FLAG_SHADER_OFF`] the
+/// shader draws the classic lighting of CONTRACT.md D18.
+const FLAG_LIT: u32 = 16;
 
 /// What panda3d-gltf puts into Panda3D's `Material`, `TextureAttrib` and
 /// `ColorScaleAttrib` for one glTF material, plus the lights of the node it
@@ -48,7 +51,9 @@ pub struct SimplePbrMaterial {
     pub rig: LightRig,
     /// `render.set_shader_off()` (`graphics.shader = false`): Panda draws with
     /// its fixed-function replacement, which has no lighting and no material
-    /// factors. The color is the base color texture times the color scale.
+    /// factors. The color is the base color texture times the color scale. Where
+    /// a light is on ([`LightRig::lit`]), the port lights it instead (the classic
+    /// look, CONTRACT.md D18).
     pub shader_off: bool,
     /// `setDepthWrite(False)` turns this off.
     pub depth_write: bool,
@@ -140,6 +145,9 @@ impl From<&SimplePbrMaterial> for SimplePbrUniform {
         if !m.depth_write {
             flags |= FLAG_NO_DEPTH_WRITE;
         }
+        if m.rig.lit {
+            flags |= FLAG_LIT;
+        }
         Self {
             base_color: m.base_color.to_vec4(),
             emission: m.emission.to_vec4(),
@@ -215,5 +223,25 @@ impl Material for SimplePbrMaterial {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lit_flag_follows_the_rig() {
+        let mut m = SimplePbrMaterial {
+            shader_off: true,
+            ..default()
+        };
+        let flags = SimplePbrUniform::from(&m).flags;
+        assert_eq!(flags & FLAG_LIT, 0);
+        assert_ne!(flags & FLAG_SHADER_OFF, 0);
+        m.rig.lit = true;
+        let flags = SimplePbrUniform::from(&m).flags;
+        assert_ne!(flags & FLAG_LIT, 0);
+        assert_ne!(flags & FLAG_SHADER_OFF, 0);
     }
 }
