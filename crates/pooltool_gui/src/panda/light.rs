@@ -428,6 +428,29 @@ pub fn ambient_sum(world: &World, lights: &EffectiveLights) -> Vec3 {
         .sum()
 }
 
+/// `p3d_LightModel.ambient` as Panda3D binds it for a shader: the sum of the
+/// ambient lights' colors ([`ambient_sum`]), or white when no light at all is
+/// on. "There are no lights at all. This means, to follow the fixed-function
+/// model, we pretend there is an all-white ambient light"
+/// (`make_light_ambient`, `panda/src/display/shaderInputBinding_impls.cxx` of the
+/// `shaderpipeline` build the oracle runs; `SMO_light_ambient` in
+/// `graphicsStateGuardian.cxx` on master).
+///
+/// That is what `graphics.lights = false` looks like: `Environment` creates no
+/// lights, and simplepbr draws every object with `diffuse + specular` at full
+/// ambient, unlit and flat. With a zero ambient the scene was black.
+pub fn light_model_ambient(world: &World, lights: &EffectiveLights) -> Vec3 {
+    let any_on = lights
+        .on
+        .iter()
+        .any(|e| world.get::<PandaLight>(*e).is_some());
+    if any_on {
+        ambient_sum(world, lights)
+    } else {
+        Vec3::ONE
+    }
+}
+
 /// The `LightRig` (ambient term and shader lights) of a set of lights.
 ///
 /// With `enable_shadows` on, `simplepbr.frag` looks up
@@ -463,7 +486,7 @@ pub fn light_rig(world: &World, lights: &EffectiveLights) -> crate::simplepbr::L
         }
     }
     crate::simplepbr::LightRig {
-        ambient: ambient_sum(world, lights),
+        ambient: light_model_ambient(world, lights),
         lights: gpu,
     }
 }
@@ -673,5 +696,25 @@ mod tests {
         });
         let rig = rig_of(&w, &[spot]);
         assert_eq!(rig.lights[0].shadow, Vec4::ZERO);
+    }
+
+    #[test]
+    fn no_light_at_all_is_a_white_ambient() {
+        let (mut w, render) = rig_world(false);
+        // `graphics.lights = false`: nothing is on, Panda binds a white ambient.
+        assert_eq!(rig_of(&w, &[]).ambient, Vec3::ONE);
+        // A light node that was removed does not count.
+        let gone = NodePath::from_entity(w.spawn_empty().id());
+        assert_eq!(rig_of(&w, &[gone]).ambient, Vec3::ONE);
+        // A light that is not an ambient light: no ambient term.
+        let point = attach_light(render, &mut w, "p", PandaLight::point());
+        assert_eq!(rig_of(&w, &[point]).ambient, Vec3::ZERO);
+        // With an ambient light on, its color is the ambient term.
+        let mut ambient = PandaLight::ambient();
+        ambient.set_color(Vec4::new(0.1, 0.2, 0.3, 1.0));
+        let ambient = attach_light(render, &mut w, "a", ambient);
+        let rig = rig_of(&w, &[ambient, point]);
+        assert_eq!(rig.ambient, Vec3::new(0.1, 0.2, 0.3));
+        assert_eq!(rig.lights.len(), 1);
     }
 }

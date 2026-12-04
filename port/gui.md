@@ -246,8 +246,13 @@ from the settings when the GUI starts (quirk Q-GS5).
 * `graphics.physical_based_rendering = true` only swaps model files
   (`room_pbr.glb`, `floor_pbr.glb`, `<table>_pbr.glb` if present); the shader is
   the same.
-* `graphics.lights = false`: no lights are created (flat look) and the directional
-  strength becomes 1 when `shader` is false (inventory gui_scene 11).
+* `graphics.lights = false`: no lights are created. With no light on at all,
+  Panda binds `p3d_LightModel.ambient` as white (`make_light_ambient` in
+  `display/shaderInputBinding_impls.cxx`: "we pretend there is an all-white
+  ambient light"), so simplepbr draws every object unlit as
+  `diffuse + specular` (flat look); the port does the same in
+  `panda::light::light_model_ambient`. With lights on and `shader` false the
+  directional strength is 1 instead of 3 (inventory gui_scene 11).
 
 ### 6.3 The shader-off path (`graphics.shader = false`)
 
